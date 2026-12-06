@@ -15,7 +15,7 @@ func TestDefaultAndCustomConfigPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := Load(string(layout), layout.Config())
-	if err != nil || c.Source != layout.Path("input") || c.Output != c.Source || c.Tools != layout.Tools() || c.DatabaseFile != layout.Database() || c.OverwriteOutput {
+	if err != nil || c.Source != "" || c.Output != c.Source || c.Tools != layout.Tools() || c.DatabaseFile != layout.Database() || c.OverwriteOutput {
 		t.Fatalf("default settings: %+v, %v", c, err)
 	}
 	custom := "source_dir = 'recordings' # comment\noutput_dir = 'encoded'\nfont_file = 'fonts/custom.ttf'\noverwrite_output = true\n"
@@ -57,10 +57,6 @@ func TestOutputPathKeepsSourceRelativeDirectories(t *testing.T) {
 	base := t.TempDir()
 	c := Settings{Source: filepath.Join(base, "input"), Output: filepath.Join(base, "output")}
 	subtree := filepath.Join(c.Source, "房间", "直播")
-	directory, err := c.Paths().ScanDirectory(subtree)
-	if err != nil || directory != subtree {
-		t.Fatalf("unexpected subtree: %q, %v", directory, err)
-	}
 	out, err := c.OutputPath(filepath.Join(subtree, "recording.FLV"))
 	if want := filepath.Join(c.Output, "房间", "直播", "recording.mp4"); err != nil || out != want {
 		t.Fatalf("subtree output = %q, %v; want %q", out, err, want)
@@ -74,11 +70,6 @@ func TestOutputPathKeepsSourceRelativeDirectories(t *testing.T) {
 		}
 	}
 
-	for _, outside := range []string{base, c.Output, filepath.Join(base, "outside")} {
-		if _, err := c.Paths().ScanDirectory(outside); err == nil {
-			t.Errorf("accepted a scan outside the source: %s", outside)
-		}
-	}
 }
 
 func TestSameDirectoryConfigReservesOutputNames(t *testing.T) {

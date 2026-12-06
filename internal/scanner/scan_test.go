@@ -35,7 +35,7 @@ func TestUnmatchedOutputDoesNotCompleteRecording(t *testing.T) {
 	testfixture.File(t, filesystem.Stem(conflict)+".MP4", "input", 48*time.Hour)
 	unmatched := filepath.Join(c.Output, "房间", "record.flv.av1.mp4")
 	testfixture.File(t, unmatched, "unmatched output", 0)
-	walk, _, err := walkRecordings(context.Background(), c, c.Source, store.Snapshot{}, false,
+	walk, _, err := walkRecordings(context.Background(), c, store.Snapshot{}, false,
 		func(context.Context, string) (bool, error) { t.Fatal("unexpected output probe"); return false, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestScanSkipsSymlinksAndBlocksAliasedOutput(t *testing.T) {
 	if err := os.Link(source, output); err != nil {
 		t.Fatal(err)
 	}
-	walk, _, err := walkRecordings(context.Background(), c, c.Source, store.Snapshot{}, false,
+	walk, _, err := walkRecordings(context.Background(), c, store.Snapshot{}, false,
 		func(context.Context, string) (bool, error) {
 			t.Fatal("an output linked to the source should not be probed")
 			return false, nil
@@ -101,10 +101,10 @@ func TestRefreshRejectsChangedMount(t *testing.T) {
 	c := testfixture.Workspace(t)
 	index, db := testIndex(t, c)
 	roots := store.Roots{Source: c.Source, Output: c.Output}
-	if err := db.Reconcile(ctx, roots, "", "changed filesystem", store.Snapshot{}, store.Inventory{}, false); err != nil {
+	if err := db.Reconcile(ctx, roots, "changed filesystem", store.Snapshot{}, store.Inventory{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := index.Refresh(ctx, c, c.Source, Options{}); !errors.Is(err, store.ErrVolumeChanged) {
+	if _, err := index.Refresh(ctx, c, Options{}); !errors.Is(err, store.ErrVolumeChanged) {
 		t.Fatalf("volume change should stop reconciliation: %v", err)
 	}
 }

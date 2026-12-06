@@ -1,29 +1,26 @@
 package tui
 
 import (
-	"sort"
+	"context"
 	"strings"
 
 	"nabe/internal/cleanup"
 	"nabe/internal/recording"
 
-	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
-type fileAction struct {
-	files          []recording.Recording
-	cursor, scroll int
-	loading        bool
-	confirm        bool
-	targets        []cleanup.Target
-	picked         map[int]bool
-	phrase         textinput.Model
+type deleteReview struct {
+	records          []recording.Recording
+	targets          []cleanup.Target
+	loading, approve bool
+	scroll           int
+	err              error
 }
 
 type targetsMsg struct {
-	action  *fileAction
+	action  *deleteReview
 	targets []cleanup.Target
 	err     error
 }
@@ -33,92 +30,95 @@ type deletedMsg struct {
 	err     error
 }
 
-func (a *fileAction) chosen() []cleanup.Target {
-	var out []cleanup.Target
-	for i, target := range a.targets {
-		if a.picked[i] {
-			out = append(out, target)
-		}
-	}
-	return out
-}
-
 func (m *model) openCleanup() tea.Cmd {
-	if m.updates != nil || !m.scanReady {
+	if len(m.cleanupSelected) == 0 {
+		m.notify("status.no_selection")
+		return nil
+	}
+	if m.fileBusy() {
 		m.notify("status.wait")
 		return nil
 	}
-	paths := make([]string, 0, len(m.cleanupSelected))
+	selected := make(map[string]bool, len(m.cleanupSelected))
 	for path := range m.cleanupSelected {
-		paths = append(paths, path)
+		selected[path] = true
 	}
-	if len(paths) == 0 {
-		if n := m.current(); n != nil && n.file != nil {
-			paths = append(paths, n.path)
+	action := &deleteReview{loading: true}
+	for _, n := range m.index {
+		for _, file := range n.children {
+			if selected[file.path] && file.file.Info != nil {
+				action.records = append(action.records, *n.record)
+				break
+			}
 		}
-	}
-	sort.Strings(paths)
-	action := &fileAction{loading: true, picked: make(map[int]bool)}
-	for _, path := range paths {
-		if n := m.index[path]; n != nil && n.file != nil {
-			action.files = append(action.files, *n.file)
-		}
-	}
-	if len(action.files) == 0 {
-		return nil
 	}
 	m.action = action
-	c, files := m.config, action.files
+	c := m.config
 	return func() tea.Msg {
-		targets, err := cleanup.Plan(c, files)
+		targets, err := cleanup.Plan(c, action.records, selected)
 		return targetsMsg{action: action, targets: targets, err: err}
 	}
 }
 
-func (m *model) actionKey(msg tea.KeyMsg) tea.Cmd {
-	a, key := m.action, msg.String()
-	if !a.confirm {
-		switch key {
-		case "esc":
-			m.action = nil
-		case " ":
-			if a.cursor < len(a.targets) {
-				a.picked[a.cursor] = !a.picked[a.cursor]
-			}
-		case "enter":
-			if len(a.chosen()) > 0 {
-				a.confirm, a.scroll = true, 0
-				a.phrase = textinput.New()
-				a.phrase.Prompt = "> "
-				a.phrase.CharLimit = 6
-				return a.phrase.Focus()
-			}
-		default:
-			a.cursor = moveCursor(key, a.cursor, len(a.targets), m.modalPage())
-		}
-		return nil
-	}
+func (m *model) deleteKey(key string) tea.Cmd {
+	a := m.action
 	switch key {
 	case "esc":
-		a.confirm = false
-	case "up", "down", "pgup", "pgdown":
-		page := max(1, m.modalPage()-1)
-		a.scroll = moveCursor(key, a.scroll, max(1, len(m.deletePathLines(m.width))-page+1), page)
+		m.action = nil
+	case "h", "left":
+		a.approve = false
+	case "l", "right":
+		if a.err == nil && !a.loading {
+			a.approve = true
+		}
+	case "tab", "shift+tab":
+		if a.err == nil && !a.loading {
+			a.approve = !a.approve
+		}
 	case "enter":
-		if a.phrase.Value() == "DELETE" {
-			m.action, m.deleting = nil, true
-			c, files, targets := m.config, a.files, a.chosen()
-			return func() tea.Msg {
-				results, err := cleanup.Execute(c, files, targets)
-				return deletedMsg{results: results, err: err}
+		if !a.approve {
+			m.action = nil
+			return nil
+		}
+		if len(a.targets) == 0 || m.fileBusy() || m.scanErr != nil {
+			m.action = nil
+			m.notify("status.wait")
+			return nil
+		}
+		m.action, m.deleting = nil, true
+		c, db, roots := m.config, m.db, m.roots()
+		return func() tea.Msg {
+			results, err := cleanup.Execute(c, a.records, a.targets)
+			for _, result := range results {
+				if result.Removed && db != nil {
+					_ = db.InvalidateScan(context.Background(), roots)
+					break
+				}
 			}
+			return deletedMsg{results: results, err: err}
 		}
 	default:
-		var cmd tea.Cmd
-		a.phrase, cmd = a.phrase.Update(msg)
-		return cmd
+		a.scroll = moveCursor(key, a.scroll, len(m.deletePathLines(m.width-4)), max(1, m.modalPage()-2))
 	}
 	return nil
+}
+
+func (m *model) onDeleted(msg deletedMsg) tea.Cmd {
+	m.deleting = false
+	count := 0
+	for _, result := range msg.results {
+		if result.Removed {
+			count++
+			delete(m.cleanupSelected, result.Target.Path)
+		}
+	}
+	m.cleanupResults, m.logScroll = msg.results, 0
+	if msg.err != nil {
+		m.notify("status.delete_error", count, msg.err)
+	} else {
+		m.notify("status.deleted", count)
+	}
+	return m.refreshAfterOperation()
 }
 
 func (m *model) deleteLabel(kind cleanup.Kind) string {
@@ -132,55 +132,45 @@ func (m *model) deleteLabel(kind cleanup.Kind) string {
 	}
 }
 
-func (m *model) actionDialog(width int) (string, []string) {
-	a := m.action
-	if a.confirm {
-		chosen := a.chosen()
-		var bytes int64
-		for _, target := range chosen {
-			bytes += target.Size()
-		}
-		lines := []string{m.text("actions.delete_summary", len(chosen), FormatSize(bytes)), m.text("actions.type_delete_then_press_enter"), a.phrase.View()}
-		page := max(1, m.modalPage()-1)
-		paths := m.deletePathLines(width)
-		top := min(a.scroll, max(0, len(paths)-page))
-		return m.text("actions.confirm_permanent_deletion"), append(lines, paths[top:min(top+page, len(paths))]...)
-	}
-	var lines []string
-	switch {
-	case a.loading:
-		lines = append(lines, m.text("actions.checking_files"))
-	case len(a.targets) == 0:
-		lines = append(lines, m.text("actions.no_eligible_files"))
-	default:
-		page := m.modalPage()
-		top := windowTop(0, a.cursor, page)
-		for i := top; i < min(len(a.targets), top+page); i++ {
-			target := a.targets[i]
-			mark := "[ ]"
-			if a.picked[i] {
-				mark = "[x]"
-			}
-			label := mark + " " + m.deleteLabel(target.Kind()) + " "
-			bytes := FormatSize(target.Size())
-			pathWidth := max(1, width-8-ansi.StringWidth(label)-ansi.StringWidth(bytes))
-			path := safe(target.Path())
-			if excess := ansi.StringWidth(path) - pathWidth; excess > 0 {
-				path = ansi.TruncateLeft(path, excess+1, "…")
-			}
-			lines = append(lines, m.menuLine(i == a.cursor, columns(label+path, bytes, max(1, width-6))))
-		}
-	}
-	return m.text("actions.select_files_to_delete"), lines
-}
-
 func (m *model) deletePathLines(width int) []string {
 	var lines []string
-	for _, target := range m.action.chosen() {
-		line := m.deleteLabel(target.Kind()) + "  " + safe(target.Path())
-		lines = append(lines, strings.Split(ansi.Hardwrap(line, max(1, width-4), true), "\n")...)
+	for _, target := range m.action.targets {
+		label := m.deleteLabel(target.Kind) + "  " + FormatSize(target.Stamp.Size) + "  " + safe(target.Path)
+		lines = append(lines, wrap(label, width)...)
+		for _, risk := range []struct {
+			flag cleanup.Risk
+			key  string
+		}{
+			{cleanup.UnencodedOriginal, "actions.risk_original"},
+			{cleanup.OnlyVideo, "actions.risk_only"},
+			{cleanup.BothVideos, "actions.risk_both"},
+		} {
+			if target.Risk&risk.flag != 0 {
+				for _, line := range wrap(m.text(risk.key), width) {
+					lines = append(lines, tone(line, m.skin.Colors.Warning))
+				}
+			}
+		}
 	}
 	return lines
+}
+
+func (m *model) actionDialog(width int) []string {
+	a := m.action
+	if a.loading {
+		return []string{m.text("actions.checking_files")}
+	}
+	if a.err != nil {
+		return wrap(safe(a.err.Error()), width)
+	}
+	var size int64
+	for _, t := range a.targets {
+		size += t.Stamp.Size
+	}
+	buttons := m.menuLine(!a.approve, m.text("actions.cancel")) + "  " +
+		m.menuLine(a.approve, tone(m.text("actions.delete"), m.skin.Colors.Error))
+	lines := []string{m.text("actions.delete_summary", len(a.targets), FormatSize(size)), buttons}
+	return append(lines, pageLines(m.deletePathLines(width), a.scroll, max(1, m.modalPage()-2))...)
 }
 
 func (m *model) cleanupResultLines(width int) []string {
@@ -192,8 +182,10 @@ func (m *model) cleanupResultLines(width int) []string {
 		} else if item.Err != nil {
 			label = m.text("actions.result_failed")
 		}
-		line := label + "  " + safe(item.Target.Path())
-		lines = append(lines, strings.Split(ansi.Hardwrap(line, max(1, width-4), true), "\n")...)
+		lines = append(lines, wrap(label+"  "+safe(item.Target.Path), width)...)
+		if item.Err != nil {
+			lines = append(lines, wrap(safe(item.Err.Error()), width)...)
+		}
 	}
 	return lines
 }
@@ -203,4 +195,8 @@ func (m *model) menuLine(focused bool, label string) string {
 		return m.skin.Selected.Render("› " + label)
 	}
 	return "  " + label
+}
+
+func wrap(value string, width int) []string {
+	return strings.Split(ansi.Hardwrap(value, max(1, width), true), "\n")
 }

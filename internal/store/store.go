@@ -184,28 +184,18 @@ func rootID(ctx context.Context, tx *sql.Tx, r Roots) (int64, error) {
 
 const rootFilter = "root_id=(SELECT id FROM roots WHERE source=? AND output=?)"
 
-// A slash-delimited range uses the primary key for subtree scans.
-func subtree(column, prefix string) (string, []any) {
-	if prefix == "" {
-		return "", nil
-	}
-	return " AND " + column + ">=? AND " + column + "<?", []any{prefix + "/", prefix + "0"}
-}
-
-func (s *Store) Load(ctx context.Context, r Roots, prefix string) (Snapshot, error) {
+func (s *Store) Load(ctx context.Context, r Roots) (Snapshot, error) {
 	result := Snapshot{Inventory: Inventory{Files: make(map[string]File), Unmatched: make(map[UnmatchedKey]filesystem.Stamp)}}
-	where, args := subtree("path", prefix)
 	// The two inventories and root revision come from the same SQLite read snapshot.
 	query := `WITH root AS (SELECT id, volume, revision FROM roots WHERE source=? AND output=?)
 		SELECT volume, revision, '', 0, 0, 0, 0, 0, 0, 0, 0 FROM root
 		UNION ALL
 		SELECT volume, revision, path, 0, size, mtime, xml_size, xml_mtime, out_size, out_mtime, flags
-		  FROM root JOIN files ON root_id=id WHERE 1=1` + where + `
+		  FROM root JOIN files ON root_id=id
 		UNION ALL
 		SELECT volume, revision, path, kind, size, mtime, 0, 0, 0, 0, 0
-		  FROM root JOIN unmatched ON root_id=id WHERE 1=1` + where
-	params := append([]any{r.Source, r.Output}, args...)
-	rows, err := s.db.QueryContext(ctx, query, append(params, args...)...)
+		  FROM root JOIN unmatched ON root_id=id`
+	rows, err := s.db.QueryContext(ctx, query, r.Source, r.Output)
 	if err != nil {
 		return result, err
 	}
@@ -226,8 +216,8 @@ func (s *Store) Load(ctx context.Context, r Roots, prefix string) (Snapshot, err
 	return result, rows.Err()
 }
 
-// Reconcile is called after a complete scan. Other directories and task history are untouched.
-func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, old Snapshot, observed Inventory, rebuild bool) error {
+// Reconcile is called after a complete scan. Task history is untouched.
+func (s *Store) Reconcile(ctx context.Context, r Roots, volume string, old Snapshot, observed Inventory, rebuild bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		id, err := rootID(ctx, tx, r)
 		if err != nil {
@@ -245,8 +235,7 @@ func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, o
 		}
 		changed := current.Volume != volume || rebuild
 		if rebuild {
-			where, args := subtree("path", prefix)
-			if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE root_id=?"+where, append([]any{id}, args...)...); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE root_id=?", id); err != nil {
 				return err
 			}
 		}

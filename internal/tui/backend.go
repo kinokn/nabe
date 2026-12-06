@@ -41,16 +41,14 @@ func readFolders(path string) tea.Cmd {
 }
 
 type scanMsg struct {
-	tree     *node
-	index    map[string]*node
-	history  []store.Task
-	count    int
-	done     bool
-	err      error
-	cacheErr error
+	records       []recording.Recording
+	history       []store.Task
+	cached, done  bool
+	count         int
+	err, cacheErr error
 }
 
-func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings, dir string, rebuild bool, results chan<- scanMsg) {
+func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings, rebuild bool, results chan<- scanMsg) {
 	defer close(results)
 	send := func(msg scanMsg) {
 		select {
@@ -58,26 +56,71 @@ func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings,
 		case <-ctx.Done():
 		}
 	}
-	last := time.Now()
-	result, err := index.Refresh(ctx, c, dir, scanner.Options{
-		Rebuild: rebuild,
-		Cached: func(cached scanner.Cached) {
-			tree, nodes := makeTree(dir, cached.Recordings)
-			send(scanMsg{tree: tree, index: nodes, history: cached.History, cacheErr: cached.CacheErr})
-		},
-		Progress: func(count int) {
-			if time.Since(last) >= 200*time.Millisecond {
-				send(scanMsg{count: count})
-				last = time.Now()
+	events := make(chan scanMsg, 64)
+	go func() {
+		defer close(events)
+		publish := func(msg scanMsg) {
+			select {
+			case events <- msg:
+			case <-ctx.Done():
 			}
-		},
-	})
-	if err != nil {
-		send(scanMsg{done: true, err: err})
-		return
+		}
+		result, err := index.Refresh(ctx, c, scanner.Options{
+			Rebuild: rebuild,
+			Cached: func(cached scanner.Cached) {
+				publish(scanMsg{cached: true, records: cached.Recordings, history: cached.History, cacheErr: cached.CacheErr})
+			},
+			Observed: func(r recording.Recording) {
+				publish(scanMsg{records: []recording.Recording{r}})
+			},
+		})
+		publish(scanMsg{done: true, records: result.Recordings, err: err, cacheErr: result.CacheErr})
+	}()
+
+	var pending []recording.Recording
+	var tick <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	count := 0
+	for {
+		select {
+		case msg, ok := <-events:
+			if !ok {
+				return
+			}
+			switch {
+			case msg.cached:
+				send(msg)
+			case msg.done:
+				msg.count = count
+				send(msg)
+				return
+			default:
+				count++
+				pending = append(pending, msg.records...)
+				if count == 1 {
+					send(scanMsg{records: pending, count: count})
+					pending = nil
+				} else if tick == nil {
+					timer = time.NewTimer(120 * time.Millisecond)
+					tick = timer.C
+				}
+			}
+		case <-tick:
+			send(scanMsg{records: pending, count: count})
+			pending, tick = nil, nil
+		case <-ctx.Done():
+			// Let the walk finish before the TUI can start a replacement scan.
+			for range events {
+			}
+			return
+		}
 	}
-	tree, nodes := makeTree(dir, result.Recordings)
-	send(scanMsg{tree: tree, index: nodes, done: true, cacheErr: result.CacheErr})
+
 }
 
 func readDetail(ctx context.Context, index *scanner.Index, c config.Settings, source recording.File, online bool, generation uint64) tea.Cmd {

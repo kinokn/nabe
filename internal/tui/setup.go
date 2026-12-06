@@ -69,7 +69,7 @@ func (s *setupModel) goTo(page setupPage) {
 	s.err, s.message = nil, ""
 }
 
-func (m *model) setupBusy() bool { return m.updates != nil || m.scan != nil }
+func (m *model) setupBusy() bool { return m.fileBusy() }
 
 func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) tea.Cmd {
 	s := m.setup
@@ -158,7 +158,7 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	if msg.err == nil {
 		s.message = "setup.checked"
 	}
-	if probeChanged && m.directory != "" {
+	if probeChanged && m.config.Source != "" {
 		// Defer the refresh until setup closes so it cannot block another setup action.
 		m.refreshMedia = true
 	}
@@ -176,7 +176,7 @@ func (m *model) exitSetup() tea.Cmd {
 	}
 	if m.refreshMedia {
 		m.refreshMedia = false
-		return m.startScan(m.directory)
+		return m.refreshAfterOperation()
 	}
 	return m.syncDetail()
 }
@@ -205,15 +205,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			s.cancel()
 			s.message = "setup.cancel_pending"
 		}
-		return nil
-	}
-	if key == "L" && s.page != setupEdit {
-		if m.language == "en" {
-			m.setLanguage("zh")
-		} else {
-			m.setLanguage("en")
-		}
-		s.scroll = 0
 		return nil
 	}
 	if key == "ctrl+c" || (key == "q" && s.page != setupEdit) {
@@ -327,13 +318,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		s.scroll = moveCursor(key, s.scroll, len(m.setupContent(min(m.width, 112)-8)), max(1, m.height-7))
 	}
 	return nil
-}
-
-func (m *model) dependencyWarning() string {
-	if m.dependencyManager == nil || m.dependencies.Missing() == 0 {
-		return ""
-	}
-	return tone(m.text("setup.warning", m.dependencies.Missing()), m.skin.Colors.Warning)
 }
 
 func (m *model) setupContent(width int) []string {

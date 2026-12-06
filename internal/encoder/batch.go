@@ -23,14 +23,7 @@ type Request struct {
 	Path                    string
 	SourceInfo, DanmakuInfo fs.FileInfo    // Identities observed when confirming the request.
 	Output                  recording.File // Existing canonical output selected for re-encoding.
-	Codec                   deps.VideoCodec
-}
-
-func (r Request) videoCodec() deps.VideoCodec {
-	if r.Codec == "" {
-		return deps.AV1
-	}
-	return r.Codec
+	Mounts                  filesystem.Mounts
 }
 
 const (
@@ -60,6 +53,8 @@ type parameters struct {
 	FontSize, ReferenceHeight                     int
 	Opacity, DisplayArea, ScrollArea              float64
 	Outline, Shadow, ScrollSeconds                float64
+	Quality                                       int
+	Danmaku                                       bool
 	FFmpeg                                        []string `json:",omitempty"`
 	Output                                        string   `json:",omitempty"`
 }
@@ -75,12 +70,12 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 		result.Err = err
 		return result
 	}
-	codec := requests[0].videoCodec()
+	codec := c.Codec
+	if codec.Encoder() == "" || c.Quality < 1 || c.Quality > config.MaxQuality(codec) {
+		result.Err = errors.New("invalid batch codec or quality")
+		return result
+	}
 	for _, request := range requests {
-		if request.videoCodec() != codec || codec.Encoder() == "" {
-			result.Err = errors.New("an encoding batch requires one supported video codec")
-			return result
-		}
 		if !recording.IsSource(c.Paths(), request.Path) {
 			result.Err = fmt.Errorf("invalid recording path: %s", request.Path)
 			return result
@@ -105,7 +100,7 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 		}
 	}
 	remember(db.Recover(historyCtx))
-	params := parameters{Encoder: codec.Encoder(), PixelFormat: "yuv420p", FPSMode: "passthrough",
+	params := parameters{Encoder: codec.Encoder(), Quality: c.Quality, Danmaku: c.Danmaku, PixelFormat: "yuv420p", FPSMode: "passthrough",
 		Font: c.FontName, FontFile: c.FontFile, FontSize: c.FontSize, ReferenceHeight: c.ReferenceHeight,
 		Opacity: c.Opacity, DisplayArea: c.DisplayArea, ScrollArea: c.ScrollArea,
 		Outline: c.Outline, Shadow: c.Shadow, ScrollSeconds: c.ScrollSeconds}
@@ -143,6 +138,9 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 	emit(Event{Kind: BatchLog, Log: batchLog})
 	if err := preflight(ctx, c, work, batchLog, codec); err != nil {
 		result.Err = err
+		if ctx.Err() != nil {
+			result.Err = ctx.Err()
+		}
 		return result
 	}
 
@@ -192,6 +190,9 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 	}
 	if failed {
 		result.Err = ErrTaskFailures
+		if ctx.Err() != nil {
+			result.Err = ctx.Err()
+		}
 	}
 	return result
 }

@@ -1,62 +1,47 @@
 package tui
 
 import (
+	"context"
+
 	"nabe/internal/deps"
-	"nabe/internal/encoder"
-	"nabe/internal/recording"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
-func (m *model) confirmEncoding(requests []encoder.Request) bool {
-	if !m.canEncode(requests) {
-		return false
-	}
-	for i := range requests {
-		if requests[i].Codec == "" {
-			requests[i].Codec = m.codec
-		}
-	}
-	m.confirm = requests
-	return true
+type dependenciesChecked struct {
+	report deps.Report
+	err    error
 }
 
-func (m *model) canEncode(requests []encoder.Request) bool {
-	for _, request := range requests {
-		var file *recording.Recording
-		if node := m.index[request.Path]; node != nil {
-			file = node.file
-		}
-		if name := m.encodeBlocker(file); name != "" {
-			m.notify("status.dependencies_encode", name)
-			return false
-		}
+func (m *model) checkDependencies() tea.Cmd {
+	if !m.checkingDependencies {
+		return nil
 	}
-	return true
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelDependencies = cancel
+	manager := *m.dependencyManager
+	return func() tea.Msg {
+		report, err := manager.Check(ctx)
+		return dependenciesChecked{report: report, err: err}
+	}
 }
 
-func (m *model) encodeBlocker(file *recording.Recording) string {
-	if m.dependencyManager == nil {
-		return ""
+func (m *model) onDependenciesChecked(msg dependenciesChecked) tea.Cmd {
+	m.checkingDependencies = false
+	m.cancelDependencies()
+	m.cancelDependencies = nil
+	if msg.err != nil {
+		m.notify("status.dependencies_check", msg.err)
 	}
-	for _, name := range []string{deps.FFmpeg, deps.FFprobe} {
-		if !m.dependencies[name].Ready {
-			return name
-		}
+	paths := msg.report.Paths()
+	probeChanged := m.config.Tool(deps.FFprobe) != paths[deps.FFprobe]
+	m.dependencies, m.config.ResolvedTools = msg.report, paths
+	if !probeChanged {
+		return nil
 	}
-	if !m.dependencies[deps.Danmaku].Ready && (file == nil || file.Danmaku.State == recording.DanmakuPresent) {
-		return deps.Danmaku
+	if m.scan != nil {
+		m.verifyOutputs = true
+		return nil
 	}
-	return ""
-}
-
-func (m *model) availablePaths(paths []string) []string {
-	if m.dependencyManager == nil || m.dependencies.Missing() == 0 {
-		return paths
-	}
-	var available []string
-	for _, path := range paths {
-		if node := m.index[path]; node != nil && m.encodeBlocker(node.file) == "" {
-			available = append(available, path)
-		}
-	}
-	return available
+	return m.startScan(false)
 }

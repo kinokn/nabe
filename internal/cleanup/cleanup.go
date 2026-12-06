@@ -1,11 +1,11 @@
 package cleanup
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"nabe/internal/config"
@@ -21,16 +21,41 @@ const (
 	Source
 )
 
-type Target struct {
-	kind  Kind
-	path  string
-	info  fs.FileInfo
-	mount string
+type Candidate struct {
+	recording.File
+	Kind   Kind
+	Recent bool
 }
 
-func (t Target) Kind() Kind   { return t.kind }
-func (t Target) Path() string { return t.path }
-func (t Target) Size() int64  { return t.info.Size() }
+// Candidates includes cached files for browsing. Plan requires live identities
+// before it can turn a selection into deletion targets.
+func Candidates(r recording.Recording) []Candidate {
+	var files []Candidate
+	if r.Source.Present() {
+		files = append(files, Candidate{File: r.Source, Kind: Source, Recent: r.Recent || r.Danmaku.Recent})
+	}
+	if r.Danmaku.Present() && r.Danmaku.State != recording.DanmakuConflict {
+		files = append(files, Candidate{File: r.Danmaku.File, Kind: Danmaku, Recent: r.Recent || r.Danmaku.Recent})
+	}
+	if r.Output.Present() {
+		files = append(files, Candidate{File: r.Output.File, Kind: Output})
+	}
+	return files
+}
+
+type Risk uint8
+
+const (
+	UnencodedOriginal Risk = 1 << iota
+	OnlyVideo
+	BothVideos
+)
+
+type Target struct {
+	Candidate
+	Mount string
+	Risk  Risk
+}
 
 type Result struct {
 	Target  Target
@@ -38,162 +63,156 @@ type Result struct {
 	Err     error
 }
 
-func Plan(c config.Settings, records []recording.Recording) ([]Target, error) {
+// Plan verifies each selected file and any companion used to assess its risk.
+// It never discovers a new deletion target from disk.
+func Plan(c config.Settings, records []recording.Recording, selected map[string]bool) ([]Target, error) {
 	if err := c.Paths().Validate(); err != nil {
 		return nil, err
 	}
-	var plan []Target
-	seen := make(map[string]bool)
-	for _, record := range records {
-		targets, err := availableTargets(c, record)
-		if err != nil {
-			return nil, err
-		}
-		for _, target := range targets {
-			if !seen[target.path] {
-				seen[target.path] = true
-				plan = append(plan, target)
-			}
-		}
-	}
-	return plan, nil
-}
-
-func availableTargets(c config.Settings, r recording.Recording) ([]Target, error) {
-	if r.OutputOnly() {
-		if !filesystem.Contains(c.Output, r.Path) || !recording.IsOutput(r.Path) || r.Output.Path != r.Path || r.Output.Info == nil ||
-			(c.Paths().InPlace() && !recording.IsInPlaceOutput(r.Path)) {
-			return nil, fmt.Errorf("invalid output path: %s", r.Path)
-		}
-		info := r.Output.Info
-		if err := filesystem.Unchanged(r.Path, info); err != nil {
-			return nil, err
-		}
-		mount, err := filesystem.FileMount(r.Path)
-		if err != nil {
-			return nil, err
-		}
-		return []Target{{kind: Output, path: r.Path, info: info, mount: mount}}, nil
-	}
-	if r.DanmakuOnly() {
+	if len(selected) == 0 {
 		return nil, nil
 	}
-	if !recording.IsSource(c.Paths(), r.Path) {
-		return nil, fmt.Errorf("invalid recording path: %s", r.Path)
-	}
-	if err := filesystem.CheckPath(r.Path); err != nil {
-		return nil, err
-	}
-	video, err := filesystem.Regular(r.Path)
+	mounts, err := filesystem.InspectMounts(c.Source, c.Output)
 	if err != nil {
 		return nil, err
 	}
-	if r.Source.Info != nil && !filesystem.SameVersion(video, r.Source.Info) {
-		return nil, fmt.Errorf("recording changed since the scan: %s", r.Path)
-	}
-	xml := filesystem.Stem(r.Path) + ".xml"
-	xmlInfo, xmlErr := filesystem.OptionalFile(xml)
-	if xmlErr != nil && !errors.Is(xmlErr, filesystem.ErrNonRegular) {
-		return nil, xmlErr
-	}
-	if r.Source.Info != nil && r.Danmaku.State != recording.DanmakuConflict && !filesystem.SameVersion(xmlInfo, r.Danmaku.Info) {
-		return nil, fmt.Errorf("XML changed since the scan: %s", xml)
-	}
 	cutoff := time.Now().Add(-c.MinimumAge())
-	var list []Target
-	add := func(kind Kind, path string, info fs.FileInfo) error {
-		mount, err := filesystem.FileMount(path)
-		if err != nil {
-			return err
-		}
-		list = append(list, Target{kind: kind, path: path, info: info, mount: mount})
-		return nil
-	}
-	if !video.ModTime().After(cutoff) && (xmlInfo == nil || !xmlInfo.ModTime().After(cutoff)) {
-		if err := add(Source, r.Path, video); err != nil {
-			return nil, err
-		}
-		if xmlErr == nil && xmlInfo != nil {
-			shared, err := recording.SourceConflict(c.Paths(), r.Path)
+	plan := make([]Target, 0, len(selected))
+	seen := make(map[string]bool, len(selected))
+	for _, r := range records {
+		for _, file := range Candidates(r) {
+			if !selected[file.Path] || seen[file.Path] {
+				continue
+			}
+			if file.Info == nil || file.Recent || (file.Kind != Output && file.Info.ModTime().After(cutoff)) {
+				return nil, fmt.Errorf("file is recent or has not been checked by a live scan: %s", file.Path)
+			}
+			if mounts != r.Mounts {
+				return nil, fmt.Errorf("filesystem changed since the file was scanned: %s", file.Path)
+			}
+			if !validPath(c, r, file) {
+				return nil, fmt.Errorf("invalid deletion path: %s", file.Path)
+			}
+			mount, err := filesystem.FileMount(file.Path)
 			if err != nil {
 				return nil, err
 			}
-			if !shared && r.Danmaku.State != recording.DanmakuConflict {
-				if err := add(Danmaku, xml, xmlInfo); err != nil {
+			if err := filesystem.Unchanged(file.Path, file.Info); err != nil {
+				return nil, err
+			}
+			if file.Kind != Output && r.Source.Info != nil {
+				if err := filesystem.Unchanged(r.Source.Path, r.Source.Info); err != nil {
 					return nil, err
 				}
+				if r.Danmaku.State != recording.DanmakuConflict {
+					if err := filesystem.Unchanged(filesystem.Stem(r.Source.Path)+".xml", r.Danmaku.Info); err != nil {
+						return nil, err
+					}
+				}
 			}
+			risk := videoRisk(r, file.Kind, selected)
+			plan = append(plan, Target{Candidate: file, Mount: mount, Risk: risk})
+			seen[file.Path] = true
 		}
 	}
-	output := r.Output
-	if !output.Present() || output.Info == nil {
-		return list, nil
+	if len(seen) != len(selected) {
+		return nil, fmt.Errorf("one or more selected files are no longer available")
 	}
-	expected, err := c.OutputPath(r.Path)
-	if err != nil {
-		return nil, err
-	}
-	if output.Path != expected {
-		return nil, fmt.Errorf("invalid output path: %s", output.Path)
-	}
-	if err := filesystem.Unchanged(output.Path, output.Info); err != nil {
-		return nil, err
-	}
-	if !os.SameFile(output.Info, video) {
-		if err := add(Output, output.Path, output.Info); err != nil {
-			return nil, err
+	sort.Slice(plan, func(i, j int) bool { return plan[i].Path < plan[j].Path })
+	return plan, nil
+}
+
+func validPath(c config.Settings, r recording.Recording, file Candidate) bool {
+	switch file.Kind {
+	case Source:
+		return r.Path == file.Path && recording.IsSource(c.Paths(), file.Path)
+	case Danmaku:
+		if !filesystem.Contains(c.Source, file.Path) || !strings.EqualFold(filepath.Ext(file.Path), ".xml") {
+			return false
 		}
+		if !r.Source.Present() {
+			return r.Path == file.Path
+		}
+		return recording.IsSource(c.Paths(), r.Source.Path) && filesystem.Stem(r.Source.Path)+".xml" == file.Path
+	case Output:
+		if !filesystem.Contains(c.Output, file.Path) || !recording.IsOutput(file.Path) {
+			return false
+		}
+		if !r.Source.Present() {
+			return r.Path == file.Path && (!c.Paths().InPlace() || recording.IsInPlaceOutput(file.Path))
+		}
+		expected, err := c.OutputPath(r.Source.Path)
+		return err == nil && file.Path == expected && (r.Source.Info == nil || !os.SameFile(r.Source.Info, file.Info))
 	}
-	return list, nil
+	return false
 }
 
-func verifyDeleteTarget(target Target) error {
-	mount, err := filesystem.FileMount(target.path)
-	if err != nil {
-		return err
+func videoRisk(r recording.Recording, kind Kind, selected map[string]bool) Risk {
+	if kind == Danmaku {
+		return 0
 	}
-	if mount != target.mount {
-		return fmt.Errorf("filesystem changed while reviewing %s", target.path)
+	var risk Risk
+	if kind == Source && r.Output.Verification != recording.Verified {
+		risk |= UnencodedOriginal
 	}
-	return filesystem.Unchanged(target.path, target.info)
+	if selected[r.Source.Path] && selected[r.Output.Path] {
+		return risk | BothVideos
+	}
+	other := r.Source
+	if kind == Source {
+		other = r.Output.File
+	}
+	if other.Info == nil || filesystem.Unchanged(other.Path, other.Info) != nil {
+		risk |= OnlyVideo
+	}
+	return risk
 }
 
-// Validate the entire plan under the batch lock before deleting the first file.
-// Leave originals until last so companions remain discoverable after an I/O error.
-func Execute(c config.Settings, files []recording.Recording, targets []Target) ([]Result, error) {
+// Check the reviewed plan under the same lock used by encoding. Originals go
+// last so a failed deletion leaves the other files discoverable on refresh.
+func Execute(c config.Settings, records []recording.Recording, targets []Target) ([]Result, error) {
 	lock, err := filesystem.LockBatch(c.Layout().Temp())
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
-	current, err := Plan(c, files)
+	selected := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		if selected[target.Path] {
+			return nil, fmt.Errorf("duplicate deletion target: %s", target.Path)
+		}
+		selected[target.Path] = true
+	}
+	current, err := Plan(c, records, selected)
 	if err != nil {
 		return nil, err
 	}
-	available := make(map[string]Kind, len(current))
-	for _, target := range current {
-		available[target.path] = target.kind
-	}
-	seen := make(map[string]bool, len(targets))
+	reviewed := make(map[string]Target, len(targets))
 	for _, target := range targets {
-		if kind, ok := available[target.path]; !ok || kind != target.kind || seen[target.path] {
-			return nil, fmt.Errorf("file is no longer eligible for deletion: %s", target.path)
-		}
-		seen[target.path] = true
-		if err := verifyDeleteTarget(target); err != nil {
-			return nil, err
-		}
+		reviewed[target.Path] = target
 	}
-	results := make([]Result, len(targets))
-	for i, target := range targets {
+	results := make([]Result, len(current))
+	for i, target := range current {
+		before := reviewed[target.Path]
+		if before.Kind != target.Kind || before.Risk != target.Risk || before.Mount != target.Mount ||
+			!filesystem.SameVersion(before.Info, target.Info) {
+			return nil, fmt.Errorf("file or deletion risk changed while reviewing: %s", target.Path)
+		}
 		results[i] = Result{Target: target}
 	}
-	sort.SliceStable(results, func(i, j int) bool { return results[i].Target.kind < results[j].Target.kind })
+	sort.SliceStable(results, func(i, j int) bool { return results[i].Target.Kind < results[j].Target.Kind })
 	for i := range results {
 		result := &results[i]
-		err := verifyDeleteTarget(result.Target)
+		target := result.Target
+		mount, err := filesystem.FileMount(target.Path)
+		if err == nil && mount != target.Mount {
+			err = fmt.Errorf("filesystem changed while reviewing %s", target.Path)
+		}
 		if err == nil {
-			err = os.Remove(result.Target.path)
+			err = filesystem.Unchanged(target.Path, target.Info)
+		}
+		if err == nil {
+			err = os.Remove(target.Path)
 		}
 		if err != nil {
 			result.Err = err

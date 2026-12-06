@@ -39,21 +39,16 @@ type Cached struct {
 type Options struct {
 	Rebuild  bool
 	Cached   func(Cached)
-	Progress func(count int)
+	Observed func(recording.Recording)
 }
 
-// Refresh scans recursively. Use the source root for a full inventory, or an
-// affected parent directory for an incremental update of that subtree.
-// A failed walk keeps the previous snapshot. Callbacks run on the caller's goroutine.
-func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string, options Options) (Result, error) {
+// Refresh walks both configured roots. A failed walk keeps the previous snapshot.
+func (i *Index) Refresh(ctx context.Context, c config.Settings, options Options) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	if !filesystem.Contains(c.Source, directory) {
-		return Result{}, fmt.Errorf("scan directory is outside the source root: %s", directory)
-	}
-	roots, prefix := store.Roots{Source: c.Source, Output: c.Output}, filesystem.RelativeKey(c.Source, directory)
-	old, loadErr := i.db.Load(ctx, roots, prefix)
+	roots := store.Roots{Source: c.Source, Output: c.Output}
+	old, loadErr := i.db.Load(ctx, roots)
 	cacheErr := loadErr
 	if options.Cached != nil {
 		cached := Cached{Result: Result{CacheErr: cacheErr}}
@@ -65,7 +60,7 @@ func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string
 			for key, stamp := range old.Unmatched {
 				cached.Recordings = append(cached.Recordings, unmatchedRecording(c, key, stamp, nil))
 			}
-			cached.History, cacheErr = i.db.Latest(ctx, roots, prefix)
+			cached.History, cacheErr = i.db.Latest(ctx, roots)
 			cached.CacheErr = cacheErr
 		}
 		options.Cached(cached)
@@ -92,13 +87,13 @@ func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string
 			return deps.VideoCodec(info.Video().Codec).Encoder() != "", nil
 		}
 	}
-	walk, volume, err := walkRecordings(ctx, c, directory, old, options.Rebuild, validate, options.Progress)
+	walk, volume, err := walkRecordings(ctx, c, old, options.Rebuild, validate, options.Observed)
 	if err != nil {
 		return Result{}, err
 	}
 	// A first empty scan cannot establish that an empty mountpoint is the intended filesystem.
 	if loadErr == nil && (old.Volume != "" || len(walk.records) > 0) {
-		err := i.db.Reconcile(ctx, roots, prefix, volume, old, walk.files, options.Rebuild)
+		err := i.db.Reconcile(ctx, roots, volume, old, walk.files, options.Rebuild)
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}

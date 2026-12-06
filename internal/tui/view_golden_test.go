@@ -12,19 +12,30 @@ import (
 
 func TestViewGolden(t *testing.T) {
 	cases := []struct {
-		name          string
-		language      string
-		width, height int
+		name              string
+		language          string
+		width, height     int
+		cleanup, scanning bool
 	}{
-		{"recordings-wide-en", "en", 100, 20},
-		{"recordings-narrow-zh", "zh", 48, 15},
+		{"recordings-wide-en", "en", 100, 22, false, false},
+		{"recordings-narrow-zh", "zh", 48, 15, true, false},
+		{"recordings-scanning-en", "en", 104, 25, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := testModel()
 			m.setLanguage(tc.language)
 			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
-			m.project("/source/直播間/录制-20260828-あいうえお-🎮.flv")
+			if tc.cleanup {
+				m.mainKey("2")
+				m.expanded[m.index[fixturePath].key] = true
+				m.project(m.index[fixturePath])
+				m.treeKey(" ")
+			}
+			if tc.scanning {
+				m.scan, m.scanCount = make(chan scanMsg), 2
+			}
+			m.project(m.index[fixturePath])
 			checkViewGolden(t, tc.name, m.View())
 		})
 	}

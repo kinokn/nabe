@@ -136,6 +136,7 @@ smoke() {
         version=$(env -i PATH= "$sample/nabe" --version)
         [[ "$version" == "$build" && "$version" == "nabe ${VERSION:-dev} (commit "*", linux/amd64)" ]]
         if [[ "$bundle" == offline ]]; then
+            printf 'source_dir = "input"\n' > "$sample/conf/nabe.toml"
             env -i PATH= "$sample/nabe" --check
             [[ -s "$sample/data/nabe.db" ]]
         else
@@ -148,7 +149,9 @@ smoke() {
             env -i PATH= "$sample/nabe" setup --manual > "$work/manual.txt"
             [[ -s "$work/manual.txt" ]]
         fi
-        cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
+        if [[ "$bundle" != offline ]]; then
+            cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
+        fi
     )
     printf 'Portable smoke test passed (%s).\n' "$bundle"
 }

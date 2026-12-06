@@ -20,25 +20,25 @@ func TestSchemaAndAtomicReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Roots{"/source", "/output"}
-	old, err := s.Load(ctx, r, "")
+	old, err := s.Load(ctx, r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := File{Path: "房间/记录.flv", Input: filesystem.Stamp{Size: 10, MTime: 20}}
-	if err := s.Reconcile(ctx, r, "", "volume", old, Inventory{Files: map[string]File{f.Path: f}}, false); err != nil {
+	if err := s.Reconcile(ctx, r, "volume", old, Inventory{Files: map[string]File{f.Path: f}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveMetadata(ctx, r, f.Path, f.Input, []byte(`{"fps":60}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reconcile(ctx, r, "", "volume", old, Inventory{}, false); !errors.Is(err, ErrScanChanged) {
+	if err := s.Reconcile(ctx, r, "volume", old, Inventory{}, false); !errors.Is(err, ErrScanChanged) {
 		t.Fatalf("stale scan should be rejected: %v", err)
 	}
-	snap, err := s.Load(ctx, r, "房间")
+	snap, err := s.Load(ctx, r)
 	if err != nil || len(snap.Files) != 1 {
 		t.Fatalf("unexpected scoped snapshot: %+v %v", snap, err)
 	}
-	if err := s.Reconcile(ctx, r, "房间", "other volume", snap, Inventory{}, true); !errors.Is(err, ErrVolumeChanged) {
+	if err := s.Reconcile(ctx, r, "other volume", snap, Inventory{}, true); !errors.Is(err, ErrVolumeChanged) {
 		t.Fatalf("rebuild on a changed mount should be rejected: %v", err)
 	}
 	data, err := s.Metadata(ctx, r, f.Path, f.Input)
@@ -58,12 +58,12 @@ func TestTaskRecoveryAndRebuildKeepsHistory(t *testing.T) {
 	}
 	defer s.Close()
 	r := Roots{"/source", "/output"}
-	old, err := s.Load(ctx, r, "")
+	old, err := s.Load(ctx, r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := File{Path: "room/record.flv", Input: filesystem.Stamp{Size: 30, MTime: 40}}
-	if err := s.Reconcile(ctx, r, "", "volume", old, Inventory{Files: map[string]File{f.Path: f}}, false); err != nil {
+	if err := s.Reconcile(ctx, r, "volume", old, Inventory{Files: map[string]File{f.Path: f}}, false); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := s.Queue(ctx, r, []Task{{Path: f.Path, Parameters: "first"}, {Path: f.Path, Parameters: "retry", Redo: true}})
@@ -79,11 +79,11 @@ func TestTaskRecoveryAndRebuildKeepsHistory(t *testing.T) {
 	if err := s.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := s.Load(ctx, r, "room")
+	snap, err := s.Load(ctx, r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reconcile(ctx, r, "room", "volume", snap, Inventory{}, true); err != nil {
+	if err := s.Reconcile(ctx, r, "volume", snap, Inventory{}, true); err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := s.History(ctx, r, f.Path)

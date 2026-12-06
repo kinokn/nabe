@@ -77,10 +77,9 @@ func (s *Store) Recover(ctx context.Context) error {
 
 const taskColumns = "id,path,status,redo,parameters,log,queued_at,started_at,finished_at,elapsed_ms,output_size,error"
 
-func (s *Store) Latest(ctx context.Context, r Roots, prefix string) ([]Task, error) {
-	where, args := subtree("path", prefix)
+func (s *Store) Latest(ctx context.Context, r Roots) ([]Task, error) {
 	return s.tasks(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id IN (SELECT max(id) FROM tasks WHERE "+rootFilter+
-		where+" GROUP BY path) ORDER BY id DESC LIMIT 200", append([]any{r.Source, r.Output}, args...)...)
+		" GROUP BY path) ORDER BY id DESC LIMIT 200", r.Source, r.Output)
 }
 
 func (s *Store) History(ctx context.Context, r Roots, path string) ([]Task, error) {

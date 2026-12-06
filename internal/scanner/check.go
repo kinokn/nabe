@@ -9,15 +9,15 @@ import (
 	"nabe/internal/filesystem"
 )
 
-func CheckMedia(c config.Settings, source string) error {
-	source, err := c.Paths().ScanDirectory(source)
-	if err != nil {
+func CheckMedia(c config.Settings) error {
+	source, output := c.Source, c.Output
+	if source == "" {
+		return fmt.Errorf("choose a source directory")
+	}
+	if err := c.Paths().Validate(); err != nil {
 		return err
 	}
-	output, err := c.Paths().OutputDir(source)
-	if err != nil {
-		return err
-	}
+
 	if err := filesystem.CheckPath(source); err != nil {
 		return err
 	}

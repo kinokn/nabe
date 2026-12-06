@@ -9,46 +9,54 @@ import (
 	"time"
 
 	"nabe/configs"
+	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 type Settings struct {
-	Source             string  `toml:"source_dir"`
-	Output             string  `toml:"output_dir"`
-	Tools              string  `toml:"tool_dir"`
-	FFmpegPath         string  `toml:"ffmpeg_path"`
-	FFprobePath        string  `toml:"ffprobe_path"`
-	DanmakuFactoryPath string  `toml:"danmaku_factory_path"`
-	DatabaseFile       string  `toml:"database_file"`
-	Language           string  `toml:"language"`
-	ThemeFile          string  `toml:"theme_file"`
-	FontFile           string  `toml:"font_file"`
-	FontName           string  `toml:"font_name"`
-	FontSize           int     `toml:"font_size"`
-	ReferenceHeight    int     `toml:"font_reference_height"`
-	Opacity            float64 `toml:"opacity"`
-	DisplayArea        float64 `toml:"display_area"`
-	ScrollArea         float64 `toml:"scroll_area"`
-	Outline            float64 `toml:"outline"`
-	Shadow             float64 `toml:"shadow"`
-	ScrollSeconds      float64 `toml:"scroll_seconds"`
-	MinimumAgeSeconds  int64   `toml:"minimum_age"`
-	OverwriteOutput    bool    `toml:"overwrite_output"`
+	Source             string          `toml:"source_dir"`
+	Output             string          `toml:"output_dir"`
+	Tools              string          `toml:"tool_dir"`
+	FFmpegPath         string          `toml:"ffmpeg_path"`
+	FFprobePath        string          `toml:"ffprobe_path"`
+	DanmakuFactoryPath string          `toml:"danmaku_factory_path"`
+	DatabaseFile       string          `toml:"database_file"`
+	Language           string          `toml:"language"`
+	ThemeFile          string          `toml:"theme_file"`
+	FontFile           string          `toml:"font_file"`
+	FontName           string          `toml:"font_name"`
+	FontSize           int             `toml:"font_size"`
+	ReferenceHeight    int             `toml:"font_reference_height"`
+	Opacity            float64         `toml:"opacity"`
+	DisplayArea        float64         `toml:"display_area"`
+	ScrollArea         float64         `toml:"scroll_area"`
+	Outline            float64         `toml:"outline"`
+	Shadow             float64         `toml:"shadow"`
+	ScrollSeconds      float64         `toml:"scroll_seconds"`
+	MinimumAgeSeconds  int64           `toml:"minimum_age"`
+	Codec              deps.VideoCodec `toml:"codec"`
+	Quality            int             `toml:"quality"`
+	Danmaku            bool            `toml:"danmaku"`
+	OverwriteOutput    bool            `toml:"overwrite_output"`
 
 	Base          string            `toml:"-"`
 	ResolvedTools map[string]string `toml:"-"`
 }
 
 func Load(base, path string) (Settings, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	return decode(base, path, data)
+}
+
+func decode(base, path string, data []byte) (Settings, error) {
 	var c Settings
 	if err := toml.Unmarshal([]byte(configs.Example), &c); err != nil {
 		return c, fmt.Errorf("invalid embedded configuration: %w", err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return c, err
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&c); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
@@ -75,11 +83,16 @@ func Load(base, path string) (Settings, error) {
 }
 
 func (c Settings) validate() error {
-	if c.Source == "" || c.Tools == "" {
-		return fmt.Errorf("source_dir and tool_dir are required")
+	if c.Tools == "" {
+		return fmt.Errorf("tool_dir is required")
 	}
-	if err := c.Paths().Validate(); err != nil {
-		return err
+	if c.Source != "" {
+		if err := c.Paths().Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Codec.Encoder() == "" || c.Quality < 1 || c.Quality > MaxQuality(c.Codec) {
+		return fmt.Errorf("invalid codec or quality")
 	}
 	if c.Language != "en" && c.Language != "zh" {
 		return fmt.Errorf("language must be en or zh")
@@ -131,4 +144,11 @@ func (c Settings) ToolOverrides() map[string]string {
 
 func (c Settings) Tool(name string) string {
 	return c.ResolvedTools[name]
+}
+
+func MaxQuality(codec deps.VideoCodec) int {
+	if codec == deps.AV1 {
+		return 63
+	}
+	return 51
 }

@@ -15,26 +15,13 @@ type Mapping struct {
 func (m Mapping) InPlace() bool { return m.Source == m.Output }
 
 func (m Mapping) Validate() error {
+	if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Output) {
+		return fmt.Errorf("media roots must be absolute paths")
+	}
 	if !m.InPlace() && (Contains(m.Source, m.Output) || Contains(m.Output, m.Source)) {
 		return fmt.Errorf("source_dir and output_dir must be equal or disjoint")
 	}
 	return nil
-}
-
-// ScanDirectory resolves a selection within the configured source without requiring it to exist.
-func (m Mapping) ScanDirectory(path string) (string, error) {
-	dir, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	if !Contains(m.Source, dir) {
-		return "", fmt.Errorf("directory is outside the source root: %s", dir)
-	}
-	relative, err := filepath.Rel(m.Source, dir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(m.Source, relative), nil
 }
 
 func (m Mapping) OutputDir(sourceDir string) (string, error) {

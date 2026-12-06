@@ -1,7 +1,10 @@
 # Relative paths are resolved from the directory containing the nabe executable.
 # Leave output_dir empty for *.nabe.mp4 files in place, or use a separate directory.
-source_dir = "input"
+source_dir = "" # Choose the recording directory during first launch.
 output_dir = ""
+codec = "av1" # av1, hevc (H.265), or h264
+quality = 28 # NVENC constant quality. Lower is higher quality (1–63 for AV1, 1–51 otherwise).
+danmaku = true # Overlay a matching nonempty XML when available.
 overwrite_output = false # On a name collision, save a numbered copy. Set true to replace the existing MP4.
 
 tool_dir = "bin" # Tool search directory. Optional per-tool paths take precedence.

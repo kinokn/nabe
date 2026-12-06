@@ -2,12 +2,10 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/store"
 
@@ -22,33 +20,12 @@ type historyMsg struct {
 }
 
 func (m *model) restoreJobs(tasks []store.Task) {
-	if m.directory != m.scanTarget {
-		keep := m.jobOrder[:0]
-		for _, path := range m.jobOrder {
-			if m.jobs[path].restored {
-				delete(m.jobs, path)
-			} else {
-				keep = append(keep, path)
-			}
-		}
-		m.jobOrder = keep
-		m.jobCursor, m.jobTop = 0, 0
-	}
 	for _, task := range tasks {
 		path := filepath.Join(m.config.Source, filepath.FromSlash(task.Path))
 		if m.jobs[path] != nil {
 			continue
 		}
-		var params struct{ Encoder string }
-		var codec deps.VideoCodec
-		if json.Unmarshal([]byte(task.Parameters), &params) == nil {
-			value := deps.VideoCodec(strings.TrimSuffix(params.Encoder, "_nvenc"))
-			if value.Encoder() != "" {
-				codec = value
-			}
-		}
-		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log, restored: true, redo: task.Redo,
-			codec: codec, outputSize: task.OutputSize}
+		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log}
 		m.jobOrder = append(m.jobOrder, path)
 	}
 }
@@ -59,8 +36,8 @@ func (m *model) showHistory() tea.Cmd {
 		if len(m.jobOrder) > 0 {
 			path = m.jobOrder[m.jobCursor]
 		}
-	} else if n := m.current(); n != nil && n.file != nil && n.file.Source.Present() {
-		path = n.path
+	} else if n := m.current(); n != nil && n.record != nil && n.record.Source.Present() {
+		path = n.record.Path
 	}
 	if path == "" || m.db == nil {
 		return nil

@@ -2,6 +2,7 @@ package encoder
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"nabe/internal/config"
+	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 	"nabe/internal/store"
@@ -27,7 +29,7 @@ func testBatch(t *testing.T) (config.Settings, *store.Store) {
 		"DanmakuFactory": c.Layout().Path("bin/DanmakuFactory"),
 	}
 	testfixture.File(t, c.Tool("ffprobe"), `#!/bin/sh
-printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1","width":1920,"height":1080}]}'
+printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1","width":1920,"height":1080}],"format":{"duration":"10","format_name":"mp4"}}'
 `, 0)
 	if err := os.Chmod(c.Tool("ffprobe"), 0700); err != nil {
 		t.Fatal(err)
@@ -60,7 +62,7 @@ func TestPublishRequiresValidatedOutput(t *testing.T) {
 			output := filepath.Join(dir, "clip.mp4")
 			expectedFiles := map[string]string{}
 			testfixture.File(t, source, "input", 48*time.Hour)
-			request := Request{Path: source}
+			request := liveRequest(t, source)
 			if tc.redo {
 				testfixture.File(t, output, "old output", 0)
 				expectedFiles["clip.mp4"] = "old output"
@@ -97,7 +99,7 @@ printf '%s' 'new output' > "$output"
 				testfixture.File(t, c.Tool("ffprobe"), `#!/bin/sh
 for path do :; done
 case "$path" in *.partial.mp4) width=1280 ;; *) width=1920 ;; esac
-printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height":1080}]}\n' "$width"
+printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height":1080}],"format":{"duration":"10","format_name":"mp4"}}\n' "$width"
 `, 0)
 			}
 			var finished Event
@@ -149,7 +151,7 @@ exit 1
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	requests := []Request{{Path: source}}
+	requests := []Request{liveRequest(t, source)}
 	result := RunBatch(ctx, c, db, requests, nil)
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "NVENC") || result.HistoryErr != nil {
 		t.Fatalf("unexpected preflight result: %v %v", result.Err, result.HistoryErr)
@@ -198,7 +200,7 @@ printf '%s\n' 'fps=60.5' 'speed=1.25x' 'out_time_us=2000000' 'progress=end'
 printf '%s' 'encoded' > "$output"
 `)
 	var progress, finished Event
-	result := RunBatch(context.Background(), c, db, []Request{{Path: source}}, func(event Event) {
+	result := RunBatch(context.Background(), c, db, []Request{liveRequest(t, source)}, func(event Event) {
 		switch event.Kind {
 		case TaskProgress:
 			progress = event
@@ -275,25 +277,36 @@ printf '%s' 'replacement' > "$output"
 }
 
 func TestBatchCancellationFinishesPendingTasks(t *testing.T) {
-	c, db := testBatch(t)
-	executable(t, c.Tool("ffmpeg"), "#!/bin/sh\nexit 0\n")
-	first, second := filepath.Join(c.Source, "a.flv"), filepath.Join(c.Source, "b.flv")
-	for _, path := range []string{first, second} {
-		testfixture.File(t, path, "video", 48*time.Hour)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result := RunBatch(ctx, c, db, []Request{{Path: first}, {Path: second}}, func(event Event) {
-		if event.Kind == TaskStarted {
-			cancel()
-		}
-	})
-	if result.Err != context.Canceled || result.HistoryErr != nil {
-		t.Fatalf("cancellation result: %+v", result)
-	}
-	tasks, err := db.Latest(context.Background(), store.Roots{Source: c.Source, Output: c.Output}, "")
-	if err != nil || len(tasks) != 2 || tasks[0].Status != "interrupted" || tasks[1].Status != "interrupted" || tasks[0].Started != 0 {
-		t.Fatalf("cancellation did not finish pending tasks: %+v, %v", tasks, err)
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			c, db := testBatch(t)
+			executable(t, c.Tool("ffmpeg"), "#!/bin/sh\nexit 0\n")
+			var requests []Request
+			for i := 0; i < count; i++ {
+				path := filepath.Join(c.Source, fmt.Sprintf("%d.flv", i))
+				testfixture.File(t, path, "video", 48*time.Hour)
+				requests = append(requests, liveRequest(t, path))
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := RunBatch(ctx, c, db, requests, func(event Event) {
+				if event.Kind == TaskStarted {
+					cancel()
+				}
+			})
+			if result.Err != context.Canceled || result.HistoryErr != nil {
+				t.Fatalf("cancellation result: %+v", result)
+			}
+			tasks, err := db.Latest(context.Background(), store.Roots{Source: c.Source, Output: c.Output})
+			if err != nil || len(tasks) != count {
+				t.Fatalf("history: %+v %v", tasks, err)
+			}
+			for _, task := range tasks {
+				if task.Status != "interrupted" || (task.Path == "1.flv" && task.Started != 0) {
+					t.Fatalf("cancellation did not finish pending task: %+v", task)
+				}
+			}
+		})
 	}
 }
 
@@ -302,5 +315,98 @@ func executable(t *testing.T, path, script string) {
 	testfixture.File(t, path, script, 0)
 	if err := os.Chmod(path, 0700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func liveRequest(t *testing.T, path string) Request {
+	t.Helper()
+	video, err := filesystem.Regular(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml, err := filesystem.OptionalFile(filesystem.Stem(path) + ".xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Request{Path: path, SourceInfo: video, DanmakuInfo: xml}
+}
+
+func TestBatchUsesConfiguredCodecQualityAndDanmakuSwitch(t *testing.T) {
+	for _, codec := range deps.VideoCodecs() {
+		t.Run(string(codec), func(t *testing.T) {
+			c, db := testBatch(t)
+			c.Codec, c.Quality, c.Danmaku = codec, config.MaxQuality(codec), false
+			delete(c.ResolvedTools, "DanmakuFactory")
+			source := filepath.Join(c.Source, "clip.flv")
+			testfixture.File(t, source, "original", 48*time.Hour)
+			// A recent XML must be ignored completely when compositing is disabled.
+			testfixture.File(t, filesystem.Stem(source)+".xml", "recent comments", 0)
+			probe := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' '{"streams":[{"codec_type":"video","codec_name":"%s","width":1920,"height":1080},{"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"10","format_name":"mp4"}}'
+`, codec)
+			executable(t, c.Tool("ffprobe"), probe)
+			executable(t, c.Tool("ffmpeg"), `#!/bin/sh
+for output do :; done
+case "$output" in *.partial.mp4) ;; *) exit 0 ;; esac
+printf '%s' 'encoded' > "$output"
+`)
+			result := RunBatch(context.Background(), c, db, []Request{liveRequest(t, source)}, nil)
+			if result.Err != nil || result.HistoryErr != nil {
+				t.Fatalf("batch: %+v", result)
+			}
+			tasks, err := db.Latest(context.Background(), store.Roots{Source: c.Source, Output: c.Output})
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("history: %+v %v", tasks, err)
+			}
+			params := tasks[0].Parameters
+			for _, part := range []string{codec.Encoder(), fmt.Sprintf(`"Quality":%d`, c.Quality), `"Danmaku":false`, fmt.Sprintf(`"-cq","%d"`, c.Quality)} {
+				if !strings.Contains(params, part) {
+					t.Errorf("missing %s in %s", part, params)
+				}
+			}
+			if strings.Contains(params, "overlay.ass") || tasks[0].Status != "done" {
+				t.Fatalf("unexpected result: %+v", tasks[0])
+			}
+		})
+	}
+}
+
+func TestBatchRejectsDurationAndAudioMismatch(t *testing.T) {
+	for _, fixture := range []struct{ duration, audio, problem string }{
+		{"2", `,{"codec_type":"audio","codec_name":"aac"}`, "duration"},
+		{"10", "", "stream counts"},
+	} {
+		t.Run(fixture.problem, func(t *testing.T) {
+			c, db := testBatch(t)
+			source := filepath.Join(c.Source, "clip.flv")
+			testfixture.File(t, source, "original", 48*time.Hour)
+			executable(t, c.Tool("ffmpeg"), `#!/bin/sh
+for output do :; done
+case "$output" in *.partial.mp4) printf '%s' 'encoded' > "$output" ;; esac
+`)
+			executable(t, c.Tool("ffprobe"), fmt.Sprintf(`#!/bin/sh
+for path do :; done
+case "$path" in
+*.partial.mp4) duration=%s; audio='%s' ;;
+*) duration=10; audio=',{"codec_type":"audio","codec_name":"aac"}' ;;
+esac
+printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":1920,"height":1080}%%s],"format":{"duration":"%%s","format_name":"mp4"}}\n' "$audio" "$duration"
+`, fixture.duration, fixture.audio))
+			result := RunBatch(context.Background(), c, db, []Request{liveRequest(t, source)}, nil)
+			if result.Err != ErrTaskFailures {
+				t.Fatalf("batch result: %+v", result)
+			}
+			tasks, err := db.Latest(context.Background(), store.Roots{Source: c.Source, Output: c.Output})
+			if err != nil || len(tasks) != 1 || !strings.Contains(tasks[0].Error, fixture.problem) {
+				t.Fatalf("missing validation error: %+v %v", tasks, err)
+			}
+			output, err := c.OutputPath(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("invalid output published: %v", err)
+			}
+		})
 	}
 }

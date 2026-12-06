@@ -29,6 +29,18 @@ func taskCommand(ctx context.Context, dir, tool string, args ...string) *exec.Cm
 
 func encodeRecording(ctx context.Context, c config.Settings, request Request, work string, log io.Writer, emit func(Event), saveParameters func([]string)) (string, int64, error) {
 	source := request.Path
+	if request.SourceInfo == nil {
+		return "", 0, errors.New("recording has not been checked by a live scan")
+	}
+	if request.Mounts != (filesystem.Mounts{}) {
+		current, err := filesystem.InspectMounts(c.Source, c.Output)
+		if err != nil {
+			return "", 0, err
+		}
+		if current != request.Mounts {
+			return "", 0, errors.New("filesystem changed since the recording was scanned")
+		}
+	}
 	if err := filesystem.CheckPath(source); err != nil {
 		return "", 0, err
 	}
@@ -44,14 +56,18 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 		return "", 0, fmt.Errorf("conflicting recording names: %s", source)
 	}
 	xml := filesystem.Stem(source) + ".xml"
-	xmlInfo, err := filesystem.OptionalFile(xml)
-	if err != nil {
-		return "", 0, err
-	}
-	if request.SourceInfo != nil {
-		if !filesystem.SameVersion(input, request.SourceInfo) || !filesystem.SameVersion(xmlInfo, request.DanmakuInfo) {
-			return "", 0, fmt.Errorf("recording or XML changed since confirmation: %s", source)
+	var xmlInfo fs.FileInfo
+	if c.Danmaku {
+		if err := filesystem.CheckPath(xml); err != nil {
+			return "", 0, err
 		}
+		xmlInfo, err = filesystem.OptionalFile(xml)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+	if !filesystem.SameVersion(input, request.SourceInfo) || (c.Danmaku && !filesystem.SameVersion(xmlInfo, request.DanmakuInfo)) {
+		return "", 0, fmt.Errorf("recording or XML changed since confirmation: %s", source)
 	}
 	cutoff := time.Now().Add(-c.MinimumAge())
 	if input.ModTime().After(cutoff) || (xmlInfo != nil && xmlInfo.ModTime().After(cutoff)) {
@@ -106,8 +122,8 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 		return "", 0, err
 	}
 	video := info.Video()
-	if video.Width <= 0 || video.Height <= 0 {
-		return "", 0, errors.New("could not read video dimensions")
+	if video.Width <= 0 || video.Height <= 0 || info.Duration() == 0 {
+		return "", 0, errors.New("could not read video dimensions or duration")
 	}
 	var filter []string
 	taskDir := work
@@ -124,7 +140,7 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 			return "", 0, err
 		}
 		filter = []string{"-vf", "ass=overlay.ass:fontsdir=fonts"}
-	} else {
+	} else if c.Danmaku {
 		fmt.Fprintln(log, "No XML: encoding video without danmaku")
 	}
 	if err := os.MkdirAll(outputDir, 0700); err != nil {
@@ -150,13 +166,12 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 		}
 	}()
 
-	duration, _ := strconv.ParseFloat(info.Format.Duration, 64)
-	emit(Event{Kind: TaskDuration, Duration: duration})
+	emit(Event{Kind: TaskDuration, Duration: info.Duration()})
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "warning", "-nostats", "-stats_period", "1", "-progress", "pipe:1",
 		"-y", "-i", source, "-map", "0:v:0", "-map", "0:a?"}
 	args = append(args, filter...)
-	codec := request.videoCodec()
-	args = append(args, "-fps_mode", "passthrough", "-c:v", codec.Encoder(), "-pix_fmt", "yuv420p")
+	codec := c.Codec
+	args = append(args, "-fps_mode", "passthrough", "-c:v", codec.Encoder(), "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", strconv.Itoa(c.Quality), "-b:v", "0")
 	audio := []string{"-c:a", "copy"}
 	for _, stream := range info.Streams {
 		if stream.Type == "audio" && stream.Codec != "aac" {
@@ -186,11 +201,11 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 	if err != nil {
 		return "", 0, err
 	}
-	expected := Stream{Type: "video", Codec: string(codec), Width: video.Width, Height: video.Height}
-	actual := converted.Video()
-	actual.FPS = ""
-	if actual != expected {
-		return "", 0, fmt.Errorf("encoded video failed %s codec or dimensions validation", codec)
+	if out.Size() == 0 {
+		return "", 0, errors.New("encoded output is empty")
+	}
+	if err := converted.CheckOutput(info, string(codec)); err != nil {
+		return "", 0, err
 	}
 	currentMounts, err := filesystem.InspectMounts(filepath.Dir(source), outputDir)
 	if err != nil {
@@ -202,8 +217,13 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 	for _, item := range []struct {
 		path string
 		info fs.FileInfo
-	}{{source, input}, {xml, xmlInfo}, {partial.Name(), out}} {
+	}{{source, input}, {partial.Name(), out}} {
 		if err := filesystem.Unchanged(item.path, item.info); err != nil {
+			return "", 0, err
+		}
+	}
+	if c.Danmaku {
+		if err := filesystem.Unchanged(xml, xmlInfo); err != nil {
 			return "", 0, err
 		}
 	}

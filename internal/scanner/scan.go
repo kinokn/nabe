@@ -42,7 +42,7 @@ func indexedRecording(c config.Settings, f store.File, cutoff time.Time) recordi
 			File:  recording.File{Path: filesystem.Stem(path) + ".xml", Stamp: f.XML},
 			State: danmakuState(f.XML),
 		}
-		r.Recent = r.Recent || f.XML.MTime > cutoff.UnixNano()
+		r.Danmaku.Recent = f.XML.MTime > cutoff.UnixNano()
 	}
 	if f.Flags&indexXMLConflict != 0 || (r.Conflict && r.Danmaku.Present()) {
 		r.Danmaku.State = recording.DanmakuConflict
@@ -78,7 +78,7 @@ func unmatchedRecording(c config.Settings, key store.UnmatchedKey, stamp filesys
 	if key.Kind == store.UnmatchedOutput {
 		return recording.Recording{Path: path, Output: recording.Output{File: file}}
 	}
-	return recording.Recording{Path: path, Danmaku: recording.Danmaku{File: file, State: danmakuState(stamp)}}
+	return recording.Recording{Path: path, Danmaku: recording.Danmaku{File: file, State: danmakuState(stamp), Recent: stamp.MTime > time.Now().Add(-c.MinimumAge()).UnixNano()}}
 }
 
 type outputProbe func(context.Context, string) (bool, error)
@@ -93,14 +93,12 @@ type walk struct {
 	files    store.Inventory
 	records  []recording.Recording
 	claimed  map[string]bool
-	progress func(int)
+	observed func(recording.Recording)
+	mounts   filesystem.Mounts
 }
 
-func walkRecordings(ctx context.Context, c config.Settings, directory string, old store.Snapshot, rebuild bool,
-	probe outputProbe, progress func(int)) (*walk, string, error) {
-	if !filesystem.Contains(c.Source, directory) {
-		return nil, "", fmt.Errorf("scan directory is outside the source root: %s", directory)
-	}
+func walkRecordings(ctx context.Context, c config.Settings, old store.Snapshot, rebuild bool,
+	probe outputProbe, observed func(recording.Recording)) (*walk, string, error) {
 	if err := c.Paths().Validate(); err != nil {
 		return nil, "", err
 	}
@@ -114,12 +112,12 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 	if old.Volume != "" && old.Volume != mounts.Stable {
 		return nil, "", store.ErrVolumeChanged
 	}
-	root, err := filesystem.OptionalDirectory(directory)
+	root, err := filesystem.OptionalDirectory(c.Source)
 	if err != nil {
 		return nil, "", err
 	}
 	if root == nil {
-		return nil, "", fmt.Errorf("scan directory is unavailable: %w", &fs.PathError{Op: "stat", Path: directory, Err: fs.ErrNotExist})
+		return nil, "", fmt.Errorf("scan directory is unavailable: %w", &fs.PathError{Op: "stat", Path: c.Source, Err: fs.ErrNotExist})
 	}
 	output, err := filesystem.OptionalDirectory(c.Output)
 	if err != nil {
@@ -132,13 +130,13 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 		config: c, old: old, rebuild: rebuild, probe: probe, cutoff: time.Now().Add(-c.MinimumAge()),
 		files: store.Inventory{Files: make(map[string]store.File, len(old.Files)),
 			Unmatched: make(map[store.UnmatchedKey]filesystem.Stamp, len(old.Unmatched))},
-		claimed: make(map[string]bool), progress: progress,
+		claimed: make(map[string]bool), observed: observed, mounts: mounts,
 	}
-	if err := w.scanFolder(ctx, directory); err != nil {
+	if err := w.scanFolder(ctx, c.Source); err != nil {
 		return nil, "", err
 	}
-	if outputDir, err := c.Paths().OutputDir(directory); err == nil && output != nil {
-		if err := w.walkUnmatchedOutputs(ctx, outputDir); err != nil {
+	if !c.Paths().InPlace() && output != nil {
+		if err := w.walkUnmatchedOutputs(ctx, c.Output); err != nil {
 			return nil, "", err
 		}
 	}
@@ -149,7 +147,7 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 	if current != mounts {
 		return nil, "", store.ErrVolumeChanged
 	}
-	if err := filesystem.SameDirectory(directory, root); err != nil {
+	if err := filesystem.SameDirectory(c.Source, root); err != nil {
 		return nil, "", err
 	}
 	if err := filesystem.SameDirectory(c.Output, output); err != nil {
@@ -184,11 +182,26 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	var dirs, videos, xmlFiles []string
+	var dirs, videos, xmlFiles, outputs []string
 	counts := make(map[string]int)
 	xmlNames := make(map[string]string)
+	var outputNames map[string]string
+	if c.Paths().InPlace() {
+		outputNames = make(map[string]string, len(entries))
+	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
+		if outputNames != nil {
+			key := strings.ToLower(entry.Name())
+			if _, duplicate := outputNames[key]; duplicate {
+				outputNames[key] = ""
+			} else {
+				outputNames[key] = entry.Name()
+			}
+			if entry.Type().IsRegular() && recording.IsInPlaceOutput(path) {
+				outputs = append(outputs, path)
+			}
+		}
 		switch {
 		case entry.IsDir():
 			dirs = append(dirs, path)
@@ -208,8 +221,7 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 			}
 		}
 	}
-	var outputNames map[string]string
-	if len(videos) != 0 {
+	if len(videos) != 0 && !c.Paths().InPlace() {
 		outDir, err := c.Paths().OutputDir(dir)
 		if err != nil {
 			return err
@@ -227,6 +239,13 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 	for _, path := range xmlFiles {
 		if !w.claimed[path] {
 			if err := w.addUnmatched(path, c.Source, store.UnmatchedDanmaku); err != nil {
+				return err
+			}
+		}
+	}
+	for _, path := range outputs {
+		if !w.claimed[path] {
+			if err := w.addUnmatched(path, c.Output, store.UnmatchedOutput); err != nil {
 				return err
 			}
 		}
@@ -260,16 +279,16 @@ func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlName
 	if present, exists := xmlNames[strings.ToLower(xmlPath)]; exists {
 		switch {
 		case present != xmlPath:
-			f.Flags |= indexXMLConflict | indexBlocked
+			f.Flags |= indexXMLConflict
 		default:
 			xml, err = filesystem.Regular(xmlPath)
 			if errors.Is(err, filesystem.ErrNonRegular) {
-				f.Flags |= indexXMLConflict | indexBlocked
+				f.Flags |= indexXMLConflict
 				xml = nil
 			} else if err != nil {
 				return err
 			} else {
-				w.claimed[xmlPath] = true
+				w.claimed[xmlPath] = f.Flags&indexConflict == 0
 				f.Flags |= indexXMLPresent
 				f.XML = filesystem.Fingerprint(xml)
 			}
@@ -289,10 +308,7 @@ func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlName
 	r := indexedRecording(w.config, f, w.cutoff)
 	r.Source.Info, r.Danmaku.Info, r.Output.Info = info, xml, out
 	w.files.Files[f.Path] = f
-	w.records = append(w.records, r)
-	if w.progress != nil {
-		w.progress(len(w.records))
-	}
+	w.observe(r)
 	return nil
 }
 
@@ -351,10 +367,7 @@ func (w *walk) addUnmatched(path, root string, kind store.UnmatchedKind) error {
 	key := store.UnmatchedKey{Path: filesystem.RelativeKey(root, path), Kind: kind}
 	stamp := filesystem.Fingerprint(info)
 	w.files.Unmatched[key] = stamp
-	w.records = append(w.records, unmatchedRecording(w.config, key, stamp, info))
-	if w.progress != nil {
-		w.progress(len(w.records))
-	}
+	w.observe(unmatchedRecording(w.config, key, stamp, info))
 	return nil
 }
 
@@ -374,10 +387,17 @@ func (w *walk) walkUnmatchedOutputs(ctx context.Context, dir string) error {
 		if entry.IsDir() {
 			return filesystem.CheckPath(path)
 		}
-		if !entry.Type().IsRegular() || !recording.IsOutput(path) || w.claimed[path] ||
-			(c.Paths().InPlace() && !recording.IsInPlaceOutput(path)) {
+		if !entry.Type().IsRegular() || !recording.IsOutput(path) || w.claimed[path] {
 			return nil
 		}
 		return w.addUnmatched(path, c.Output, store.UnmatchedOutput)
 	})
+}
+
+func (w *walk) observe(r recording.Recording) {
+	r.Mounts = w.mounts
+	w.records = append(w.records, r)
+	if w.observed != nil {
+		w.observed(r)
+	}
 }

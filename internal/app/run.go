@@ -41,7 +41,6 @@ func run(args []string, build BuildInfo) error {
 	flags := flag.NewFlagSet("nabe", flag.ContinueOnError)
 	appRoot := flags.String("app-root", "", "application root (default: executable directory)")
 	configPath := flags.String("config", "", "configuration file (default: conf/nabe.toml)")
-	root := flags.String("root", "", "scan this recording directory on startup")
 	language := flags.String("lang", "", "interface language (en or zh)")
 	showVersion := flags.Bool("version", false, "print version, commit and build platform")
 	check := flags.Bool("check", false, "initialize and check the runtime without opening the TUI")
@@ -112,12 +111,17 @@ func run(args []string, build BuildInfo) error {
 	if *manual {
 		return printManual(manager)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	report, reportErr := manager.Check(ctx)
-	interrupted := ctx.Err()
-	cancel() // Bubble Tea takes ownership of terminal signals in interactive mode.
-	if interrupted != nil {
-		return interrupted
+	backgroundCheck := command == "" && !*check && c.Source != ""
+	var report deps.Report
+	var reportErr error
+	if !backgroundCheck {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		report, reportErr = manager.Check(ctx)
+		interrupted := ctx.Err()
+		cancel() // Bubble Tea takes ownership of terminal signals in interactive mode.
+		if interrupted != nil {
+			return interrupted
+		}
 	}
 	if command == "doctor" || *rescan || *download {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -125,15 +129,11 @@ func run(args []string, build BuildInfo) error {
 		return dependencyCLI(ctx, c, manager, report, reportErr, command == "doctor", *download)
 	}
 
-	scan := c.Source
-	if *root != "" {
-		scan = layout.Path(*root)
-	}
 	palette, themeErr := theme.Load(c.ThemeFile)
 	c.ResolvedTools = report.Paths()
 	opts := tui.Options{
 		Settings: c, Styles: palette.Styles(), Manager: &manager, Dependencies: report, DependencyErr: reportErr,
-		Language: *language, Version: build.Version,
+		Language: *language, Version: build.Version, ConfigPath: path, BackgroundDependencyCheck: backgroundCheck,
 	}
 	if command == "setup" {
 		opts.SetupOnly = true
@@ -160,7 +160,7 @@ func run(args []string, build BuildInfo) error {
 		}
 	}
 	if *check {
-		if err := errors.Join(scanner.CheckMedia(c, scan), themeErr, fontErr); err != nil {
+		if err := errors.Join(scanner.CheckMedia(c), themeErr, fontErr); err != nil {
 			return err
 		}
 		fmt.Printf("Runtime ready. Config %s, SQLite %s\n", path, c.DatabaseFile)
@@ -168,9 +168,6 @@ func run(args []string, build BuildInfo) error {
 	}
 
 	opts.ThemeErr, opts.FontErr = themeErr, fontErr
-	if *root != "" {
-		opts.DirectPath = scan
-	}
 	return tui.Run(opts)
 }
 

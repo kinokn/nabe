@@ -33,7 +33,7 @@ func TestOpenStoreRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer reopened.Close()
-		tasks, err := reopened.Latest(ctx, roots, "")
+		tasks, err := reopened.Latest(ctx, roots)
 		if err != nil || len(tasks) != len(want) {
 			t.Fatalf("reopened tasks: %+v %v", tasks, err)
 		}

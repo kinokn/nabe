@@ -2,36 +2,21 @@ package tui
 
 import (
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
+	"nabe/internal/cleanup"
+	"nabe/internal/config"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 )
 
-type totals struct {
-	total, done                 int
-	input, matchedInput, output int64
-}
-
-func (t *totals) add(f recording.Recording) {
-	t.total++
-	t.input += f.Source.Stamp.Size
-	if f.Output.Verification == recording.Verified {
-		t.done++
-		t.matchedInput += f.Source.Stamp.Size
-		t.output += f.Output.Stamp.Size
-	}
-}
-
 type node struct {
-	path     string
-	file     *recording.Recording
-	children []*node
-	parent   *node
-	stats    totals
-	pending  []string
+	key, path string
+	record    *recording.Recording
+	file      *cleanup.Candidate
+	children  []*node
+	parent    *node
 }
 
 type row struct {
@@ -39,121 +24,110 @@ type row struct {
 	depth int
 }
 
-func makeTree(directory string, files []recording.Recording) (*node, map[string]*node) {
-	root := &node{path: directory}
-	index := map[string]*node{directory: root}
+func makeTree(c config.Settings, records map[string]recording.Recording) (*node, map[string]*node) {
+	root := &node{key: "dir:" + c.Source, path: c.Source}
+	folders := map[string]*node{c.Source: root}
+	index := make(map[string]*node, len(records))
 	var folder func(string) *node
 	folder = func(path string) *node {
-		if found := index[path]; found != nil {
-			return found
+		if n := folders[path]; n != nil {
+			return n
 		}
 		parent := folder(filepath.Dir(path))
-		n := &node{path: path, parent: parent}
+		n := &node{key: "dir:" + path, path: path, parent: parent}
 		parent.children = append(parent.children, n)
-		index[path] = n
+		folders[path] = n
 		return n
 	}
-	for i := range files {
-		f := &files[i]
-		if f.OutputOnly() && !filesystem.Contains(directory, f.Path) {
-			n := &node{path: f.Path, file: f, parent: root}
-			index[f.Path] = n
-			root.children = append(root.children, n)
-			continue
-		}
-		if f.Path == directory || !filesystem.Contains(directory, f.Path) {
-			continue
-		}
-		parent := folder(filepath.Dir(f.Path))
-		n := &node{path: f.Path, file: f, parent: parent}
-		if f.Selectable() {
-			n.pending = []string{f.Path}
-		}
-		if f.Source.Present() {
-			n.stats.add(*f)
-		}
-		index[f.Path] = n
-		parent.children = append(parent.children, n)
-		if f.Source.Present() {
-			for dir := parent; dir != nil; dir = dir.parent {
-				dir.stats.add(*f)
-				dir.pending = append(dir.pending, n.pending...)
+	for _, r := range records {
+		dir := filepath.Dir(r.Path)
+		if r.OutputOnly() {
+			relative, err := filepath.Rel(c.Output, dir)
+			if err != nil || !filesystem.Contains(c.Output, dir) {
+				continue
 			}
+			dir = filepath.Join(c.Source, relative)
 		}
+		if !filesystem.Contains(c.Source, dir) {
+			continue
+		}
+		parent := folder(dir)
+		group := &node{key: "record:" + r.Path, path: r.Path, record: &r, parent: parent}
+		for _, file := range cleanup.Candidates(r) {
+			group.children = append(group.children, &node{key: "file:" + file.Path, path: file.Path, record: &r, file: &file, parent: group})
+		}
+		index[r.Path] = group
+		parent.children = append(parent.children, group)
 	}
-	for _, dir := range index {
+	for _, dir := range folders {
 		sort.Slice(dir.children, func(i, j int) bool {
 			a, b := dir.children[i], dir.children[j]
-			if (a.file == nil) != (b.file == nil) {
-				return a.file == nil
+			if (a.record == nil) != (b.record == nil) {
+				return a.record == nil
 			}
-			return a.path < b.path
+			return filepath.Base(a.path) < filepath.Base(b.path)
 		})
 	}
 	return root, index
 }
 
-func compactDate(value string) string {
-	return strings.NewReplacer("-", "", "/", "", ".", "").Replace(value)
-}
+var compactDate = strings.NewReplacer("-", "", "/", "", ".", "")
 
-func matches(file *recording.Recording, filter int, terms []string) bool {
-	done := file.Output.Verification == recording.Verified || file.OutputOnly()
+func matches(r *recording.Recording, filter int, terms []string) bool {
+	done := r.Output.Verification == recording.Verified || r.OutputOnly()
 	if (filter == 1 && !done) || (filter == 2 && done) {
 		return false
 	}
-	path := strings.ToLower(file.Path)
+	paths := strings.ToLower(strings.Join([]string{r.Path, r.Danmaku.Path, r.Output.Path}, "\n"))
 	for _, term := range terms {
-		if strings.Contains(path, term) {
+		if strings.Contains(paths, term) {
 			continue
 		}
-		date := compactDate(term)
-		if len(date) != 8 || strings.Trim(date, "0123456789") != "" || !strings.Contains(compactDate(path), date) {
+		date := compactDate.Replace(term)
+		if len(date) != 8 || strings.Trim(date, "0123456789") != "" ||
+			!strings.Contains(compactDate.Replace(paths), date) {
 			return false
 		}
 	}
 	return true
 }
 
-func treeRows(root *node, expanded map[string]bool, filter int, query string) []row {
+func treeRows(root *node, expanded, searchCollapsed map[string]bool, cleanupMode bool, filter int, query string) []row {
 	if root == nil {
 		return nil
 	}
-	terms := strings.Fields(strings.ToLower(query))
+	terms := searchTerms(query)
+	filtering := filter != 0 || len(terms) != 0
 	visible := make(map[*node]bool)
-	if filter != 0 || len(terms) != 0 {
-		var classify func(*node) bool
-		classify = func(n *node) bool {
-			if n.file != nil {
-				return matches(n.file, filter, terms)
-			}
-			found := false
-			for _, child := range n.children {
-				if classify(child) {
-					found = true
-				}
-			}
-			visible[n] = found
-			return found
+	var classify func(*node) bool
+	classify = func(n *node) bool {
+		if n.record != nil {
+			return matches(n.record, filter, terms)
 		}
-		if !classify(root) {
-			return nil
+		for _, child := range n.children {
+			if classify(child) {
+				visible[n] = true
+			}
 		}
+		return visible[n]
+	}
+	if filtering && !classify(root) {
+		return nil
 	}
 	var rows []row
 	var walk func(*node, int)
 	walk = func(n *node, depth int) {
-		if n.file != nil {
-			if matches(n.file, filter, terms) {
-				rows = append(rows, row{n, depth})
+		if filtering {
+			if n.record == nil && !visible[n] || n.record != nil && !matches(n.record, filter, terms) {
+				return
 			}
-			return
 		}
-		if (filter != 0 || len(terms) != 0) && !visible[n] {
-			return
+		rows = append(rows, row{node: n, depth: depth})
+		open := expanded[n.key]
+		if len(terms) > 0 {
+			open = !searchCollapsed[n.key]
 		}
-		rows = append(rows, row{n, depth})
-		if expanded[n.path] {
+		if open && (n.record == nil || cleanupMode) {
 			for _, child := range n.children {
 				walk(child, depth+1)
 			}
@@ -163,25 +137,91 @@ func treeRows(root *node, expanded map[string]bool, filter int, query string) []
 	return rows
 }
 
-func (n *node) publish(output string, bytes int64) {
-	if n == nil || n.file == nil {
+func (m *model) canEncode(r *recording.Recording, redo bool) bool {
+	if !r.EncodeEligible(m.config.Danmaku) {
+		return false
+	}
+	if redo {
+		return r.Output.Verification == recording.Verified
+	}
+	return !r.Output.Present()
+}
+
+func (m *model) canSelectFile(n *node) bool {
+	if n.file == nil || n.file.Recent {
+		return false
+	}
+	return n.file.Kind != cleanup.Output || n.record.Source.Info == nil || n.file.Info == nil ||
+		!filesystem.SameVersion(n.record.Source.Info, n.file.Info)
+}
+
+func selectionMark(selected int, count int) string {
+	switch {
+	case count == 0:
+		return "   "
+	case selected == count:
+		return "[x]"
+	case selected == 0:
+		return "[ ]"
+	default:
+		return "[-]"
+	}
+}
+
+type selectionCount struct {
+	selected, total int
+}
+
+func (m *model) choices(n *node, visit func(string)) {
+	if n.record == nil {
+		for _, child := range n.children {
+			m.choices(child, visit)
+		}
 		return
 	}
-	wasDone, delta := n.file.Output.Verification == recording.Verified, bytes
-	if wasDone {
-		delta -= n.file.Output.Stamp.Size
-	}
-	n.file.Output = recording.Output{
-		File: recording.File{Path: output, Stamp: filesystem.Stamp{Size: bytes}}, Verification: recording.Verified,
-	}
-	for parent := n; parent != nil; parent = parent.parent {
-		if !wasDone {
-			parent.stats.done++
-			parent.stats.matchedInput += n.file.Source.Stamp.Size
+	if !m.cleanup {
+		if m.canEncode(n.record, false) || m.redoSelected[n.path] {
+			visit(n.path)
 		}
-		parent.stats.output += delta
-		if index := slices.Index(parent.pending, n.path); index >= 0 {
-			parent.pending = slices.Delete(parent.pending, index, index+1)
-		}
+		return
 	}
+	if n.file != nil {
+		if m.canSelectFile(n) {
+			visit(n.path)
+		}
+		return
+	}
+	for _, child := range n.children {
+		m.choices(child, visit)
+	}
+}
+
+// Compute directory checkbox states bottom-up so rendering each row does not
+// repeatedly traverse all descendant recordings.
+func (m *model) selectionMarks() map[*node]selectionCount {
+	result := make(map[*node]selectionCount)
+	var count func(*node) selectionCount
+	count = func(n *node) selectionCount {
+		var value selectionCount
+		if n.record == nil || m.cleanup && n.file == nil {
+			for _, child := range n.children {
+				total := count(child)
+				value.selected += total.selected
+				value.total += total.total
+			}
+		} else {
+			m.choices(n, func(path string) {
+				value.total++
+				if m.modeSelection()[path] {
+					value.selected++
+				}
+			})
+		}
+		result[n] = value
+		return value
+	}
+	if m.tree != nil {
+		count(m.tree)
+	}
+	return result
 }

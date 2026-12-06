@@ -42,7 +42,8 @@ const (
 
 type Danmaku struct {
 	File
-	State DanmakuState
+	State  DanmakuState
+	Recent bool
 }
 
 // Recording represents a source and its companions, or an unmatched output or XML.
@@ -55,18 +56,20 @@ type Recording struct {
 	Recent   bool
 	Conflict bool
 	Blocked  bool
+	Mounts   filesystem.Mounts
 }
 
 func (r Recording) OutputOnly() bool  { return !r.Source.Present() && r.Output.Present() }
 func (r Recording) DanmakuOnly() bool { return !r.Source.Present() && r.Danmaku.Present() }
 
-func (r Recording) Selectable() bool {
-	return r.Source.Present() && !r.Conflict && !r.Blocked && !r.Recent && !r.Output.Present()
+func (r Recording) EncodeEligible(danmaku bool) bool {
+	return r.Source.Present() && !r.Conflict && !r.Blocked && !r.Recent &&
+		(!danmaku || (!r.Danmaku.Recent && r.Danmaku.State != DanmakuConflict))
 }
 
-func (r Recording) CanRedo() bool {
-	return r.Source.Present() && !r.Conflict && !r.Blocked && !r.Recent && r.Output.Verification == Verified
-}
+func (r Recording) Selectable() bool { return r.EncodeEligible(true) && !r.Output.Present() }
+
+func (r Recording) CanRedo() bool { return r.EncodeEligible(true) && r.Output.Verification == Verified }
 
 func IsVideo(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
@@ -97,7 +100,7 @@ func IsInPlaceOutput(path string) bool {
 // IsSource identifies source videos within the configured root.
 func IsSource(paths filesystem.Mapping, path string) bool {
 	return filesystem.Contains(paths.Source, path) && IsVideo(path) &&
-		(!paths.InPlace() || (!IsInPlaceOutput(path) && !strings.HasSuffix(strings.ToLower(path), ".partial.mp4")))
+		!strings.HasSuffix(strings.ToLower(path), ".partial.mp4") && (!paths.InPlace() || !IsInPlaceOutput(path))
 }
 
 // SourceConflict checks for multiple videos with the same stem in a directory.

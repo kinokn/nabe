@@ -21,8 +21,9 @@ type Options struct {
 	Manager                          *deps.Manager
 	Dependencies                     deps.Report
 	Styles                           theme.Styles
-	Language, Version, DirectPath    string
+	Language, Version, ConfigPath    string
 	SetupOnly                        bool
+	BackgroundDependencyCheck        bool
 	DependencyErr, ThemeErr, FontErr error
 }
 
@@ -32,10 +33,11 @@ func Run(options Options) error {
 	}
 	m := newModel()
 	c := options.Settings
-	m.config = c
+	m.config, m.configPath = c, options.ConfigPath
 	m.version, m.skin = options.Version, options.Styles
 	m.scanner, m.db = options.Index, options.Store
 	m.dependencyManager, m.dependencies = options.Manager, options.Dependencies
+	m.checkingDependencies = options.BackgroundDependencyCheck
 	m.setLanguage(c.Language)
 	if options.Language != "" {
 		m.setLanguage(options.Language)
@@ -49,12 +51,7 @@ func Run(options Options) error {
 		if options.FontErr != nil {
 			m.notify("status.config_failed", options.FontErr)
 		}
-		if options.DirectPath == "" {
-			m.startup, m.browsePath = true, c.Source
-		} else {
-			m.rootOverride = options.DirectPath
-		}
-		if options.Dependencies.Missing() > 0 {
+		if c.Source == "" && options.Dependencies.Missing() > 0 {
 			m.setup = m.newSetup(setupStartup, options.DependencyErr)
 		} else if options.DependencyErr != nil {
 			m.notify("status.dependencies_check", options.DependencyErr)
