@@ -108,13 +108,19 @@ func (m *model) recordingStatus(r *recording.Recording) string {
 }
 
 func (m *model) panel(title string, lines []string, width, height int, focused bool) string {
+	return m.panelWithStatus(title, "", lines, width, height, focused)
+}
+
+func (m *model) panelWithStatus(title, status string, lines []string, width, height int, focused bool) string {
 	inner := max(1, width-4)
 	border := m.skin.Colors.Border
 	if focused {
 		border = m.skin.Colors.Focus
 	}
 	text := make([]string, 0, height-2)
-	text = append(text, m.skin.Body.Render(" "+fit(m.skin.Secondary.Bold(true).Render(title), inner)+" "))
+	status = clip(status, inner-ansi.StringWidth(title)-2)
+	header := columns(m.skin.Secondary.Bold(true).Render(title), status, inner)
+	text = append(text, m.skin.Body.Render(" "+header+" "))
 	for i := 1; i < height-2; i++ {
 		line := ""
 		if i-1 < len(lines) {
@@ -171,6 +177,16 @@ func (m *model) detailWidth() int {
 		return m.width - m.width*60/100 - 4
 	}
 	return m.width - 4
+}
+
+func (m *model) detailView(width int) string {
+	status := ""
+	if n := m.current(); n != nil && n.record != nil {
+		status = m.dotState(m.recordingStatus(n.record))
+	}
+	height := m.treeHeight()
+	lines := pageLines(m.detailLines(width-4), m.detailScroll, height-3)
+	return m.panelWithStatus(m.text("panel.details"), status, lines, width, height, m.focus == detailPanel)
 }
 
 func (m *model) queueHeight() int {
@@ -324,17 +340,14 @@ func (m *model) View() string {
 	} else if m.wide() {
 		leftWidth, rightWidth := width*60/100, width-width*60/100
 		left := m.panel(m.text("panel.recordings"), m.treeLines(leftWidth-4), leftWidth, m.treeHeight(), m.focus == treePanel)
-		detail := pageLines(m.detailLines(m.detailWidth()), m.detailScroll, m.treeHeight()-3)
-		right := m.panel(m.text("panel.details"), detail, rightWidth, m.treeHeight(), m.focus == detailPanel)
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, right))
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, m.detailView(rightWidth)))
 		lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.queueHeight(), m.focus == queuePanel))
 	} else {
 		switch m.focus {
 		case treePanel:
 			lines = append(lines, m.panel(m.text("panel.recordings"), m.treeLines(width-4), width, m.treeHeight(), true))
 		case detailPanel:
-			detail := pageLines(m.detailLines(m.detailWidth()), m.detailScroll, m.treeHeight()-3)
-			lines = append(lines, m.panel(m.text("panel.details"), detail, width, m.treeHeight(), true))
+			lines = append(lines, m.detailView(width))
 		case queuePanel:
 			lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.treeHeight(), true))
 		}

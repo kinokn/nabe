@@ -120,57 +120,67 @@ func (m *model) detailLines(width int) []string {
 	if n == nil {
 		return []string{m.text("ui.select_a_recording_or_directory")}
 	}
+	fullpath := append([]string{m.text("detail.fullpath")}, wrap(safe(n.path), width)...)
 	if n.record == nil {
-		return wrap(safe(n.path), width)
+		return fullpath
 	}
 	r := n.record
-	lines := []string{m.skin.Accent.Render(clip(safe(filepath.Base(n.path)), width)), m.dotState(m.recordingStatus(r))}
+	lines := []string{m.skin.Accent.Render(clip(safe(filepath.Base(n.path)), width))}
 	lines = append(lines, m.filePresence(r, width)...)
+	lines = append(lines, "")
+	field := func(label, value string) {
+		if ansi.StringWidth(label)+2+ansi.StringWidth(value) <= width {
+			lines = append(lines, columns(label, value, width))
+			return
+		}
+		lines = append(lines, label)
+		for _, part := range wrap(value, width) {
+			lines = append(lines, strings.Repeat(" ", max(0, width-ansi.StringWidth(part)))+part)
+		}
+	}
+	source := m.skin.Accent.Render(m.text("detail.source"))
 	if r.Source.Present() {
-		lines = append(lines, m.skin.Accent.Render(m.text("detail.source"))+"  "+FormatSize(r.Source.Stamp.Size))
+		field(source, FormatSize(r.Source.Stamp.Size))
 		if video := m.detail.info.Video(); m.detail.path == r.Source.Path && video.Codec != "" {
-			lines = append(lines, m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)),
-				m.text("detail.fps")+videoFPS(video.FPS), m.text("detail.duration")+clock(m.detail.info.Duration()))
+			field(m.text("detail.video"), m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)))
+			field(m.text("detail.fps"), videoFPS(video.FPS))
+			field(m.text("detail.duration"), clock(m.detail.info.Duration()))
 		} else if r.Source.Info != nil {
 			label := "detail.loading"
 			if m.detail.err != nil || m.config.Tool("ffprobe") == "" {
 				label = "detail.unavailable"
 			}
-			lines = append(lines, m.text("detail.video")+m.text(label))
+			field(m.text("detail.video"), m.text(label))
 		}
-		lines = append(lines, wrap(safe(r.Source.Path), width)...)
 	} else {
-		lines = append(lines, m.skin.Accent.Render(m.text("detail.source"))+"  "+m.text("detail.missing"))
-	}
-	if r.Danmaku.Present() {
-		lines = append(lines, m.text("settings.danmaku")+"  "+FormatSize(r.Danmaku.Stamp.Size))
-		if !r.Source.Present() || n.path == r.Danmaku.Path {
-			lines = append(lines, wrap(safe(r.Danmaku.Path), width)...)
-		}
+		field(source, m.text("detail.missing"))
 	}
 	switch r.Danmaku.State {
 	case recording.DanmakuEmpty:
-		lines = append(lines, m.text("detail.danmaku_empty"))
+		field(m.text("settings.danmaku"), m.text("detail.danmaku_empty"))
 	case recording.DanmakuConflict:
-		lines = append(lines, m.text("detail.danmaku_conflict"))
+		field(m.text("settings.danmaku"), m.text("detail.danmaku_conflict"))
 	}
 
-	output := m.skin.Accent.Render(m.text("detail.output")) + "  "
-	if !r.Output.Present() {
-		return append(lines, output+m.text("detail.missing"))
+	lines = append(lines, "")
+	output := m.skin.Accent.Render(m.text("detail.output"))
+	if r.Output.Present() {
+		label := "detail.output_unverified"
+		switch r.Output.Verification {
+		case recording.Verified:
+			label = "detail.output_verified"
+		case recording.Invalid:
+			label = "detail.output_invalid"
+		}
+		field(output, m.text(label))
+		field(m.text("detail.size"), FormatSize(r.Output.Stamp.Size))
+		if r.Source.Present() && r.Output.Verification == recording.Verified {
+			field(m.text("detail.storage"), m.savings(r.Source.Stamp.Size, r.Output.Stamp.Size))
+		}
+	} else {
+		field(output, m.text("detail.missing"))
 	}
-	label := "detail.output_unverified"
-	switch r.Output.Verification {
-	case recording.Verified:
-		label = "detail.output_verified"
-	case recording.Invalid:
-		label = "detail.output_invalid"
-	}
-	lines = append(lines, output+m.text(label)+"  "+FormatSize(r.Output.Stamp.Size))
-	if r.Source.Present() && r.Output.Verification == recording.Verified {
-		lines = append(lines, m.text("detail.storage")+m.savings(r.Source.Stamp.Size, r.Output.Stamp.Size))
-	}
-	return append(lines, wrap(safe(r.Output.Path), width)...)
+	return append(append(lines, ""), fullpath...)
 }
 
 func (m *model) filePresence(r *recording.Recording, width int) []string {

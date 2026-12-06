@@ -2,16 +2,16 @@ nabe vdev  [1 Encode]  2 Cleanup
 IN /source
 OUT /output                                                                         AV1 | Danmaku On
 ╭──────────────────────────────────────────────────────────╮╭──────────────────────────────────────╮
-│ Recordings                                               ││ Details                              │
+│ Recordings                                               ││ Details                      ○ Ready │
 │ All                                                      ││ 录制-20260828-あいうえお-🎮.flv      │
-│ ▾ [ ] source                                             ││ ○ Ready                              │
-│   ▾ [ ] 直播間                                           ││ [x]Video [x]Danmaku [ ]Encoded       │
-│           录制-20260827                           ✓ Done ││ Source  300 B                        │
-│       [ ] 录制-20260828-あいうえお-🎮            ○ Ready ││ Video     Unavailable                │
-│       [ ] 录制-20260829                          ○ Ready ││ /source/直播間/录制-20260828-あいう  │
-│                                                          ││ えお-🎮.flv                          │
-│                                                          ││ Danmaku  10 B                        │
-│                                                          ││ Output  Missing                      │
+│ ▾ [ ] source                                             ││ [x]Video [x]Danmaku [ ]Encoded       │
+│   ▾ [ ] 直播間                                           ││                                      │
+│           录制-20260827                           ✓ Done ││ Source                         300 B │
+│       [ ] 录制-20260828-あいうえお-🎮            ○ Ready ││ Video                    Unavailable │
+│       [ ] 录制-20260829                          ○ Ready ││                                      │
+│                                                          ││ Output                       Missing │
+│                                                          ││                                      │
+│                                                          ││ fullpath:                            │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Queue                                                                                            │

@@ -68,6 +68,25 @@ func TestViewGolden(t *testing.T) {
 			checkViewGolden(t, tc.name, m.View())
 		})
 	}
+	t.Run("details-narrow-zh", func(t *testing.T) {
+		m := testModel(t)
+		m.setLanguage("zh")
+		m.Update(tea.WindowSizeMsg{Width: 28, Height: 26})
+		m.mainKey("2")
+		record := m.index["/source/直播間/录制-20260827.flv"]
+		m.expanded[record.key] = true
+		for _, child := range record.children {
+			if child.path == record.record.Output.Path {
+				m.project(child)
+				break
+			}
+		}
+		m.detail.path = record.record.Source.Path
+		m.detail.info.Streams = []encoder.Stream{{Type: "video", Codec: "hevc", Width: 1920, Height: 1080, FPS: "60/1"}}
+		m.detail.info.Format.Duration = "123"
+		m.mainKey("tab")
+		checkViewGolden(t, "details-narrow-zh", m.View())
+	})
 }
 
 func checkViewGolden(t *testing.T, name, view string) {

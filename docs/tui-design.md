@@ -27,13 +27,18 @@ nabe v0.x.x   [1 Encode]  2 Cleanup               Scanning...
 IN   /recordings
 OUT  Alongside source                   AV1 | Danmaku ON
 
-Recordings                       Details
+Recordings                       Details                      Ready
 ▼ recordings                     2026-12-05.flv
-  ▼ room-01                      Ready
+  ▼ room-01
     [x] 2026-12-05    Ready       [x]Video [ ]Danmaku [ ]Encoded
-    [x] 2026-12-04    Ready       Source  8.42 GiB
-        2026-12-03    Done        Video   1080p60
-  ▶ room-02                      Output  Missing
+    [x] 2026-12-04    Ready
+        2026-12-03    Done        Source                    8.42 GiB
+  ▶ room-02                      Video                      1080p60
+
+                                 Output                     Missing
+
+                                 fullpath:
+                                 /recordings/room-01/2026-12-05.flv
 
 Queue
 No active task
@@ -49,7 +54,7 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 
 - 以录像为选择单位。
 - 已扫描的待转码原片显示 Ready，弹幕可以缺失。
-- 详情依次显示文件名和状态、Source 信息、Output 信息。原片、弹幕、成片存在时用绿色勾选标记，缺失时用黄色空框标记。
+- 详情标题行右侧显示录像状态。正文依次显示文件名、Source 和 Output 三部分，各留一行间隔。文件存在时用绿色勾选标记，缺失时用黄色空框标记。底部显示当前条目的完整路径。
 - 底部显示选中录像、任务队列及压制进度。
 - Enter 打开压制确认。
 
