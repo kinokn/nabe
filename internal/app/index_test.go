@@ -17,29 +17,56 @@ import (
 )
 
 func TestPublishRequiresValidatedOutput(t *testing.T) {
-	for _, name := range []string{"new output", "invalid replacement", "approved replacement"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		redo, overwrite, invalid bool
+		occupiedDuringEncode     bool
+	}{
+		{name: "new output"},
+		{name: "invalid replacement", redo: true, overwrite: true, invalid: true},
+		{name: "approved replacement", redo: true, overwrite: true},
+		{name: "numbered copy", redo: true},
+		{name: "name occupied during encoding", occupiedDuringEncode: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			c, i := testIndex(t)
+			c.OverwriteOutput = tc.overwrite
 			source := filepath.Join(c.Source, "房间", "clip.flv")
-			output := filepath.Join(c.Output, "房间", "clip.mp4")
+			dir := filepath.Join(c.Output, "房间")
+			output := filepath.Join(dir, "clip.mp4")
+			expectedFiles := map[string]string{}
 			testFile(t, source, "input", 48*time.Hour)
 			request := encodeRequest{path: source}
-			if name != "new output" {
+			if tc.redo {
 				testFile(t, output, "old output", 0)
+				expectedFiles["clip.mp4"] = "old output"
 				info, err := regular(output)
 				if err != nil {
 					t.Fatal(err)
 				}
 				request.result, request.previous = output, info
 			}
-			testFile(t, c.Tool("ffmpeg"), `#!/bin/sh
+			expectedDestination := output
+			if tc.redo && !tc.overwrite {
+				testFile(t, filepath.Join(dir, "CLIP (1).MP4"), "another copy", 0)
+				expectedFiles["CLIP (1).MP4"] = "another copy"
+				testFile(t, filepath.Join(filepath.Dir(source), "clip (2).flv"), "another recording", 48*time.Hour)
+				expectedDestination = filepath.Join(dir, "clip (3).mp4")
+			}
+			ffmpeg := `#!/bin/sh
 for output do :; done
 printf '%s' 'new output' > "$output"
-`, 0)
+`
+			if tc.occupiedDuringEncode {
+				ffmpeg += `printf '%s' 'late arrival' > "${output%/*}/clip.mp4"` + "\n"
+				expectedFiles["clip.mp4"] = "late arrival"
+				expectedDestination = filepath.Join(dir, "clip (1).mp4")
+			}
+			testFile(t, c.Tool("ffmpeg"), ffmpeg, 0)
 			if err := os.Chmod(c.Tool("ffmpeg"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if name == "invalid replacement" {
+			if tc.invalid {
 				// Inspect the original and prior output normally, but return the wrong
 				// dimensions for the staged replacement.
 				testFile(t, c.Tool("ffprobe"), `#!/bin/sh
@@ -48,23 +75,30 @@ case "$path" in *.partial.mp4) width=1280 ;; *) width=1920 ;; esac
 printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height":1080}]}\n' "$width"
 `, 0)
 			}
+			var cached bool
 			destination, size, err := encodeRecording(context.Background(), c, i, request,
-				c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, nil)
-			want := "new output"
-			if name == "invalid replacement" {
-				want = "old output"
+				c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, func(_, _, _ store.Stamp) { cached = true })
+			if tc.invalid {
 				if err == nil || !strings.Contains(err.Error(), "dimensions validation") || destination != "" || size != 0 {
 					t.Fatalf("invalid output reported as published: %q %d %v", destination, size, err)
 				}
-			} else if err != nil || destination != output || size != int64(len(want)) {
-				t.Fatalf("publication failed: %q %d %v", destination, size, err)
+			} else {
+				if err != nil || destination != expectedDestination || size != int64(len("new output")) {
+					t.Fatalf("publication failed: %q %d %v; want %q", destination, size, err, expectedDestination)
+				}
+				expectedFiles[filepath.Base(destination)] = "new output"
 			}
-			if actual, err := os.ReadFile(output); err != nil || string(actual) != want {
-				t.Fatalf("output contents = %q, %v; want %q", actual, err, want)
+			if cached != (!tc.invalid && expectedDestination == output) {
+				t.Fatalf("unexpected canonical index update: %v", cached)
 			}
-			entries, err := os.ReadDir(filepath.Dir(output))
-			if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(output) {
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != len(expectedFiles) {
 				t.Fatalf("publication left unexpected paths: %v %v", entries, err)
+			}
+			for file, want := range expectedFiles {
+				if actual, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(actual) != want {
+					t.Errorf("%s contents = %q, %v; want %q", file, actual, err, want)
+				}
 			}
 		})
 	}

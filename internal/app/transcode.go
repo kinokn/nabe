@@ -21,7 +21,7 @@ import (
 
 type encodeRequest struct {
 	path     string
-	result   string // Existing canonical output approved for replacement, if any.
+	result   string // Existing canonical output selected for re-encoding, if any.
 	previous fs.FileInfo
 	codec    deps.VideoCodec
 }
@@ -87,6 +87,7 @@ type encodingParameters struct {
 	Opacity, DisplayArea, ScrollArea              string
 	Outline, Shadow, ScrollSeconds                string
 	FFmpeg                                        []string `json:",omitempty"`
+	Output                                        string   `json:",omitempty"`
 }
 
 func configuredParameters(c config.Settings, codec deps.VideoCodec) encodingParameters {
@@ -182,6 +183,7 @@ func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, reque
 		start := time.Now()
 		var saveParameters func([]string)
 		var savePublication func(store.Stamp, store.Stamp, store.Stamp)
+		actual := params
 		if db != nil {
 			savePublication = func(input, xml, output store.Stamp) {
 				remember(db.Published(historyCtx, scopeRoots(c), relativeKey(c.Source, request.path), input, xml, output, indexOutputValid))
@@ -190,14 +192,13 @@ func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, reque
 		if len(ids) != 0 {
 			remember(db.StartTask(historyCtx, ids[j], logPath, start))
 			saveParameters = func(args []string) {
-				actual := params
 				actual.FFmpeg = args
 				data, _ := json.Marshal(actual)
 				remember(db.TaskParameters(historyCtx, ids[j], string(data)))
 			}
 		}
 		out, size, err := encodeLogged(ctx, c, index, request, work, logPath, updates, saveParameters, savePublication)
-		result, message := "skipped", ""
+		result, message, finalParameters := "skipped", "", ""
 		switch {
 		case err != nil:
 			failures++
@@ -210,13 +211,18 @@ func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, reque
 			}
 		case out != "":
 			result = "done"
+			if len(ids) != 0 {
+				actual.Output = out
+				data, _ := json.Marshal(actual)
+				finalParameters = string(data)
+			}
 			updates <- taskUpdate{key: "output-size", value: strconv.FormatInt(size, 10)}
 			updates <- taskUpdate{key: "published", value: out}
 		}
 		if len(ids) != 0 {
 			end := time.Now()
 			remember(db.FinishTask(historyCtx, ids[j], store.Task{Status: result, Log: logPath, End: end.UnixMilli(),
-				Elapsed: end.Sub(start).Milliseconds(), OutputSize: size, Error: message}))
+				Elapsed: end.Sub(start).Milliseconds(), OutputSize: size, Error: message, Parameters: finalParameters}))
 		}
 		updates <- taskUpdate{key: "result", value: result}
 	}
@@ -280,12 +286,15 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	if err != nil {
 		return "", 0, err
 	}
-	if err := checkPath(final); err != nil {
-		return "", 0, err
-	}
-	previous, err := optionalFile(final)
-	if err != nil {
-		return "", 0, err
+	var previous fs.FileInfo
+	if c.OverwriteOutput || request.result != "" {
+		if err := checkPath(final); err != nil {
+			return "", 0, err
+		}
+		previous, err = optionalFile(final)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	if previous != nil {
 		info, err := index.probe(ctx, c, final)
@@ -296,15 +305,11 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	}
 	if request.result != "" {
 		if request.result != final || previous == nil || request.previous == nil {
-			return "", 0, fmt.Errorf("the output approved for replacement is unavailable: %s", request.result)
+			return "", 0, fmt.Errorf("the output selected for re-encoding is unavailable: %s", request.result)
 		}
 		if err := unchanged(final, request.previous); err != nil {
 			return "", 0, err
 		}
-	}
-	if request.result == "" && previous != nil {
-		fmt.Fprintln(log, "Skipped: output already exists")
-		return "", 0, nil
 	}
 	info, err := index.sourceMedia(ctx, c, recording{Path: source, fingerprint: fingerprint(input)}, true)
 	if err != nil {
@@ -332,13 +337,14 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	} else {
 		fmt.Fprintln(log, "No XML: encoding video without danmaku")
 	}
-	if err := os.MkdirAll(filepath.Dir(final), 0700); err != nil {
+	outputDir := filepath.Dir(final)
+	if err := os.MkdirAll(outputDir, 0700); err != nil {
 		return "", 0, err
 	}
-	if err := checkPath(final); err != nil {
+	if err := checkPath(outputDir); err != nil {
 		return "", 0, err
 	}
-	partial, err := os.CreateTemp(filepath.Dir(final), ".nabe.*.partial.mp4")
+	partial, err := os.CreateTemp(outputDir, ".nabe.*.partial.mp4")
 	if err != nil {
 		return "", 0, err
 	}
@@ -383,26 +389,72 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	for _, item := range []struct {
 		path string
 		info fs.FileInfo
-	}{{source, input}, {xml, xmlInfo}, {final, previous}} {
+	}{{source, input}, {xml, xmlInfo}} {
 		if err := unchanged(item.path, item.info); err != nil {
+			return "", 0, err
+		}
+	}
+	if c.OverwriteOutput || request.result != "" {
+		if err := unchanged(final, previous); err != nil {
 			return "", 0, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	if previous != nil {
-		err = os.Rename(partial.Name(), final)
-	} else {
-		err = renameNew(partial.Name(), final)
+	destination := final
+	switch {
+	case !c.OverwriteOutput:
+		destination, err = publishNumbered(partial.Name(), final, filepath.Dir(source))
+	case previous != nil:
+		err = os.Rename(partial.Name(), destination)
+	default:
+		err = renameNew(partial.Name(), destination)
 	}
 	if err != nil {
 		return "", 0, err
 	}
-	if savePublication != nil {
+	if savePublication != nil && destination == final {
 		savePublication(fingerprint(input), fingerprint(xmlInfo), fingerprint(out))
 	}
-	return final, out.Size(), nil
+	return destination, out.Size(), nil
+}
+
+func publishNumbered(partial, final, sourceDir string) (string, error) {
+	outputDir := filepath.Dir(final)
+	names, err := outputNames(outputDir)
+	if err != nil {
+		return "", err
+	}
+	sources, err := outputNames(sourceDir)
+	if err != nil {
+		return "", err
+	}
+	for number := 0; ; number++ {
+		candidate := final
+		if number != 0 {
+			candidate = fmt.Sprintf("%s (%d).mp4", stem(final), number)
+			// Leave canonical output names available to other recordings in the folder.
+			key := strings.ToLower(filepath.Base(stem(candidate)))
+			if _, taken := sources[key+".flv"]; taken {
+				continue
+			}
+			if _, taken := sources[key+".mp4"]; taken {
+				continue
+			}
+		}
+		if _, taken := names[strings.ToLower(filepath.Base(candidate))]; taken {
+			continue
+		}
+		err := renameNew(partial, candidate)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("publish %s: %w", candidate, err)
+		}
+		return candidate, nil
+	}
 }
 
 func unchanged(path string, before fs.FileInfo) error {

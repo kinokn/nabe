@@ -24,6 +24,8 @@
   "confirm.encode_count": "Encode %d recordings",
   "confirm.hint": "Enter / y confirm · Esc back",
   "confirm.no_danmaku": " · %d without danmaku",
+  "confirm.numbered": "Save a numbered copy and keep the existing MP4.",
+  "confirm.overwrite_collision": "Replace an existing MP4 if the output name is already in use.",
   "confirm.redo_no_danmaku": "No XML. This task will encode without danmaku.",
   "confirm.replace": "Replace the MP4 after validation.",
   "detail.completed": "Done      %d / %d",

@@ -24,6 +24,8 @@
   "confirm.encode_count": "将压制 %d 个文件",
   "confirm.hint": "Enter / y 确认 · Esc 返回",
   "confirm.no_danmaku": " · %d 个仅转 AV1",
+  "confirm.numbered": "保留旧成片，新成片用编号命名。",
+  "confirm.overwrite_collision": "新成片验证通过后会覆盖同名成片。",
   "confirm.redo_no_danmaku": "缺 XML，本次只转 AV1。",
   "confirm.replace": "新成片验证通过后才会替换旧成片。",
   "detail.completed": "完成      %d / %d",

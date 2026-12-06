@@ -2,6 +2,7 @@
 # Set these to your recording and output directories. They must be disjoint.
 source_dir = "input"
 output_dir = "output"
+overwrite_output = false # On a name collision, save a numbered copy. Set true to replace the existing MP4.
 scan_dir = "" # Defaults to source_dir.
 
 tool_dir = "bin" # Legacy explicit directory. Optional per-tool paths take precedence.

@@ -16,10 +16,10 @@ func TestDefaultAndCustomConfigPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := Load(string(layout), layout.Config())
-	if err != nil || c.Source != layout.Path("input") || c.Tools != layout.Tools() || c.DatabaseFile != layout.Database() {
+	if err != nil || c.Source != layout.Path("input") || c.Tools != layout.Tools() || c.DatabaseFile != layout.Database() || c.OverwriteOutput {
 		t.Fatalf("default settings: %+v, %v", c, err)
 	}
-	custom := "source_dir = 'recordings' # comment\noutput_dir = 'encoded'\nfont_file = 'fonts/custom.ttf'\n"
+	custom := "source_dir = 'recordings' # comment\noutput_dir = 'encoded'\nfont_file = 'fonts/custom.ttf'\noverwrite_output = true\n"
 	if err := os.WriteFile(layout.Config(), []byte(custom), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestDefaultAndCustomConfigPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err = Load(string(layout), layout.Config())
-	if err != nil || c.Source != layout.Path("recordings") || c.FontFile != layout.Path("fonts/custom.ttf") {
+	if err != nil || c.Source != layout.Path("recordings") || c.FontFile != layout.Path("fonts/custom.ttf") || !c.OverwriteOutput {
 		t.Fatalf("personal settings: %+v, %v", c, err)
 	}
 }

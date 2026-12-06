@@ -26,6 +26,7 @@ type Settings struct {
 	Opacity, DisplayArea, ScrollArea, Outline, Shadow, ScrollSeconds string
 	FontSize, ReferenceHeight                                        int
 	MinimumAge                                                       time.Duration
+	OverwriteOutput                                                  bool
 	external                                                         bool
 	ThemeFile, DatabaseFile                                          string
 	ExplicitTools, ResolvedTools                                     map[string]string
@@ -67,6 +68,10 @@ func Load(base, path string) (Settings, error) {
 			_, ok := value.(int64)
 			if !ok {
 				return Settings{}, fmt.Errorf("%s: %s must be an integer", path, key)
+			}
+		case bool:
+			if _, ok := value.(bool); !ok {
+				return Settings{}, fmt.Errorf("%s: %s must be a boolean", path, key)
 			}
 		case float64:
 			switch value.(type) {
@@ -144,6 +149,11 @@ func resolveValues(layout Layout, source map[string]any) map[string]string {
 
 func settings(base, path string, values map[string]string) (Settings, error) {
 	c := Settings{Base: base}
+	var err error
+	c.OverwriteOutput, err = strconv.ParseBool(values["overwrite_output"])
+	if err != nil {
+		return c, fmt.Errorf("invalid overwrite_output in %s", path)
+	}
 	if values["source_dir"] == "" || values["output_dir"] == "" || values["tool_dir"] == "" {
 		return c, fmt.Errorf("source_dir, output_dir and tool_dir are required in %s", path)
 	}
@@ -328,6 +338,8 @@ func LegacyTOML(base, path string) ([]byte, string, error) {
 			result[key] = values[key]
 		case int64:
 			result[key], err = strconv.ParseInt(values[key], 10, 64)
+		case bool:
+			result[key], err = strconv.ParseBool(values[key])
 		case float64:
 			result[key], err = strconv.ParseFloat(values[key], 64)
 		}

@@ -3,12 +3,14 @@ package app
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
-	"nabe/internal/config"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/sys/unix"
+
+	"nabe/internal/config"
 )
 
 func lockBatch(c config.Settings) (*os.File, error) {
@@ -33,11 +35,17 @@ func lockBatch(c config.Settings) (*os.File, error) {
 
 func renameNew(from, to string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
-	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
-		// Linking also publishes a complete file and fails if the destination exists.
-		return os.Link(from, to)
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return err
 	}
-	return err
+	// DrvFS can reject both RENAME_NOREPLACE and hard links. The batch lock
+	// serializes Nabe jobs. Other writers can still race this check and rename.
+	if _, err := os.Lstat(to); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(from, to)
 }
 
 func stageFont(source, dest string) error { return os.Symlink(source, dest) }

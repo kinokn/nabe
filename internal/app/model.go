@@ -394,7 +394,9 @@ func (m *model) applyTask(msg taskUpdate) tea.Cmd {
 				m.scanInvalid = true
 			}
 			j.output = msg.value
-			m.index[j.path].publish(j.output, j.outputSize)
+			if canonical, err := m.config.OutputPath(j.path); err == nil && j.output == canonical {
+				m.index[j.path].publish(j.output, j.outputSize)
+			}
 			delete(m.selected, j.path)
 			m.project(m.anchor())
 		}

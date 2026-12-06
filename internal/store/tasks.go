@@ -58,8 +58,9 @@ func (s *Store) TaskParameters(ctx context.Context, id int64, params string) err
 
 func (s *Store) FinishTask(ctx context.Context, id int64, task Task) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?, log=?, finished_at=?, elapsed_ms=?, output_size=?, error=?
-			WHERE id=? AND status IN ('queued','running')`, task.Status, task.Log, task.End, task.Elapsed, task.OutputSize, task.Error, id)
+		_, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?, log=?, finished_at=?, elapsed_ms=?, output_size=?, error=?,
+			parameters=COALESCE(NULLIF(?, ''), parameters) WHERE id=? AND status IN ('queued','running')`,
+			task.Status, task.Log, task.End, task.Elapsed, task.OutputSize, task.Error, task.Parameters, id)
 		return err
 	})
 }

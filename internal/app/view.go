@@ -461,7 +461,11 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 		codec := m.text("detail.encoder") + m.confirm[0].videoCodec().Encoder()
 		if len(m.confirm) == 1 && m.confirm[0].result != "" {
 			request := m.confirm[0]
-			notes := []string{safe(filepath.Base(request.path)), codec, m.text("confirm.replace")}
+			policy := "confirm.numbered"
+			if m.config.OverwriteOutput {
+				policy = "confirm.replace"
+			}
+			notes := []string{safe(filepath.Base(request.path)), codec, m.text(policy)}
 			if n := m.index[request.path]; n != nil && n.file != nil && n.file.NoXML {
 				notes = append(notes, m.text("confirm.redo_no_danmaku"))
 			}
@@ -477,7 +481,11 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 		if plain > 0 {
 			summary += m.text("confirm.no_danmaku", plain)
 		}
-		return m.text("ui.confirm_encode"), []string{summary, codec, hint}, true
+		lines := []string{summary, codec}
+		if m.config.OverwriteOutput {
+			lines = append(lines, m.text("confirm.overwrite_collision"))
+		}
+		return m.text("ui.confirm_encode"), append(lines, hint), true
 	case m.help:
 		all := m.helpLines()
 		return m.text("ui.keyboard_shortcuts"), all[m.logScroll:min(len(all), m.logScroll+m.modalPage()+2)], true
