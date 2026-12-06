@@ -2,10 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"nabe/internal/encoder"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 
@@ -120,67 +122,69 @@ func (m *model) detailLines(width int) []string {
 	if n == nil {
 		return []string{m.text("ui.select_a_recording_or_directory")}
 	}
-	fullpath := append([]string{m.text("detail.fullpath")}, wrap(safe(n.path), width)...)
 	if n.record == nil {
-		return fullpath
+		return append([]string{m.text("detail.path")}, wrap(safe(n.path), width)...)
 	}
 	r := n.record
-	lines := []string{m.skin.Accent.Render(clip(safe(filepath.Base(n.path)), width))}
+	lines := wrap(safe(filepath.Base(n.path)), width)
+	for i := range lines {
+		lines[i] = m.skin.Accent.Render(lines[i])
+	}
 	lines = append(lines, m.filePresence(r, width)...)
-	lines = append(lines, "")
-	field := func(label, value string) {
-		if ansi.StringWidth(label)+2+ansi.StringWidth(value) <= width {
-			lines = append(lines, columns(label, value, width))
-			return
-		}
-		lines = append(lines, label)
-		for _, part := range wrap(value, width) {
-			lines = append(lines, strings.Repeat(" ", max(0, width-ansi.StringWidth(part)))+part)
-		}
-	}
-	source := m.skin.Accent.Render(m.text("detail.source"))
-	if r.Source.Present() {
-		field(source, FormatSize(r.Source.Stamp.Size))
-		if video := m.detail.info.Video(); m.detail.path == r.Source.Path && video.Codec != "" {
-			field(m.text("detail.video"), m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)))
-			field(m.text("detail.fps"), videoFPS(video.FPS))
-			field(m.text("detail.duration"), clock(m.detail.info.Duration()))
-		} else if r.Source.Info != nil {
-			label := "detail.loading"
-			if m.detail.err != nil || m.config.Tool("ffprobe") == "" {
-				label = "detail.unavailable"
-			}
-			field(m.text("detail.video"), m.text(label))
-		}
-	} else {
-		field(source, m.text("detail.missing"))
-	}
 	switch r.Danmaku.State {
 	case recording.DanmakuEmpty:
-		field(m.text("settings.danmaku"), m.text("detail.danmaku_empty"))
+		lines = append(lines, m.text("detail.danmaku_empty"))
 	case recording.DanmakuConflict:
-		field(m.text("settings.danmaku"), m.text("detail.danmaku_conflict"))
+		lines = append(lines, m.text("detail.danmaku_conflict"))
+	}
+	if n.path == r.Danmaku.Path {
+		lines = append(lines, m.text("detail.path"))
+		lines = append(lines, wrap(safe(n.path), width)...)
 	}
 
 	lines = append(lines, "")
-	output := m.skin.Accent.Render(m.text("detail.output"))
-	if r.Output.Present() {
-		label := "detail.output_unverified"
-		switch r.Output.Verification {
-		case recording.Verified:
-			label = "detail.output_verified"
-		case recording.Invalid:
-			label = "detail.output_invalid"
-		}
-		field(output, m.text(label))
-		field(m.text("detail.size"), FormatSize(r.Output.Stamp.Size))
-		if r.Source.Present() && r.Output.Verification == recording.Verified {
-			field(m.text("detail.storage"), m.savings(r.Source.Stamp.Size, r.Output.Stamp.Size))
-		}
-	} else {
-		field(output, m.text("detail.missing"))
+	lines = append(lines, m.mediaDetails("detail.source", sourceDetail, r.Source, width)...)
+	lines = append(lines, "")
+	return append(lines, m.mediaDetails("detail.output", outputDetail, r.Output.File, width)...)
+}
+
+func (m *model) mediaDetails(title string, slot detailSlot, file recording.File, width int) []string {
+	var media encoder.Media
+	if detail := &m.details[slot]; detail.file.Path == file.Path && detail.file.Stamp == file.Stamp {
+		media = detail.info
 	}
-	return append(append(lines, ""), fullpath...)
+	video := media.Video()
+	resolution, codec, size, path := "—", "—", "—", "—"
+	if video.Width > 0 && video.Height > 0 {
+		resolution = fmt.Sprintf("%d×%d", video.Width, video.Height)
+	}
+	if video.Codec != "" {
+		codec = safe(strings.ToUpper(video.Codec))
+	}
+	if file.Present() {
+		size, path = FormatSize(file.Stamp.Size), safe(file.Path)
+	}
+	lines := []string{m.skin.Accent.Render(m.text(title))}
+	for _, field := range []struct{ key, value string }{
+		{"detail.resolution", resolution},
+		{"detail.fps", videoFPS(video.FPS)},
+		{"detail.codec", codec},
+		{"detail.size", size},
+		{"detail.bitrate", mediaBitrate(media, file.Stamp.Size)},
+		{"detail.duration", clock(media.Duration())},
+	} {
+		label := m.text(field.key)
+		if ansi.StringWidth(label)+2+ansi.StringWidth(field.value) <= width {
+			lines = append(lines, columns(label, field.value, width))
+			continue
+		}
+		lines = append(lines, label)
+		for _, part := range wrap(field.value, width) {
+			lines = append(lines, strings.Repeat(" ", max(0, width-ansi.StringWidth(part)))+part)
+		}
+	}
+	lines = append(lines, m.text("detail.path"))
+	return append(lines, wrap(path, width)...)
 }
 
 func (m *model) filePresence(r *recording.Recording, width int) []string {
@@ -215,12 +219,31 @@ func videoFPS(value string) string {
 	if !ok {
 		return "—"
 	}
-	a, _ := strconv.ParseFloat(first, 64)
-	b, _ := strconv.ParseFloat(last, 64)
-	if b <= 0 {
+	a, _ := strconv.ParseUint(first, 10, 64)
+	b, _ := strconv.ParseUint(last, 10, 64)
+	if a == 0 || b == 0 {
 		return "—"
 	}
-	return fmt.Sprintf("%.2f fps", a/b)
+	return fmt.Sprintf("%.2f fps", float64(a)/float64(b))
+}
+
+func mediaBitrate(media encoder.Media, size int64) string {
+	value, _ := strconv.ParseUint(media.Format.Bitrate, 10, 64)
+	rate := float64(value)
+	if duration := media.Duration(); rate == 0 && duration > 0 {
+		// Older probes did not store the container bitrate.
+		rate = 8 * float64(size) / duration
+	}
+	switch {
+	case rate <= 0 || math.IsInf(rate, 0):
+		return "—"
+	case rate >= 1_000_000:
+		return fmt.Sprintf("%.2f Mb/s", rate/1_000_000)
+	case rate >= 1000:
+		return fmt.Sprintf("%.1f kb/s", rate/1000)
+	default:
+		return fmt.Sprintf("%.0f b/s", rate)
+	}
 }
 
 func (m *model) activeProgress(width int) []string {

@@ -159,17 +159,6 @@ func clock(seconds float64) string {
 	return (time.Duration(seconds * float64(time.Second)).Round(time.Second)).String()
 }
 
-func (m *model) savings(before, after int64) string {
-	if before == 0 {
-		return "—"
-	}
-	rate := (1 - float64(after)/float64(before)) * 100
-	if rate < 0 {
-		return m.text("storage.larger", -rate)
-	}
-	return m.text("storage.saved", rate)
-}
-
 func (m *model) wide() bool { return m.width >= 86 && m.height >= 20 }
 
 func (m *model) detailWidth() int {

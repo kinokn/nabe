@@ -123,17 +123,23 @@ func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings,
 
 }
 
-func readDetail(ctx context.Context, index *scanner.Index, c config.Settings, source recording.File, online bool, generation uint64) tea.Cmd {
+func readDetail(ctx context.Context, index *scanner.Index, c config.Settings, file recording.File, slot detailSlot, generation uint64) tea.Cmd {
 	return func() tea.Msg {
-		result := detailMsg{path: source.Path, online: online, fingerprint: source.Stamp, generation: generation}
+		result := detailMsg{slot: slot, generation: generation}
+		online := file.Info != nil
 		if online {
 			select {
 			case <-time.After(180 * time.Millisecond):
 			case <-ctx.Done():
+				result.err = ctx.Err()
 				return result
 			}
 		}
-		result.info, result.err = index.SourceMedia(ctx, c, source, online)
+		if slot == sourceDetail {
+			result.info, result.err = index.SourceMedia(ctx, c, file, online)
+		} else {
+			result.info, result.err = index.OutputMedia(ctx, c, file)
+		}
 		return result
 	}
 }
@@ -148,13 +154,19 @@ func waitScan(source <-chan scanMsg) tea.Cmd {
 	}
 }
 
+type detailSlot int
+
+const (
+	sourceDetail detailSlot = iota
+	outputDetail
+	detailSlotCount
+)
+
 type detailMsg struct {
-	path        string
-	info        encoder.Media
-	err         error
-	online      bool
-	fingerprint filesystem.Stamp
-	generation  uint64
+	slot       detailSlot
+	info       encoder.Media
+	err        error
+	generation uint64
 }
 
 type taskUpdate struct {

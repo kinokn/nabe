@@ -127,23 +127,41 @@ func (i *Index) SourceMedia(ctx context.Context, c config.Settings, source recor
 	if !online || c.Tool("ffprobe") == "" {
 		return encoder.Media{}, nil
 	}
-	if err := filesystem.CheckPath(source.Path); err != nil {
-		return info, err
-	}
-	before, err := filesystem.Regular(source.Path)
-	if err != nil {
-		return info, err
-	}
-	if filesystem.Fingerprint(before) != source.Stamp || (source.Info != nil && !os.SameFile(before, source.Info)) {
-		return info, fmt.Errorf("recording changed: %s", source.Path)
-	}
-	info, err = i.probe(ctx, c, source.Path)
-	if err == nil {
-		err = filesystem.Unchanged(source.Path, before)
-	}
+	info, err = i.fileMedia(ctx, c, source)
 	if err == nil {
 		data, _ := json.Marshal(info)
 		_ = i.db.SaveMetadata(ctx, roots, path, source.Stamp, data)
 	}
 	return info, err
+}
+
+func (i *Index) OutputMedia(ctx context.Context, c config.Settings, output recording.File) (encoder.Media, error) {
+	if output.Info == nil || c.Tool("ffprobe") == "" {
+		return encoder.Media{}, nil
+	}
+	if output.Path == c.Output || !filesystem.Contains(c.Output, output.Path) {
+		return encoder.Media{}, fmt.Errorf("output is outside the configured root: %s", output.Path)
+	}
+	return i.fileMedia(ctx, c, output)
+}
+
+func (i *Index) fileMedia(ctx context.Context, c config.Settings, file recording.File) (encoder.Media, error) {
+	if err := filesystem.CheckPath(file.Path); err != nil {
+		return encoder.Media{}, err
+	}
+	before, err := filesystem.Regular(file.Path)
+	if err != nil {
+		return encoder.Media{}, err
+	}
+	if filesystem.Fingerprint(before) != file.Stamp || (file.Info != nil && !os.SameFile(before, file.Info)) {
+		return encoder.Media{}, fmt.Errorf("media file changed: %s", file.Path)
+	}
+	info, err := i.probe(ctx, c, file.Path)
+	if err != nil {
+		return encoder.Media{}, err
+	}
+	if err := filesystem.Unchanged(file.Path, before); err != nil {
+		return encoder.Media{}, err
+	}
+	return info, nil
 }

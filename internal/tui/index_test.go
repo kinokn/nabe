@@ -5,12 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
+	"nabe/internal/recording"
 	"nabe/internal/scanner"
 	"nabe/internal/store"
 	"nabe/internal/testfixture"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestScanShowsLiveRecordsBeforeCompletion(t *testing.T) {
@@ -87,5 +92,64 @@ printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}]}'
 	m.reviewEncoding()
 	if m.confirm != nil {
 		t.Fatal("failed scan left cache actionable")
+	}
+}
+
+func TestDetailProbesSourceAndOutputIndependently(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("fixture uses a shell probe")
+	}
+	c := testfixture.Workspace(t)
+	source := filepath.Join(c.Source, "clip.flv")
+	output, err := c.OutputPath(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testfixture.File(t, source, "original", 48*time.Hour)
+	testfixture.File(t, output, "encode", 48*time.Hour)
+	probe := c.Layout().Path("bin/ffprobe")
+	testfixture.File(t, probe, `#!/bin/sh
+case "$*" in *bit_rate*) ;; *) exit 1;; esac
+for path do :; done
+case "$path" in
+    *.flv) printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"duration":"15","bit_rate":"4000000"}}' ;;
+    *.mp4) printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}],"format":{"duration":"15","bit_rate":"1500000"}}' ;;
+    *) exit 1 ;;
+esac
+`, 0)
+	if err := os.Chmod(probe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c.ResolvedTools = map[string]string{"ffprobe": probe}
+	ctx := context.Background()
+	db, err := store.Open(ctx, c.DatabaseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	m := newModel()
+	m.config, m.scanner = c, scanner.NewIndex(db)
+	defer m.cancelBackground()
+	scan, err := m.scanner.Refresh(ctx, c, scanner.Options{})
+	if err != nil || len(scan.Recordings) != 1 {
+		t.Fatalf("scan: %+v, %v", scan, err)
+	}
+	m.records = map[string]recording.Recording{source: scan.Recordings[0]}
+	m.rebuildTree()
+	m.project(m.index[source])
+	cmds := m.syncDetail()().(tea.BatchMsg)
+	for _, cmd := range cmds {
+		m.Update(cmd())
+	}
+	lines := strings.Join(m.detailLines(200), "\n")
+	sourcePart, outputPart, ok := strings.Cut(ansi.Strip(lines), "\nOutput\n")
+	if !ok || !strings.Contains(sourcePart, "H264") || !strings.Contains(sourcePart, "4.00 Mb/s") ||
+		!strings.Contains(outputPart, "AV1") || !strings.Contains(outputPart, "1.50 Mb/s") {
+		t.Fatalf("details did not show each file's probe results:\n%s", lines)
+	}
+
+	testfixture.File(t, output, "new output", 24*time.Hour)
+	if _, err := m.scanner.OutputMedia(ctx, c, scan.Recordings[0].Output.File); err == nil {
+		t.Fatal("probe accepted output changed since the scan")
 	}
 }

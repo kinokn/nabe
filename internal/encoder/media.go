@@ -24,6 +24,7 @@ type Media struct {
 	Format  struct {
 		Duration string
 		Name     string `json:"format_name"`
+		Bitrate  string `json:"bit_rate"`
 	}
 }
 
@@ -41,7 +42,7 @@ func Probe(ctx context.Context, tool string, path string) (Media, error) {
 	defer cancel()
 	var info Media
 	out, err := exec.CommandContext(ctx, tool, "-v", "error", "-show_entries",
-		"stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration,format_name", "-of", "json", path).Output()
+		"stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration,format_name,bit_rate", "-of", "json", path).Output()
 	if err == nil {
 		err = json.Unmarshal(out, &info)
 	} else if failure, ok := err.(*exec.ExitError); ok && len(failure.Stderr) > 0 {

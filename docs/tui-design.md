@@ -32,13 +32,25 @@ Recordings                       Details                      Ready
   ▼ room-01
     [x] 2026-12-05    Ready       [x]Video [ ]Danmaku [ ]Encoded
     [x] 2026-12-04    Ready
-        2026-12-03    Done        Source                    8.42 GiB
-  ▶ room-02                      Video                      1080p60
-
-                                 Output                     Missing
-
-                                 fullpath:
+        2026-12-03    Done        Source
+  ▶ room-02                      Resolution               1920×1080
+                                 FPS                      60.00 fps
+                                 Codec                         HEVC
+                                 Size                      8.42 GiB
+                                 Bitrate                  12.00 Mb/s
+                                 Duration                   1h40m0s
+                                 Path
                                  /recordings/room-01/2026-12-05.flv
+
+                                 Output
+                                 Resolution                       —
+                                 FPS                              —
+                                 Codec                            —
+                                 Size                             —
+                                 Bitrate                          —
+                                 Duration                         —
+                                 Path
+                                 —
 
 Queue
 No active task
@@ -54,7 +66,7 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 
 - 以录像为选择单位。
 - 已扫描的待转码原片显示 Ready，弹幕可以缺失。
-- 详情标题行右侧显示录像状态。正文依次显示文件名、Source 和 Output 三部分，各留一行间隔。文件存在时用绿色勾选标记，缺失时用黄色空框标记。底部显示当前条目的完整路径。
+- 详情标题行右侧显示录像状态。正文依次显示可换行的文件名、Source 和 Output 三部分，各留一行间隔。文件存在时用绿色勾选标记，缺失时用黄色空框标记。Source 和 Output 各自显示分辨率、帧率、编码格式、大小、码率、时长和完整路径。
 - 底部显示选中录像、任务队列及压制进度。
 - Enter 打开压制确认。
 

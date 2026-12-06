@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"nabe/internal/encoder"
+	"nabe/internal/filesystem"
 	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -71,9 +72,14 @@ func TestViewGolden(t *testing.T) {
 	t.Run("details-narrow-zh", func(t *testing.T) {
 		m := testModel(t)
 		m.setLanguage("zh")
-		m.Update(tea.WindowSizeMsg{Width: 28, Height: 26})
+		m.Update(tea.WindowSizeMsg{Width: 28, Height: 36})
+		r := m.records[fixturePath]
+		r.Output = m.records["/source/直播間/录制-20260827.flv"].Output
+		r.Output.Path = filepath.Join(filepath.Dir(r.Output.Path), filesystem.Stem(filepath.Base(r.Source.Path))+".mp4")
+		m.records[fixturePath] = r
+		m.rebuildTree()
 		m.mainKey("2")
-		record := m.index["/source/直播間/录制-20260827.flv"]
+		record := m.index[fixturePath]
 		m.expanded[record.key] = true
 		for _, child := range record.children {
 			if child.path == record.record.Output.Path {
@@ -81,9 +87,12 @@ func TestViewGolden(t *testing.T) {
 				break
 			}
 		}
-		m.detail.path = record.record.Source.Path
-		m.detail.info.Streams = []encoder.Stream{{Type: "video", Codec: "hevc", Width: 1920, Height: 1080, FPS: "60/1"}}
-		m.detail.info.Format.Duration = "123"
+		source, output := &m.details[sourceDetail], &m.details[outputDetail]
+		source.file, output.file = r.Source, r.Output.File
+		source.info.Streams = []encoder.Stream{{Type: "video", Codec: "hevc", Width: 1920, Height: 1080, FPS: "60/1"}}
+		output.info.Streams = []encoder.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720, FPS: "30000/1001"}}
+		source.info.Format.Duration, source.info.Format.Bitrate = "123", "4500000"
+		output.info.Format.Duration, output.info.Format.Bitrate = "124", "980000"
 		m.mainKey("tab")
 		checkViewGolden(t, "details-narrow-zh", m.View())
 	})

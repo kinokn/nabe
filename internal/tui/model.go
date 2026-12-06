@@ -11,6 +11,7 @@ import (
 	"nabe/internal/config"
 	"nabe/internal/deps"
 	"nabe/internal/encoder"
+	"nabe/internal/filesystem"
 	"nabe/internal/i18n"
 	"nabe/internal/recording"
 	"nabe/internal/scanner"
@@ -37,6 +38,20 @@ type encodingReview struct {
 	config   config.Settings
 }
 
+type fileDetail struct {
+	file       recording.File
+	info       encoder.Media
+	cancel     context.CancelFunc
+	generation uint64
+}
+
+func (d *fileDetail) reset() {
+	if d.cancel != nil {
+		d.cancel()
+	}
+	*d = fileDetail{generation: d.generation + 1}
+}
+
 type model struct {
 	config                              config.Settings
 	configPath, language, version       string
@@ -61,9 +76,7 @@ type model struct {
 	queryBeforeSearch                       string
 	search                                  textinput.Model
 	searching                               bool
-	detail                                  detailMsg
-	cancelDetail                            context.CancelFunc
-	detailGeneration                        uint64
+	details                                 [detailSlotCount]fileDetail
 	detailScroll                            int
 
 	scan          <-chan scanMsg
@@ -251,25 +264,32 @@ func (m *model) project(anchor *node) {
 
 func (m *model) syncDetail() tea.Cmd {
 	n := m.current()
-	var source recording.File
+	var source, output recording.File
 	if m.scanner != nil && n != nil && n.record != nil && (m.wide() || m.focus == detailPanel) {
-		source = n.record.Source
+		source, output = n.record.Source, n.record.Output.File
 	}
-	online := source.Info != nil
-	if m.detail.path == source.Path && m.detail.fingerprint == source.Stamp && m.detail.online == online {
+	return tea.Batch(m.syncFileDetail(sourceDetail, source), m.syncFileDetail(outputDetail, output))
+}
+
+func (m *model) syncFileDetail(slot detailSlot, file recording.File) tea.Cmd {
+	detail := &m.details[slot]
+	if detail.file.Path == file.Path && detail.file.Stamp == file.Stamp && filesystem.SameVersion(detail.file.Info, file.Info) {
 		return nil
 	}
-	if m.cancelDetail != nil {
-		m.cancelDetail()
-	}
-	m.detailGeneration++
-	m.detail = detailMsg{path: source.Path, fingerprint: source.Stamp, online: online, generation: m.detailGeneration}
-	if !source.Present() {
+	detail.reset()
+	detail.file = file
+	if !file.Present() {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m.cancelDetail = cancel
-	return readDetail(ctx, m.scanner, m.config, source, online, m.detailGeneration)
+	detail.cancel = cancel
+	return readDetail(ctx, m.scanner, m.config, file, slot, detail.generation)
+}
+
+func (m *model) resetDetails() {
+	for slot := range m.details {
+		m.details[slot].reset()
+	}
 }
 
 func (m *model) pruneSelections() {
@@ -533,9 +553,7 @@ func (m *model) cancelBackground() {
 	if m.cancelScan != nil {
 		m.cancelScan()
 	}
-	if m.cancelDetail != nil {
-		m.cancelDetail()
-	}
+	m.resetDetails()
 }
 
 func (m *model) fileBusy() bool { return m.updates != nil || m.deleting }
@@ -577,8 +595,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case scanMsg:
 		return m, m.onScan(msg)
 	case detailMsg:
-		if msg.generation == m.detailGeneration && !errors.Is(msg.err, context.Canceled) {
-			m.detail = msg
+		detail := &m.details[msg.slot]
+		if msg.generation == detail.generation {
+			if detail.cancel != nil {
+				detail.cancel()
+				detail.cancel = nil
+			}
+			if msg.err == nil {
+				detail.info = msg.info
+			}
 		}
 	case historyMsg:
 		if msg.path == m.historyPath {

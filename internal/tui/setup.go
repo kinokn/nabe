@@ -147,11 +147,7 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	probeChanged := m.config.Tool(deps.FFprobe) != pathsByTool[deps.FFprobe]
 	m.dependencies = msg.report
 	m.config.ResolvedTools = pathsByTool
-	if m.cancelDetail != nil {
-		m.cancelDetail()
-	}
-	m.detailGeneration++
-	m.detail = detailMsg{}
+	m.resetDetails()
 	if s.mode == setupStartup && msg.report.Missing() == 0 {
 		return m.exitSetup()
 	}
