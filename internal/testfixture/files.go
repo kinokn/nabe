@@ -16,7 +16,7 @@ func Workspace(t *testing.T) config.Settings {
 	base := t.TempDir()
 	c := config.Settings{
 		Base: base, Source: filepath.Join(base, "source"), Output: filepath.Join(base, "output"),
-		Codec: deps.AV1, Quality: 28, Danmaku: true, MinimumAgeSeconds: 86400, DatabaseFile: filepath.Join(base, "data", "test.db"),
+		Codec: deps.AV1, Danmaku: true, MinimumAgeSeconds: 86400, DatabaseFile: filepath.Join(base, "data", "test.db"),
 	}
 	if _, err := c.Layout().Prepare(); err != nil {
 		t.Fatal(err)

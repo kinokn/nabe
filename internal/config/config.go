@@ -37,7 +37,6 @@ type Settings struct {
 	ScrollSeconds      float64         `toml:"scroll_seconds"`
 	MinimumAgeSeconds  int64           `toml:"minimum_age"`
 	Codec              deps.VideoCodec `toml:"codec"`
-	Quality            int             `toml:"quality"`
 	Danmaku            bool            `toml:"danmaku"`
 	OverwriteOutput    bool            `toml:"overwrite_output"`
 
@@ -91,8 +90,8 @@ func (c Settings) validate() error {
 			return err
 		}
 	}
-	if c.Codec.Encoder() == "" || c.Quality < 1 || c.Quality > MaxQuality(c.Codec) {
-		return fmt.Errorf("invalid codec or quality")
+	if c.Codec.Encoder() == "" {
+		return fmt.Errorf("invalid codec")
 	}
 	if c.Language != "en" && c.Language != "zh" {
 		return fmt.Errorf("language must be en or zh")
@@ -144,11 +143,4 @@ func (c Settings) ToolOverrides() map[string]string {
 
 func (c Settings) Tool(name string) string {
 	return c.ResolvedTools[name]
-}
-
-func MaxQuality(codec deps.VideoCodec) int {
-	if codec == deps.AV1 {
-		return 63
-	}
-	return 51
 }

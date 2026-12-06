@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
@@ -19,7 +18,6 @@ const (
 	setSource = iota
 	setOutput
 	setCodec
-	setQuality
 	setDanmaku
 	setLanguage
 	setDependencies
@@ -27,11 +25,10 @@ const (
 )
 
 type settingsDialog struct {
-	draft                               config.Settings
-	cursor, top                         int
-	directories, editingQuality, saving bool
-	input                               textinput.Model
-	err                                 error
+	draft               config.Settings
+	cursor, top         int
+	directories, saving bool
+	err                 error
 }
 
 type directoryPicker struct {
@@ -180,34 +177,12 @@ func (m *model) settingsRows() []int {
 	if m.settings.directories {
 		return []int{setSource, setOutput, setSave}
 	}
-	return []int{setSource, setOutput, setCodec, setQuality, setDanmaku, setLanguage, setDependencies, setSave}
+	return []int{setSource, setOutput, setCodec, setDanmaku, setLanguage, setDependencies, setSave}
 }
 
 func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	s, key := m.settings, msg.String()
 	if s.saving {
-		return nil
-	}
-	if s.editingQuality {
-		switch key {
-		case "esc":
-			s.input.Blur()
-			s.editingQuality, s.err = false, nil
-		case "enter":
-			quality, err := strconv.Atoi(s.input.Value())
-			limit := config.MaxQuality(s.draft.Codec)
-			if err != nil || quality < 1 || quality > limit {
-				s.err = fmt.Errorf("%s", m.text("settings.invalid_quality", limit))
-				return nil
-			}
-			s.draft.Quality = quality
-			s.input.Blur()
-			s.editingQuality, s.err = false, nil
-		default:
-			var cmd tea.Cmd
-			s.input, cmd = s.input.Update(msg)
-			return cmd
-		}
 		return nil
 	}
 	if key == "esc" || key == "q" || key == "ctrl+c" {
@@ -245,22 +220,6 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 					break
 				}
 			}
-			s.draft.Quality = min(s.draft.Quality, config.MaxQuality(s.draft.Codec))
-		case setQuality:
-			if change {
-				s.editingQuality = true
-				s.input = textinput.New()
-				s.input.Prompt = "> "
-				s.input.CharLimit = 2
-				s.input.SetValue(strconv.Itoa(s.draft.Quality))
-				s.input.CursorEnd()
-				return s.input.Focus()
-			}
-			step := 1
-			if key == "left" || key == "h" {
-				step = -1
-			}
-			s.draft.Quality = max(1, min(s.draft.Quality+step, config.MaxQuality(s.draft.Codec)))
 		case setDanmaku:
 			s.draft.Danmaku = !s.draft.Danmaku
 		case setLanguage:
@@ -357,13 +316,6 @@ func (m *model) settingsPage() int { return max(1, m.modalPage()-2) }
 
 func (m *model) settingsLines(width int) []string {
 	s := m.settings
-	if s.editingQuality {
-		lines := []string{m.text("settings.quality_range", config.MaxQuality(s.draft.Codec)), s.input.View()}
-		if s.err != nil {
-			lines = append(lines, safe(s.err.Error()))
-		}
-		return lines
-	}
 	rows := m.settingsRows()
 	top := windowTop(s.top, s.cursor, m.settingsPage())
 	var lines []string
@@ -375,8 +327,6 @@ func (m *model) settingsLines(width int) []string {
 			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("paths.output"), m.outputLabel(s.draft), width-2)))
 		case setCodec:
 			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.codec"), m.text("codec."+string(s.draft.Codec)), width-2)))
-		case setQuality:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.quality"), strconv.Itoa(s.draft.Quality), width-2)))
 		case setDanmaku:
 			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.danmaku"), m.danmakuLabel(s.draft), width-2)))
 		case setLanguage:

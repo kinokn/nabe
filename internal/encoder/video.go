@@ -171,16 +171,7 @@ func encodeRecording(ctx context.Context, c config.Settings, request Request, wo
 		"-y", "-i", source, "-map", "0:v:0", "-map", "0:a?"}
 	args = append(args, filter...)
 	codec := c.Codec
-	args = append(args, "-fps_mode", "passthrough", "-c:v", codec.Encoder(), "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", strconv.Itoa(c.Quality), "-b:v", "0")
-	audio := []string{"-c:a", "copy"}
-	for _, stream := range info.Streams {
-		if stream.Type == "audio" && stream.Codec != "aac" {
-			audio = []string{"-c:a", "aac", "-b:a", "192k"}
-			break
-		}
-	}
-	args = append(args, audio...)
-	args = append(args, "-movflags", "+faststart", partial.Name())
+	args = append(args, "-c:v", codec.Encoder(), partial.Name())
 	if saveParameters != nil {
 		saveParameters(args)
 	}

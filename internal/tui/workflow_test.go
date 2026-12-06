@@ -44,11 +44,11 @@ func TestFirstLaunchPersistsDirectoryAndSettings(t *testing.T) {
 	if m.picker != nil || m.settings.draft.Source != fixture.Source {
 		t.Fatal("failed to confirm source")
 	}
-	m.settings.draft.Danmaku, m.settings.draft.Quality, m.settings.draft.Language = false, 34, "zh"
+	m.settings.draft.Danmaku, m.settings.draft.Language = false, "zh"
 	save := m.saveSettings()().(settingsSaved)
 	m.onSettingsSaved(save)
 	got, err := config.Load(fixture.Base, path)
-	if err != nil || got.Source != fixture.Source || got.Output != fixture.Source || got.Danmaku || got.Quality != 34 || got.Language != "zh" {
+	if err != nil || got.Source != fixture.Source || got.Output != fixture.Source || got.Danmaku || got.Language != "zh" {
 		t.Fatalf("saved configuration: %+v, %v, %v", got, err, save.err)
 	}
 	data, err := os.ReadFile(path)

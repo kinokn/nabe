@@ -17,7 +17,7 @@ const fixturePath = "/source/直播間/录制-20260828-あいうえお-🎮.flv"
 func testModel() *model {
 	m := newModel()
 	m.config.Source, m.config.Output = "/source", "/output"
-	m.config.Codec, m.config.Quality, m.config.Danmaku = deps.AV1, 28, true
+	m.config.Codec, m.config.Danmaku = deps.AV1, true
 	files := []recording.Recording{
 		{Path: fixturePath},
 		{Path: "/source/直播間/录制-20260827.flv", Output: recording.Output{Verification: recording.Verified,

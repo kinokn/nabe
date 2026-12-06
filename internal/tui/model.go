@@ -602,8 +602,6 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.setup.input, cmd = m.setup.input.Update(message)
 		case m.picker != nil && m.picker.editing:
 			m.picker.input, cmd = m.picker.input.Update(message)
-		case m.settings != nil && m.settings.editingQuality:
-			m.settings.input, cmd = m.settings.input.Update(message)
 		case m.searching:
 			m.search, cmd = m.search.Update(message)
 		}

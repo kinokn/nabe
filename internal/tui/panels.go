@@ -56,9 +56,6 @@ func (m *model) header(width int) []string {
 	if width >= 48 {
 		profile += " | " + m.text("settings.danmaku") + " " + m.danmakuLabel(m.config)
 	}
-	if width >= 62 {
-		profile += fmt.Sprintf(" | CQ %d", m.config.Quality)
-	}
 	outputWidth := width - ansi.StringWidth(output) - ansi.StringWidth(profile) - 2
 	if scan != "" && width < 41 {
 		title = columns(title, "", width)

@@ -1,6 +1,6 @@
 nabe vdev  [1 Encode]  2 Cleanup
 IN /source
-OUT /output                                                                 AV1 | Danmaku On | CQ 28
+OUT /output                                                                         AV1 | Danmaku On
 ╭──────────────────────────────────────────────────────────╮╭──────────────────────────────────────╮
 │ Recordings                                               ││ Details                              │
 │ All                                                      ││ 录制-20260828-あいうえお-🎮.flv      │

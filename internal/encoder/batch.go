@@ -49,14 +49,13 @@ type BatchResult struct {
 }
 
 type parameters struct {
-	Encoder, PixelFormat, FPSMode, Font, FontFile string
-	FontSize, ReferenceHeight                     int
-	Opacity, DisplayArea, ScrollArea              float64
-	Outline, Shadow, ScrollSeconds                float64
-	Quality                                       int
-	Danmaku                                       bool
-	FFmpeg                                        []string `json:",omitempty"`
-	Output                                        string   `json:",omitempty"`
+	Encoder, Font, FontFile          string
+	FontSize, ReferenceHeight        int
+	Opacity, DisplayArea, ScrollArea float64
+	Outline, Shadow, ScrollSeconds   float64
+	Danmaku                          bool
+	FFmpeg                           []string `json:",omitempty"`
+	Output                           string   `json:",omitempty"`
 }
 
 var ErrTaskFailures = errors.New("one or more tasks failed")
@@ -71,8 +70,8 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 		return result
 	}
 	codec := c.Codec
-	if codec.Encoder() == "" || c.Quality < 1 || c.Quality > config.MaxQuality(codec) {
-		result.Err = errors.New("invalid batch codec or quality")
+	if codec.Encoder() == "" {
+		result.Err = errors.New("invalid batch codec")
 		return result
 	}
 	for _, request := range requests {
@@ -100,7 +99,7 @@ func RunBatch(ctx context.Context, c config.Settings, db *store.Store, requests 
 		}
 	}
 	remember(db.Recover(historyCtx))
-	params := parameters{Encoder: codec.Encoder(), Quality: c.Quality, Danmaku: c.Danmaku, PixelFormat: "yuv420p", FPSMode: "passthrough",
+	params := parameters{Encoder: codec.Encoder(), Danmaku: c.Danmaku,
 		Font: c.FontName, FontFile: c.FontFile, FontSize: c.FontSize, ReferenceHeight: c.ReferenceHeight,
 		Opacity: c.Opacity, DisplayArea: c.DisplayArea, ScrollArea: c.ScrollArea,
 		Outline: c.Outline, Shadow: c.Shadow, ScrollSeconds: c.ScrollSeconds}

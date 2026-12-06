@@ -131,12 +131,11 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 
 - Source 和 Output。
 - AV1 / H.265 / H.264。
-- 画质参数。
 - 弹幕合成开关及必要设置。
 - 语言。
 - 第三方依赖管理。
 
-不要求将全部高级编码参数暴露在 TUI 中。
+各编码器使用 FFmpeg 默认参数。
 
 ## 8. 确认与任务反馈
 

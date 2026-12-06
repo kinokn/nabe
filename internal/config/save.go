@@ -42,7 +42,6 @@ func Save(path string, before, next Settings) error {
 		{"source_dir", before.Source, current.Source, next.Source},
 		{"output_dir", outputSetting(before), outputSetting(current), outputSetting(next)},
 		{"codec", before.Codec, current.Codec, next.Codec},
-		{"quality", before.Quality, current.Quality, next.Quality},
 		{"danmaku", before.Danmaku, current.Danmaku, next.Danmaku},
 		{"language", before.Language, current.Language, next.Language},
 	}

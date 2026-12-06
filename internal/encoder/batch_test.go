@@ -2,10 +2,12 @@ package encoder
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,7 +172,7 @@ done
 	}
 	tasks, err := db.History(ctx, store.Roots{Source: c.Source, Output: c.Output}, "a.flv")
 	if err != nil || len(tasks) != 2 || tasks[0].Status != "failed" || !strings.Contains(tasks[0].Error, "intentional encode failure") ||
-		!strings.Contains(tasks[0].Parameters, "faststart") || tasks[0].Started == 0 || tasks[0].End == 0 ||
+		!strings.Contains(tasks[0].Parameters, "av1_nvenc") || tasks[0].Started == 0 || tasks[0].End == 0 ||
 		tasks[1].Status != "failed" || tasks[1].Started != 0 || !strings.Contains(tasks[1].Error, "NVENC") {
 		t.Fatalf("unexpected task history: %+v %v", tasks, err)
 	}
@@ -331,11 +333,11 @@ func liveRequest(t *testing.T, path string) Request {
 	return Request{Path: path, SourceInfo: video, DanmakuInfo: xml}
 }
 
-func TestBatchUsesConfiguredCodecQualityAndDanmakuSwitch(t *testing.T) {
+func TestBatchUsesEncoderDefaultsWithDanmakuDisabled(t *testing.T) {
 	for _, codec := range deps.VideoCodecs() {
 		t.Run(string(codec), func(t *testing.T) {
 			c, db := testBatch(t)
-			c.Codec, c.Quality, c.Danmaku = codec, config.MaxQuality(codec), false
+			c.Codec, c.Danmaku = codec, false
 			delete(c.ResolvedTools, "DanmakuFactory")
 			source := filepath.Join(c.Source, "clip.flv")
 			testfixture.File(t, source, "original", 48*time.Hour)
@@ -358,13 +360,20 @@ printf '%s' 'encoded' > "$output"
 			if err != nil || len(tasks) != 1 {
 				t.Fatalf("history: %+v %v", tasks, err)
 			}
-			params := tasks[0].Parameters
-			for _, part := range []string{codec.Encoder(), fmt.Sprintf(`"Quality":%d`, c.Quality), `"Danmaku":false`, fmt.Sprintf(`"-cq","%d"`, c.Quality)} {
-				if !strings.Contains(params, part) {
-					t.Errorf("missing %s in %s", part, params)
+			var used parameters
+			if err := json.Unmarshal([]byte(tasks[0].Parameters), &used); err != nil {
+				t.Fatal(err)
+			}
+			codecFlag := slices.Index(used.FFmpeg, "-c:v")
+			if used.Encoder != codec.Encoder() || codecFlag < 0 || codecFlag+1 == len(used.FFmpeg) || used.FFmpeg[codecFlag+1] != codec.Encoder() {
+				t.Fatalf("unexpected encoder parameters: %+v", used)
+			}
+			for _, option := range []string{"-cq", "-rc", "-b:v", "-pix_fmt", "-fps_mode", "-c:a", "-b:a", "-movflags", "-vf"} {
+				if slices.Contains(used.FFmpeg, option) {
+					t.Errorf("unexpected override %s in %v", option, used.FFmpeg)
 				}
 			}
-			if strings.Contains(params, "overlay.ass") || tasks[0].Status != "done" {
+			if used.Danmaku || tasks[0].Status != "done" {
 				t.Fatalf("unexpected result: %+v", tasks[0])
 			}
 		})
