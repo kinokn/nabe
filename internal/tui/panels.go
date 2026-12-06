@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"nabe/internal/cleanup"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 
@@ -96,7 +95,7 @@ func (m *model) treeLines(width int) []string {
 		} else if n.record != nil {
 			name = safe(filesystem.Stem(filepath.Base(n.path)))
 			state = m.dotState(m.recordingStatus(n.record))
-			if m.redoSelected[n.path] && !m.cleanup {
+			if !m.cleanup && m.redoSelected[n.path] && m.canEncode(n.record, true) {
 				state = m.text("task.redo")
 			}
 		}
@@ -125,72 +124,80 @@ func (m *model) detailLines(width int) []string {
 		return wrap(safe(n.path), width)
 	}
 	r := n.record
-	if n.file != nil {
-		lines := []string{m.deleteLabel(n.file.Kind) + "  " + FormatSize(n.file.Stamp.Size)}
-		if n.file.Info == nil {
-			lines = append(lines, m.text("detail.cached"))
-		}
-		if n.file.Kind == cleanup.Output {
-			lines = append(lines, m.outputState(r))
-		}
-		return append(lines, wrap(safe(n.path), width)...)
-	}
 	lines := []string{m.skin.Accent.Render(clip(safe(filepath.Base(n.path)), width)), m.dotState(m.recordingStatus(r))}
-	if !r.Source.Present() {
-		for _, file := range n.children {
-			lines = append(lines, m.deleteLabel(file.file.Kind)+"  "+FormatSize(file.file.Stamp.Size))
+	lines = append(lines, m.filePresence(r, width)...)
+	if r.Source.Present() {
+		lines = append(lines, m.skin.Accent.Render(m.text("detail.source"))+"  "+FormatSize(r.Source.Stamp.Size))
+		if video := m.detail.info.Video(); m.detail.path == r.Source.Path && video.Codec != "" {
+			lines = append(lines, m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)),
+				m.text("detail.fps")+videoFPS(video.FPS), m.text("detail.duration")+clock(m.detail.info.Duration()))
+		} else if r.Source.Info != nil {
+			label := "detail.loading"
+			if m.detail.err != nil || m.config.Tool("ffprobe") == "" {
+				label = "detail.unavailable"
+			}
+			lines = append(lines, m.text("detail.video")+m.text(label))
 		}
-		return append(lines, wrap(safe(r.Path), width)...)
+		lines = append(lines, wrap(safe(r.Source.Path), width)...)
+	} else {
+		lines = append(lines, m.skin.Accent.Render(m.text("detail.source"))+"  "+m.text("detail.missing"))
 	}
-	lines = append(lines, m.text("detail.source")+FormatSize(r.Source.Stamp.Size), m.outputState(r))
-	if r.Output.Verification == recording.Verified {
+	if r.Danmaku.Present() {
+		lines = append(lines, m.text("settings.danmaku")+"  "+FormatSize(r.Danmaku.Stamp.Size))
+		if !r.Source.Present() || n.path == r.Danmaku.Path {
+			lines = append(lines, wrap(safe(r.Danmaku.Path), width)...)
+		}
+	}
+	switch r.Danmaku.State {
+	case recording.DanmakuEmpty:
+		lines = append(lines, m.text("detail.danmaku_empty"))
+	case recording.DanmakuConflict:
+		lines = append(lines, m.text("detail.danmaku_conflict"))
+	}
+
+	output := m.skin.Accent.Render(m.text("detail.output")) + "  "
+	if !r.Output.Present() {
+		return append(lines, output+m.text("detail.missing"))
+	}
+	label := "detail.output_unverified"
+	switch r.Output.Verification {
+	case recording.Verified:
+		label = "detail.output_verified"
+	case recording.Invalid:
+		label = "detail.output_invalid"
+	}
+	lines = append(lines, output+m.text(label)+"  "+FormatSize(r.Output.Stamp.Size))
+	if r.Source.Present() && r.Output.Verification == recording.Verified {
 		lines = append(lines, m.text("detail.storage")+m.savings(r.Source.Stamp.Size, r.Output.Stamp.Size))
 	}
-	danmaku := "detail.danmaku_missing"
-	switch r.Danmaku.State {
-	case recording.DanmakuPresent:
-		danmaku = "detail.danmaku_present"
-	case recording.DanmakuEmpty:
-		danmaku = "detail.danmaku_empty"
-	case recording.DanmakuConflict:
-		danmaku = "detail.danmaku_conflict"
-	}
-	lines = append(lines, m.text("settings.danmaku")+"  "+m.text(danmaku))
-	if m.detail.path == r.Source.Path && m.detail.info.Video().Codec != "" {
-		video := m.detail.info.Video()
-		lines = append(lines, m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)),
-			m.text("detail.fps")+videoFPS(video.FPS), m.text("detail.duration")+clock(m.detail.info.Duration()))
-	} else {
-		label := "detail.loading"
-		if r.Source.Info == nil || m.detail.err != nil || m.config.Tool("ffprobe") == "" {
-			label = "detail.unavailable"
-		}
-		lines = append(lines, m.text("detail.video")+m.text(label))
-	}
-	if r.Source.Info == nil {
-		lines = append(lines, m.text("detail.cached"))
-	}
-	lines = append(lines, wrap(safe(r.Source.Path), width)...)
-	if r.Output.Present() {
-		lines = append(lines, wrap(safe(r.Output.Path), width)...)
-	}
-	return lines
+	return append(lines, wrap(safe(r.Output.Path), width)...)
 }
 
-func (m *model) outputState(r *recording.Recording) string {
-	label := "detail.output_pending"
-	if r.Output.Present() {
-		switch r.Output.Verification {
-		case recording.Verified:
-			label = "detail.output_verified"
-		case recording.Invalid:
-			label = "detail.output_invalid"
-		default:
-			label = "detail.output_unverified"
+func (m *model) filePresence(r *recording.Recording, width int) []string {
+	var lines []string
+	var line string
+	for _, file := range []struct {
+		label   string
+		present bool
+	}{
+		{"detail.has_video", r.Source.Present()},
+		{"settings.danmaku", r.Danmaku.Present()},
+		{"detail.has_encoded", r.Output.Present()},
+	} {
+		mark, color := "[ ]", m.skin.Colors.Warning
+		if file.present {
+			mark, color = "[x]", m.skin.Colors.Success
 		}
-		return m.text("detail.output") + m.text(label) + "  " + FormatSize(r.Output.Stamp.Size)
+		entry := tone(mark+m.text(file.label), color)
+		if line != "" && ansi.StringWidth(line)+1+ansi.StringWidth(entry) > width {
+			lines, line = append(lines, line), ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += entry
 	}
-	return m.text("detail.output") + m.text(label)
+	return append(lines, line)
 }
 
 func videoFPS(value string) string {
@@ -228,14 +235,14 @@ func (m *model) activeProgress(width int) []string {
 	}
 	metrics := m.text("progress.preparing")
 	if j.fps > 0 || j.speed > 0 || j.seconds > 0 {
-		metrics = fmt.Sprintf("%s %.2f× ETA %s", percent, j.speed, eta)
-		if width >= 53 {
-			metrics += fmt.Sprintf(" %.1f fps", j.fps)
-		}
+		metrics = fmt.Sprintf("%.1f fps %.2f× %s ETA %s", j.fps, j.speed, percent, eta)
 	}
 	name := tone("› ", m.skin.Colors.Focus) + safe(filepath.Base(j.path))
+	if ansi.StringWidth(metrics) > width {
+		return wrap(metrics, width)
+	}
 	if width < 58 {
-		return []string{clip(name, width), clip(metrics, width)}
+		return []string{clip(name, width), metrics}
 	}
 	return []string{columns(name, metrics, width), m.bar(fraction, width)}
 }

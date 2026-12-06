@@ -5,13 +5,13 @@ OUT /output                                                                     
 │ Recordings                                               ││ Details                              │
 │ All                                                      ││ 录制-20260828-あいうえお-🎮.flv      │
 │ ▾ [ ] source                                             ││ ○ Ready                              │
-│   ▾ [ ] 直播間                                           ││ Source    300 B                      │
-│           录制-20260827                           ✓ Done ││ Output    Pending                    │
-│       [ ] 录制-20260828-あいうえお-🎮            ○ Ready ││ Danmaku  Available                   │
-│       [ ] 录制-20260829                           No XML ││ Video     Unavailable                │
-│                                                          ││ Cached · waiting for live check      │
-│                                                          ││ /source/直播間/录制-20260828-あいう  │
+│   ▾ [ ] 直播間                                           ││ [x]Video [x]Danmaku [ ]Encoded       │
+│           录制-20260827                           ✓ Done ││ Source  300 B                        │
+│       [ ] 录制-20260828-あいうえお-🎮            ○ Ready ││ Video     Unavailable                │
+│       [ ] 录制-20260829                          ○ Ready ││ /source/直播間/录制-20260828-あいう  │
 │                                                          ││ えお-🎮.flv                          │
+│                                                          ││ Danmaku  10 B                        │
+│                                                          ││ Output  Missing                      │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Queue                                                                                            │

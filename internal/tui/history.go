@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +21,10 @@ type historyMsg struct {
 }
 
 func (m *model) restoreJobs(tasks []store.Task) {
+	var anchor string
+	if len(m.jobOrder) > 0 {
+		anchor = m.jobOrder[m.jobCursor]
+	}
 	for _, task := range tasks {
 		path := filepath.Join(m.config.Source, filepath.FromSlash(task.Path))
 		if m.jobs[path] != nil {
@@ -27,6 +32,30 @@ func (m *model) restoreJobs(tasks []store.Task) {
 		}
 		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log}
 		m.jobOrder = append(m.jobOrder, path)
+	}
+	m.sortJobs(anchor)
+}
+
+func (m *model) sortJobs(anchor string) {
+	rank := func(path string) int {
+		switch m.jobs[path].status {
+		case "running":
+			return 0
+		case "queued":
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(m.jobOrder, func(i, j int) bool {
+		return rank(m.jobOrder[i]) < rank(m.jobOrder[j])
+	})
+	m.jobCursor = 0
+	for i, path := range m.jobOrder {
+		if path == anchor {
+			m.jobCursor = i
+			break
+		}
 	}
 }
 

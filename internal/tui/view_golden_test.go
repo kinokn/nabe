@@ -6,24 +6,28 @@ import (
 	"strings"
 	"testing"
 
+	"nabe/internal/encoder"
+	"nabe/internal/store"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func TestViewGolden(t *testing.T) {
 	cases := []struct {
-		name              string
-		language          string
-		width, height     int
-		cleanup, scanning bool
+		name                        string
+		language                    string
+		width, height               int
+		cleanup, scanning, encoding bool
 	}{
-		{"recordings-wide-en", "en", 100, 22, false, false},
-		{"recordings-narrow-zh", "zh", 48, 15, true, false},
-		{"recordings-scanning-en", "en", 104, 25, false, true},
+		{"recordings-wide-en", "en", 100, 22, false, false, false},
+		{"recordings-narrow-zh", "zh", 48, 15, true, false, false},
+		{"recordings-scanning-en", "en", 104, 25, false, true, false},
+		{"recordings-encoding-en", "en", 104, 30, false, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := testModel()
+			m := testModel(t)
 			m.setLanguage(tc.language)
 			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
 			if tc.cleanup {
@@ -34,6 +38,31 @@ func TestViewGolden(t *testing.T) {
 			}
 			if tc.scanning {
 				m.scan, m.scanCount = make(chan scanMsg), 2
+				r := m.records[fixturePath]
+				r.Source.Info, r.Danmaku.Info = nil, nil
+				m.records[fixturePath] = r
+				m.rebuildTree()
+				m.project(m.index[fixturePath])
+				m.treeKey(" ")
+				m.selectFiltered()
+				if m.selected[fixturePath] {
+					t.Fatal("loading recording was selected")
+				}
+				clear(m.selected)
+			}
+			if tc.encoding {
+				path, err := filepath.Rel(m.config.Source, fixturePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.restoreJobs([]store.Task{
+					{Path: "直播間/录制-20260827.flv", Status: "done"},
+					{Path: "直播間/录制-20260829.flv", Status: "queued"},
+					{Path: filepath.ToSlash(path), Status: "queued"},
+				})
+				m.applyTask(taskUpdate{Event: encoder.Event{Kind: encoder.TaskStarted, Path: fixturePath}})
+				m.applyTask(taskUpdate{Event: encoder.Event{Kind: encoder.TaskDuration, Path: fixturePath, Duration: 180}})
+				m.applyTask(taskUpdate{Event: encoder.Event{Kind: encoder.TaskProgress, Path: fixturePath, FPS: 72.5, Speed: 2.5, Seconds: 90}})
 			}
 			m.project(m.index[fixturePath])
 			checkViewGolden(t, tc.name, m.View())

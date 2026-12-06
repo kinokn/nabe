@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -251,7 +252,7 @@ func (m *model) project(anchor *node) {
 func (m *model) syncDetail() tea.Cmd {
 	n := m.current()
 	var source recording.File
-	if m.scanner != nil && n != nil && n.file == nil && n.record != nil && (m.wide() || m.focus == detailPanel) {
+	if m.scanner != nil && n != nil && n.record != nil && (m.wide() || m.focus == detailPanel) {
 		source = n.record.Source
 	}
 	online := source.Info != nil
@@ -402,8 +403,7 @@ func (m *model) reviewEncoding() {
 	requests := make([]encoder.Request, 0, len(paths))
 	for _, path := range paths {
 		n := m.index[path]
-		if n == nil || !m.canEncode(n.record, m.redoSelected[path]) || n.record.Source.Info == nil ||
-			m.redoSelected[path] && n.record.Output.Info == nil {
+		if n == nil || !m.canEncode(n.record, m.redoSelected[path]) {
 			m.notify("status.unchecked_selection")
 			return
 		}
@@ -430,20 +430,16 @@ func (m *model) launch() tea.Cmd {
 	}
 	m.batch = make([]string, 0, len(review.requests))
 	m.batchLog = ""
+	queued := make(map[string]bool, len(review.requests))
 	for _, request := range review.requests {
 		path := request.Path
 		m.batch = append(m.batch, path)
-		if m.jobs[path] == nil {
-			m.jobOrder = append(m.jobOrder, path)
-		}
+		queued[path] = true
 		m.jobs[path] = &job{path: path, status: "queued"}
 	}
-	for i, path := range m.jobOrder {
-		if path == m.batch[0] {
-			m.jobCursor = i
-			break
-		}
-	}
+	m.jobOrder = slices.DeleteFunc(m.jobOrder, func(path string) bool { return queued[path] })
+	m.jobOrder = append(m.jobOrder, m.batch...)
+	m.sortJobs("")
 	updates := make(chan taskUpdate, 16)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.updates, m.cancelBatch = updates, cancel
@@ -459,6 +455,10 @@ func (m *model) launch() tea.Cmd {
 }
 
 func (m *model) applyTask(msg taskUpdate) tea.Cmd {
+	var anchor string
+	if m.focus == queuePanel && len(m.jobOrder) != 0 {
+		anchor = m.jobOrder[m.jobCursor]
+	}
 	if msg.result != nil {
 		m.cancelBatch()
 		for _, path := range m.batch {
@@ -473,6 +473,7 @@ func (m *model) applyTask(msg taskUpdate) tea.Cmd {
 				}
 			}
 		}
+		m.sortJobs(anchor)
 		m.active, m.updates = "", nil
 		if m.stopping {
 			m.cancelBackground()
@@ -499,12 +500,14 @@ func (m *model) applyTask(msg taskUpdate) tea.Cmd {
 	case encoder.TaskStarted:
 		m.active = msg.Path
 		j.status, j.log = "running", msg.Log
+		m.sortJobs(anchor)
 	case encoder.TaskDuration:
 		j.duration = msg.Duration
 	case encoder.TaskProgress:
 		j.fps, j.speed, j.seconds = msg.FPS, msg.Speed, msg.Seconds
 	case encoder.TaskFinished:
 		j.status = msg.Status
+		m.sortJobs(anchor)
 		if j.status == "done" || j.status == "skipped" {
 			delete(m.selected, j.path)
 			delete(m.redoSelected, j.path)
@@ -738,7 +741,7 @@ func (m *model) mainKey(key string) tea.Cmd {
 		case treePanel:
 			m.treeKey(key)
 		case detailPanel:
-			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(m.width-4)), m.treePage())
+			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(m.detailWidth())), m.treePage())
 		case queuePanel:
 			return m.queueKey(key)
 		}

@@ -27,19 +27,17 @@ nabe v0.x.x   [1 Encode]  2 Cleanup               Scanning...
 IN   /recordings
 OUT  Alongside source                   AV1 | Danmaku ON
 
-┌─ Recordings ─────────────────┐ ┌─ Details ──────────────┐
-│ ▼ recordings                 │ │ Source       8.42 GiB │
-│   ▼ room-01                  │ │ Duration     03:24:16 │
-│     [x] 2026-12-05    Ready  │ │ Video        1080p60  │
-│     [x] 2026-12-04    No XML │ │ Danmaku      Available│
-│     [ ] 2026-12-03    Done   │ │ Output       Pending  │
-│   ▶ room-02                  │ │                       │
-│   ▶ room-03                  │ │                       │
-└──────────────────────────────┘ └───────────────────────┘
-┌─ Queue ────────────────────────────────────────────────┐
-│ Idle                              2 selected / 14.6 GiB│
-│ Enter to review encoding                               │
-└────────────────────────────────────────────────────────┘
+Recordings                       Details
+▼ recordings                     2026-12-05.flv
+  ▼ room-01                      Ready
+    [x] 2026-12-05    Ready       [x]Video [ ]Danmaku [ ]Encoded
+    [x] 2026-12-04    Ready       Source  8.42 GiB
+        2026-12-03    Done        Video   1080p60
+  ▶ room-02                      Output  Missing
+
+Queue
+No active task
+2 selected · 14.6 GiB
 Space Select  / Search  r Scan  ? Help      △ Missing tools
 ```
 
@@ -50,8 +48,8 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 ### Encode
 
 - 以录像为选择单位。
-- 显示压制状态、弹幕可用性及任务状态。
-- 详情显示原片、成片及媒体属性。
+- 已扫描的待转码原片显示 Ready，弹幕可以缺失。
+- 详情依次显示文件名和状态、Source 信息、Output 信息。原片、弹幕、成片存在时用绿色勾选标记，缺失时用黄色空框标记。
 - 底部显示选中录像、任务队列及压制进度。
 - Enter 打开压制确认。
 
@@ -106,7 +104,7 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 - 保持光标、展开状态、选择状态稳定。
 - 合并高频刷新事件，避免界面闪烁。
 - 未知扫描总量时不显示虚假百分比。
-- 已完成本轮校验的文件可以执行操作，未校验项仅允许浏览和选择。
+- 待本轮校验的缓存项显示 Loading，可以浏览。条目完成校验后才可以勾选。
 - 扫描异常时保留缓存并明确标记状态。
 
 ## 6. 目录浏览器
@@ -150,7 +148,7 @@ Space Select  / Search  r Scan  ? Help      △ Missing tools
 
 任务运行期间仍允许浏览目录及切换模式。
 
-底部持续显示当前任务、进度、速度、ETA、完成和失败数量。支持查看详细日志及取消任务。
+队列依次显示转码中、等待和已结束的任务。底部持续显示当前任务，按帧率、倍率、百分比和 ETA 排列进度指标，并显示完成和失败数量。支持查看详细日志及取消任务。
 
 退出程序时，如果存在待执行或运行中的任务，应明确提示。
 

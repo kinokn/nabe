@@ -138,20 +138,20 @@ func treeRows(root *node, expanded, searchCollapsed map[string]bool, cleanupMode
 }
 
 func (m *model) canEncode(r *recording.Recording, redo bool) bool {
-	if !r.EncodeEligible(m.config.Danmaku) {
+	if r.Source.Info == nil || !r.EncodeEligible(m.config.Danmaku) {
 		return false
 	}
 	if redo {
-		return r.Output.Verification == recording.Verified
+		return r.Output.Verification == recording.Verified && r.Output.Info != nil
 	}
 	return !r.Output.Present()
 }
 
 func (m *model) canSelectFile(n *node) bool {
-	if n.file == nil || n.file.Recent {
+	if n.file == nil || n.file.Info == nil || n.file.Recent {
 		return false
 	}
-	return n.file.Kind != cleanup.Output || n.record.Source.Info == nil || n.file.Info == nil ||
+	return n.file.Kind != cleanup.Output || n.record.Source.Info == nil ||
 		!filesystem.SameVersion(n.record.Source.Info, n.file.Info)
 }
 
@@ -180,7 +180,7 @@ func (m *model) choices(n *node, visit func(string)) {
 		return
 	}
 	if !m.cleanup {
-		if m.canEncode(n.record, false) || m.redoSelected[n.path] {
+		if m.canEncode(n.record, m.redoSelected[n.path]) {
 			visit(n.path)
 		}
 		return

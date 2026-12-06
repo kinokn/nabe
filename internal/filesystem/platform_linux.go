@@ -37,29 +37,55 @@ func PublishNew(from, to string) error {
 	}
 	// A hard link also creates the destination atomically without replacing it.
 	// The caller still owns and removes the staged name.
-	return os.Link(from, to)
+	err = os.Link(from, to)
+	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.ENOSYS) {
+		return err
+	}
+	// DrvFS can reject both no-replace rename and hard links. Ask Windows
+	// to move the file with its native no-overwrite semantics on that mount.
+	entries, mountErr := mounts()
+	if mountErr != nil {
+		return errors.Join(err, mountErr)
+	}
+	m, mountErr := enclosingMount(filepath.Dir(to), entries)
+	if mountErr != nil || !m.drvFS {
+		return err
+	}
+	return moveOnDrvFS(from, to, m.id+" "+m.key)
 }
 
-type mount struct{ path, key, id string }
+type mount struct {
+	path, key, id string
+	drvFS         bool
+}
 
 func mounts() ([]mount, error) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return nil, err
 	}
+	return parseMounts(string(data)), nil
+}
+
+func parseMounts(data string) []mount {
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var result []mount
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(data, "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		fields, fs := strings.Fields(left), strings.Fields(right)
-		if !ok || len(fields) < 5 || len(fs) < 2 {
+		if !ok || len(fields) < 5 || len(fs) < 3 {
 			continue
 		}
 		path := unescape.Replace(fields[4])
 		// Device IDs can change on a normal unmount/remount.
-		result = append(result, mount{path, fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1], fields[0] + " " + fields[2]})
+		result = append(result, mount{
+			path:  path,
+			key:   fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
+			id:    fields[0] + " " + fields[2],
+			drvFS: fs[0] == "drvfs" || fs[0] == "9p" && strings.Contains(","+fs[2]+",", ",aname=drvfs;"),
+		})
 	}
-	return result, nil
+	return result
 }
 
 func FileMount(path string) (string, error) {

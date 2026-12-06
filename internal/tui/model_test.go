@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
+	"nabe/internal/testfixture"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -14,7 +17,8 @@ import (
 
 const fixturePath = "/source/直播間/录制-20260828-あいうえお-🎮.flv"
 
-func testModel() *model {
+func testModel(t *testing.T) *model {
+	t.Helper()
 	m := newModel()
 	m.config.Source, m.config.Output = "/source", "/output"
 	m.config.Codec, m.config.Danmaku = deps.AV1, true
@@ -25,11 +29,24 @@ func testModel() *model {
 		{Path: "/source/直播間/录制-20260829.flv"},
 	}
 	m.records = make(map[string]recording.Recording)
+	dir := t.TempDir()
+	info := func(name string) os.FileInfo {
+		path := filepath.Join(dir, name)
+		testfixture.File(t, path, "fixture", 0)
+		stat, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stat
+	}
 	for i, r := range files {
-		r.Source = recording.File{Path: r.Path, Stamp: filesystem.Stamp{Size: int64(300 + i*200)}}
+		r.Source = recording.File{Path: r.Path, Stamp: filesystem.Stamp{Size: int64(300 + i*200)}, Info: info(filepath.Base(r.Path))}
+		if r.Output.Present() {
+			r.Output.Info = info(filepath.Base(r.Output.Path))
+		}
 		if i == 0 {
 			r.Danmaku = recording.Danmaku{State: recording.DanmakuPresent, File: recording.File{
-				Path: filesystem.Stem(r.Path) + ".xml", Stamp: filesystem.Stamp{Size: 10}}}
+				Path: filesystem.Stem(r.Path) + ".xml", Stamp: filesystem.Stamp{Size: 10}, Info: info("danmaku.xml")}}
 		}
 		m.records[r.Path] = r
 	}
@@ -41,7 +58,7 @@ func testModel() *model {
 func key(value string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)} }
 
 func TestTreeFilterAndIndependentSelection(t *testing.T) {
-	m := testModel()
+	m := testModel(t)
 	n := m.index[fixturePath]
 	m.project(n)
 	m.handleKey(key(" "))
@@ -63,6 +80,10 @@ func TestTreeFilterAndIndependentSelection(t *testing.T) {
 		t.Fatalf("search changed the selected recording: %+v", m.rows)
 	}
 	m.handleKey(key("f"))
+	r := m.records[fixturePath]
+	r.Source.Info, r.Danmaku.Info = nil, nil
+	m.records[fixturePath] = r
+	m.rebuildTree()
 	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
 	if !m.selected[fixturePath] || m.confirm != nil || m.status != "status.unchecked_selection" {
 		t.Fatal("filtered cached selection should be preserved and ineligible for execution")
@@ -70,7 +91,7 @@ func TestTreeFilterAndIndependentSelection(t *testing.T) {
 }
 
 func TestLayoutBounds(t *testing.T) {
-	m := testModel()
+	m := testModel(t)
 	m.project(m.index[fixturePath])
 	for _, dims := range [][2]int{{120, 30}, {96, 20}, {63, 20}, {36, 14}, {24, 12}} {
 		m.width, m.height = dims[0], dims[1]

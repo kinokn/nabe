@@ -50,20 +50,18 @@ func (m *model) dotState(status string) string {
 	switch status {
 	case "done":
 		return tone(m.text("task.done"), m.skin.Colors.Success)
-	case "pending":
+	case "ready":
 		return tone(m.text("task.ready"), m.skin.Colors.Pending)
 	case "recent":
 		return tone(m.text("task.recent"), m.skin.Colors.Muted)
-	case "no-xml":
-		return tone(m.text("task.video_only"), m.skin.Colors.Pending)
 	case "danmaku-only":
 		return tone(m.text("task.danmaku_only"), m.skin.Colors.Muted)
 	case "output-only":
 		return tone(m.text("task.output_only"), m.skin.Colors.Muted)
-	case "blocked":
-		return tone(m.text("task.blocked"), m.skin.Colors.Error)
-	case "dependency":
-		return tone(m.text("task.dependency"), m.skin.Colors.Warning)
+	case "loading":
+		return tone(m.text("detail.loading"), m.skin.Colors.Muted)
+	case "unavailable":
+		return tone(m.text("detail.unavailable"), m.skin.Colors.Warning)
 	case "conflict":
 		return tone(m.text("task.conflict"), m.skin.Colors.Error)
 	case "running":
@@ -89,25 +87,23 @@ func (m *model) recordingStatus(r *recording.Recording) string {
 		}
 	}
 	switch {
+	case r.Source.Info == nil && r.Danmaku.Info == nil && r.Output.Info == nil:
+		if m.scanErr != nil {
+			return "unavailable"
+		}
+		return "loading"
 	case r.OutputOnly():
 		return "output-only"
 	case r.DanmakuOnly():
 		return "danmaku-only"
-	case r.Conflict:
+	case r.Conflict || r.Blocked || (m.config.Danmaku && r.Danmaku.State == recording.DanmakuConflict):
 		return "conflict"
-	case r.Blocked || (r.Output.Present() && r.Output.Verification != recording.Verified) ||
-		(m.config.Danmaku && r.Danmaku.State == recording.DanmakuConflict):
-		return "blocked"
 	case r.Output.Verification == recording.Verified:
 		return "done"
 	case r.Recent || (m.config.Danmaku && r.Danmaku.Recent):
 		return "recent"
-	case !m.cleanup && !m.checkingDependencies && m.encodeBlocker(r) != "":
-		return "dependency"
-	case m.config.Danmaku && r.Danmaku.State != recording.DanmakuPresent:
-		return "no-xml"
 	default:
-		return "pending"
+		return "ready"
 	}
 }
 
@@ -169,6 +165,13 @@ func (m *model) savings(before, after int64) string {
 }
 
 func (m *model) wide() bool { return m.width >= 86 && m.height >= 20 }
+
+func (m *model) detailWidth() int {
+	if m.wide() {
+		return m.width - m.width*60/100 - 4
+	}
+	return m.width - 4
+}
 
 func (m *model) queueHeight() int {
 	if len(m.jobOrder) == 0 {
@@ -321,7 +324,7 @@ func (m *model) View() string {
 	} else if m.wide() {
 		leftWidth, rightWidth := width*60/100, width-width*60/100
 		left := m.panel(m.text("panel.recordings"), m.treeLines(leftWidth-4), leftWidth, m.treeHeight(), m.focus == treePanel)
-		detail := pageLines(m.detailLines(rightWidth-4), m.detailScroll, m.treeHeight()-3)
+		detail := pageLines(m.detailLines(m.detailWidth()), m.detailScroll, m.treeHeight()-3)
 		right := m.panel(m.text("panel.details"), detail, rightWidth, m.treeHeight(), m.focus == detailPanel)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, right))
 		lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.queueHeight(), m.focus == queuePanel))
@@ -330,7 +333,7 @@ func (m *model) View() string {
 		case treePanel:
 			lines = append(lines, m.panel(m.text("panel.recordings"), m.treeLines(width-4), width, m.treeHeight(), true))
 		case detailPanel:
-			detail := pageLines(m.detailLines(width-4), m.detailScroll, m.treeHeight()-3)
+			detail := pageLines(m.detailLines(m.detailWidth()), m.detailScroll, m.treeHeight()-3)
 			lines = append(lines, m.panel(m.text("panel.details"), detail, width, m.treeHeight(), true))
 		case queuePanel:
 			lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.treeHeight(), true))
