@@ -12,7 +12,7 @@ import (
 
 func testModel() *model {
 	m := newModel()
-	m.root, m.directory = "/source", "/source"
+	m.config.Source, m.directory = "/source", "/source"
 	files := []recording.Recording{
 		{Path: "/source/直播間/录制-20260828-あいうえお-🎮.flv"},
 		{Path: "/source/直播間/录制-20260827.flv", Output: recording.Output{Verification: recording.Verified,

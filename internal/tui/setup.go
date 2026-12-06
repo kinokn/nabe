@@ -77,7 +77,7 @@ func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) t
 		s.message = "setup.active_task"
 		return nil
 	}
-	manager, c := *m.dependencyManager, m.settings
+	manager, c := *m.dependencyManager, m.config
 	s.goTo(setupWork)
 	s.progress = deps.Progress{Stage: "scan"}
 	if len(assets) > 0 {
@@ -147,7 +147,6 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	probeChanged := m.config.Tool(deps.FFprobe) != pathsByTool[deps.FFprobe]
 	m.dependencies = msg.report
 	m.config.ResolvedTools = pathsByTool
-	m.settings.ResolvedTools = m.config.ResolvedTools
 	if m.cancelDetail != nil {
 		m.cancelDetail()
 	}

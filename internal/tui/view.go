@@ -216,7 +216,7 @@ func (m *model) header(width int) []string {
 	case m.scan != nil:
 		scope = m.scanTarget
 	case scope == "":
-		scope = m.settings.Initial
+		scope = m.config.Source
 	}
 	title := m.skin.Accent.Render("Nabe") + "  " + m.skin.Muted.Render("v"+m.version)
 	root := m.text("header.root")
@@ -243,7 +243,7 @@ func (m *model) header(width int) []string {
 		if m.tree != nil && m.directory == m.scanTarget {
 			scanning += "  " + m.text("header.cached")
 		}
-	} else if m.persistence != nil && m.tree != nil && !m.scanReady {
+	} else if m.scanner != nil && m.tree != nil && !m.scanReady {
 		scanning = "  " + m.text("header.cached")
 	}
 	widthForBar := min(16, width-ansi.StringWidth(counts)-ansi.StringWidth(percent)-3-ansi.StringWidth(scanning))
@@ -355,7 +355,7 @@ func (m *model) detailLines(width int) []string {
 			lines = append(lines, tone(m.text("status.dependencies_encode", tool), m.skin.Colors.Warning))
 		}
 	}
-	if relative, err := filepath.Rel(m.root, filepath.Dir(n.path)); err == nil && relative != "." {
+	if relative, err := filepath.Rel(m.config.Source, filepath.Dir(n.path)); err == nil && relative != "." {
 		lines = append(lines, m.skin.Muted.Render(clip(safe(relative), width)))
 	}
 	lines = append(lines,
@@ -482,22 +482,22 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 		return m.text("ui.quit"), []string{m.text("ui.stop_the_running_batch_and_quit"), m.text("confirm.hint")}, true
 	case m.confirm != nil:
 		hint := m.text("confirm.hint")
-		codec := m.text("detail.encoder") + m.confirm[0].videoCodec().Encoder()
-		if len(m.confirm) == 1 && m.confirm[0].result != "" {
+		codec := m.text("detail.encoder") + m.confirm[0].Codec.Encoder()
+		if len(m.confirm) == 1 && m.confirm[0].Output.Path != "" {
 			request := m.confirm[0]
 			policy := "confirm.numbered"
 			if m.config.OverwriteOutput {
 				policy = "confirm.replace"
 			}
-			notes := []string{safe(filepath.Base(request.path)), codec, m.text(policy)}
-			if n := m.index[request.path]; n != nil && n.file != nil && n.file.Danmaku.State != recording.DanmakuPresent {
+			notes := []string{safe(filepath.Base(request.Path)), codec, m.text(policy)}
+			if n := m.index[request.Path]; n != nil && n.file != nil && n.file.Danmaku.State != recording.DanmakuPresent {
 				notes = append(notes, m.text("confirm.redo_no_danmaku"))
 			}
 			return m.text("ui.confirm_re_encode"), append(notes, hint), true
 		}
 		plain := 0
 		for _, request := range m.confirm {
-			if n := m.index[request.path]; n != nil && n.file.Danmaku.State != recording.DanmakuPresent {
+			if n := m.index[request.Path]; n != nil && n.file.Danmaku.State != recording.DanmakuPresent {
 				plain++
 			}
 		}
@@ -543,11 +543,11 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 	case m.browsePath != "":
 		lines = []string{m.skin.Muted.Render(safe(m.browsePath))}
 		scan := m.text("picker.scan")
-		if m.startup && m.browsePath == m.settings.Initial {
+		if m.startup && m.browsePath == m.config.Source {
 			scan = m.text("picker.default")
 		}
 		options := []string{scan}
-		if m.browsePath != m.root {
+		if m.browsePath != m.config.Source {
 			options = append(options, m.text("picker.parent"))
 		}
 		for _, path := range m.dirs {

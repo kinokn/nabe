@@ -321,21 +321,8 @@ func (s *Store) SaveMetadata(ctx context.Context, r Roots, path string, stamp fi
 	})
 }
 
-// Published records the fingerprint of an output the transcoder has already inspected.
-// Reconciliation still checks that the actual output exists and has this fingerprint.
-func (s *Store) Published(ctx context.Context, r Roots, path string, input, xml, output filesystem.Stamp, flags int) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.ExecContext(ctx, `UPDATE files SET out_size=?, out_mtime=?, flags=? WHERE `+rootFilter+
-			` AND path=? AND size=? AND mtime=? AND xml_size=? AND xml_mtime=?`,
-			output.Size, output.MTime, flags, r.Source, r.Output, path, input.Size, input.MTime, xml.Size, xml.MTime)
-		if err != nil {
-			return err
-		}
-		changed, err := rows.RowsAffected()
-		if err != nil || changed == 0 {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE roots SET revision=revision+1 WHERE source=? AND output=?", r.Source, r.Output)
-		return err
-	})
+// InvalidateScan advances the revision when this application changes files on disk.
+func (s *Store) InvalidateScan(ctx context.Context, r Roots) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE roots SET revision=revision+1 WHERE source=? AND output=?", r.Source, r.Output)
+	return err
 }

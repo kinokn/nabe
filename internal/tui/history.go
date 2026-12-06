@@ -9,7 +9,6 @@ import (
 
 	"nabe/internal/deps"
 	"nabe/internal/filesystem"
-	"nabe/internal/scanner"
 	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -40,7 +39,7 @@ func (m *model) restoreJobs(tasks []store.Task) {
 		if m.jobs[path] != nil {
 			continue
 		}
-		var params encodingParameters
+		var params struct{ Encoder string }
 		var codec deps.VideoCodec
 		if json.Unmarshal([]byte(task.Parameters), &params) == nil {
 			value := deps.VideoCodec(strings.TrimSuffix(params.Encoder, "_nvenc"))
@@ -49,7 +48,7 @@ func (m *model) restoreJobs(tasks []store.Task) {
 			}
 		}
 		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log, restored: true, redo: task.Redo,
-			request: encodeRequest{path: path, codec: codec}, outputSize: task.OutputSize}
+			codec: codec, outputSize: task.OutputSize}
 		m.jobOrder = append(m.jobOrder, path)
 	}
 }
@@ -63,13 +62,15 @@ func (m *model) showHistory() tea.Cmd {
 	} else if n := m.current(); n != nil && n.file != nil && n.file.Source.Present() {
 		path = n.path
 	}
-	if path == "" || m.persistence == nil {
+	if path == "" || m.db == nil {
 		return nil
 	}
 	m.historyPath, m.logScroll, m.history = path, 0, historyMsg{}
-	persistence, roots, rel := m.persistence, scanner.Roots(m.config), filesystem.RelativeKey(m.config.Source, path)
+	db := m.db
+	roots := store.Roots{Source: m.config.Source, Output: m.config.Output}
+	rel := filesystem.RelativeKey(m.config.Source, path)
 	return func() tea.Msg {
-		tasks, err := persistence.Store().History(context.Background(), roots, rel)
+		tasks, err := db.History(context.Background(), roots, rel)
 		return historyMsg{path: path, tasks: tasks, err: err}
 	}
 }

@@ -64,7 +64,7 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 		fmt.Println("Tools", manager.Bin)
 		fmt.Println("Search configuration", manager.SearchFile)
 		fmt.Println("Database", c.DatabaseFile)
-		fmt.Println("Media environment", environmentStatus(scanner.CheckMedia(c, c.Initial)))
+		fmt.Println("Media environment", environmentStatus(scanner.CheckMedia(c, c.Source)))
 	}
 	printDependencies(report)
 	if doctor {

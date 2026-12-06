@@ -1,15 +1,14 @@
 # Relative paths are resolved from the directory containing the nabe executable.
-# Set these to identical or disjoint directories. Identical roots produce *.nabe.mp4 files in place.
+# Leave output_dir empty for *.nabe.mp4 files in place, or use a separate directory.
 source_dir = "input"
-output_dir = "output"
+output_dir = ""
 overwrite_output = false # On a name collision, save a numbered copy. Set true to replace the existing MP4.
-scan_dir = "" # Defaults to source_dir.
 
 tool_dir = "bin" # Tool search directory. Optional per-tool paths take precedence.
 ffmpeg_path = ""
 ffprobe_path = ""
 danmaku_factory_path = ""
-database_file = "data/nabe.db" # Keep SQLite on a local filesystem.
+database_file = "data/nabe.db"
 language = "en" # en or zh
 theme_file = "" # Optional JSON palette override.
 

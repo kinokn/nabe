@@ -1,44 +1,40 @@
 package filesystem
 
 import (
-	"crypto/sha256"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 )
 
-const RootNamespace = "_nabe_roots"
 const InPlaceSuffix = ".nabe.mp4"
 
 type Mapping struct {
 	Source, Output string
-	External       bool
 }
 
 func (m Mapping) InPlace() bool { return m.Source == m.Output }
 
 func (m Mapping) Validate() error {
 	if !m.InPlace() && (Contains(m.Source, m.Output) || Contains(m.Output, m.Source)) {
-		return errors.New("source_dir and output_dir must be equal or disjoint")
+		return fmt.Errorf("source_dir and output_dir must be equal or disjoint")
 	}
 	return nil
 }
 
-// Scope computes the cache and output namespace without touching the filesystem.
-func (m Mapping) Scope(path string) (Mapping, string, error) {
+// ScanDirectory resolves a selection within the configured source without requiring it to exist.
+func (m Mapping) ScanDirectory(path string) (string, error) {
 	dir, err := filepath.Abs(path)
 	if err != nil {
-		return m, "", err
+		return "", err
 	}
 	if !Contains(m.Source, dir) {
-		if Contains(m.Output, dir) || Contains(dir, m.Output) {
-			return m, "", errors.New("source and output must be disjoint")
-		}
-		digest := sha256.Sum256([]byte(dir))
-		m = Mapping{Source: dir, Output: filepath.Join(m.Output, RootNamespace, fmt.Sprintf("%x", digest[:16])), External: true}
+		return "", fmt.Errorf("directory is outside the source root: %s", dir)
 	}
-	return m, dir, nil
+	relative, err := filepath.Rel(m.Source, dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(m.Source, relative), nil
 }
 
 func (m Mapping) OutputDir(sourceDir string) (string, error) {
@@ -49,14 +45,7 @@ func (m Mapping) OutputDir(sourceDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if m.Reserved(sourceDir) {
-		return "", fmt.Errorf("reserved output directory: %s", RootNamespace)
-	}
 	return filepath.Join(m.Output, rel), nil
-}
-
-func (m Mapping) Reserved(sourceDir string) bool {
-	return !m.External && Contains(filepath.Join(m.Source, RootNamespace), sourceDir)
 }
 
 func (m Mapping) OutputPath(source string) (string, error) {

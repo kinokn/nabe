@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 	"nabe/internal/store"
+	"nabe/internal/testfixture"
 )
 
 func TestRefreshInPlaceKeepsUnmatchedFilesInCache(t *testing.T) {
@@ -19,11 +19,11 @@ func TestRefreshInPlaceKeepsUnmatchedFilesInCache(t *testing.T) {
 		t.Skip("fixture uses a shell probe")
 	}
 	ctx := context.Background()
-	c := testWorkspace(t)
+	c := testfixture.Workspace(t)
 	c.Output = c.Source
 	probe := filepath.Join(c.Base, "ffprobe")
 	c.ResolvedTools = map[string]string{"ffprobe": probe}
-	testFile(t, probe, `#!/bin/sh
+	testfixture.File(t, probe, `#!/bin/sh
 for path do :; done
 case "$path" in
     */broken.nabe.mp4)
@@ -50,15 +50,11 @@ printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}]}'
 		filepath.Join(room, "clip.xml"): "comments", filepath.Join(room, "empty.flv"): "source",
 		filepath.Join(room, "empty.xml"): "", filepath.Join(room, "broken.flv"): "source",
 		filepath.Join(room, "broken.nabe.mp4"): "broken output", filepath.Join(room, ".nabe.stage.partial.mp4"): "partial",
-		filepath.Join(c.Source, filesystem.RootNamespace, "another-root", "external.mp4"): "external output",
 	} {
-		testFile(t, path, content, 48*time.Hour)
+		testfixture.File(t, path, content, 48*time.Hour)
 	}
-	index, err := Open(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer index.Close()
+	index, db := testIndex(t, c)
+	roots := store.Roots{Source: c.Source, Output: c.Output}
 	var liveCount int
 	full, err := index.Refresh(ctx, c, c.Source, Options{Progress: func(count int) { liveCount = count }})
 	if err != nil || full.CacheErr != nil || liveCount != 6 {
@@ -99,7 +95,7 @@ printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}]}'
 		!after[filepath.Join(room, "clip.xml")].DanmakuOnly() {
 		t.Fatalf("unexpected incremental result: cached %+v, live %+v", before, after)
 	}
-	snapshot, err := index.Store().Load(ctx, Roots(c), "")
+	snapshot, err := db.Load(ctx, roots, "")
 	key := store.UnmatchedKey{Path: "another/old.nabe.mp4", Kind: store.UnmatchedOutput}
 	if _, ok := snapshot.Unmatched[key]; err != nil || !ok {
 		t.Fatalf("sibling output disappeared from the index: %+v, %v", snapshot, err)
@@ -108,7 +104,7 @@ printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}]}'
 
 func TestRefreshPreservesConflictsAndOutputOnlyWhenOutputIsOffline(t *testing.T) {
 	ctx := context.Background()
-	c := testWorkspace(t)
+	c := testfixture.Workspace(t)
 	c.ResolvedTools = map[string]string{}
 	source := filepath.Join(c.Source, "clip.flv")
 	other := filepath.Join(c.Source, "clip.mp4")
@@ -117,13 +113,10 @@ func TestRefreshPreservesConflictsAndOutputOnlyWhenOutputIsOffline(t *testing.T)
 	caseXML := filepath.Join(c.Source, "mismatch.XML")
 	mismatch := filepath.Join(c.Source, "mismatch.flv")
 	for _, path := range []string{source, other, xml, out, caseXML, mismatch} {
-		testFile(t, path, "data", 48*time.Hour)
+		testfixture.File(t, path, "data", 48*time.Hour)
 	}
-	index, err := Open(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer index.Close()
+	index, db := testIndex(t, c)
+	roots := store.Roots{Source: c.Source, Output: c.Output}
 	result, err := index.Refresh(ctx, c, c.Source, Options{})
 	if err != nil || result.CacheErr != nil {
 		t.Fatalf("scan failed: %+v, %v", result, err)
@@ -148,7 +141,7 @@ func TestRefreshPreservesConflictsAndOutputOnlyWhenOutputIsOffline(t *testing.T)
 	if err == nil || !byPath(cached.Recordings)[out].OutputOnly() {
 		t.Fatalf("an offline output root must retain its cached files: %+v, %v", cached, err)
 	}
-	snapshot, err := index.Store().Load(ctx, Roots(c), "")
+	snapshot, err := db.Load(ctx, roots, "")
 	if err != nil || len(snapshot.Files) != 3 || len(snapshot.Unmatched) != 2 {
 		t.Fatalf("failed refresh replaced the saved inventory: %+v, %v", snapshot, err)
 	}
@@ -156,21 +149,14 @@ func TestRefreshPreservesConflictsAndOutputOnlyWhenOutputIsOffline(t *testing.T)
 
 func TestRefreshRejectsStaleRevisionAndCancellation(t *testing.T) {
 	ctx := context.Background()
-	c := testWorkspace(t)
+	c := testfixture.Workspace(t)
 	c.ResolvedTools = map[string]string{}
 	source := filepath.Join(c.Source, "first.flv")
-	testFile(t, source, "source", 48*time.Hour)
-	index, err := Open(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer index.Close()
-	other, err := Open(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	_, err = index.Refresh(ctx, c, c.Source, Options{Cached: func(Cached) {
+	testfixture.File(t, source, "source", 48*time.Hour)
+	index, db := testIndex(t, c)
+	roots := store.Roots{Source: c.Source, Output: c.Output}
+	other, _ := testIndex(t, c)
+	_, err := index.Refresh(ctx, c, c.Source, Options{Cached: func(Cached) {
 		result, err := other.Refresh(ctx, c, c.Source, Options{})
 		if err != nil || result.CacheErr != nil {
 			t.Fatalf("concurrent refresh failed: %+v, %v", result, err)
@@ -182,12 +168,12 @@ func TestRefreshRejectsStaleRevisionAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	second := filepath.Join(c.Source, "second.flv")
-	testFile(t, second, "another source", 48*time.Hour)
+	testfixture.File(t, second, "another source", 48*time.Hour)
 	_, err = index.Refresh(ctx, c, c.Source, Options{Progress: func(int) { cancel() }})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled refresh should stop, got %v", err)
 	}
-	snapshot, err := index.Store().Load(context.Background(), Roots(c), "")
+	snapshot, err := db.Load(context.Background(), roots, "")
 	if err != nil || len(snapshot.Files) != 1 || snapshot.Files["first.flv"].Path != "first.flv" {
 		t.Fatalf("cancelled refresh changed the index: %+v, %v", snapshot, err)
 	}

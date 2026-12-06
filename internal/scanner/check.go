@@ -10,13 +10,19 @@ import (
 )
 
 func CheckMedia(c config.Settings, source string) error {
-	scoped, _, err := c.Scope(source)
+	source, err := c.Paths().ScanDirectory(source)
 	if err != nil {
 		return err
 	}
-	output := scoped.Output
+	output, err := c.Paths().OutputDir(source)
+	if err != nil {
+		return err
+	}
+	if err := filesystem.CheckPath(source); err != nil {
+		return err
+	}
 	if err := filesystem.DirectoryAccess(source, true); err != nil {
-		return fmt.Errorf("recording directory %s is unavailable (check the path or NAS mount): %w", source, err)
+		return fmt.Errorf("recording directory %s is unavailable: %w", source, err)
 	}
 	if err := filesystem.CheckPath(output); err != nil {
 		return fmt.Errorf("output directory %s: %w", output, err)

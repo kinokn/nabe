@@ -6,6 +6,7 @@ import (
 	"nabe/internal/config"
 	"nabe/internal/deps"
 	"nabe/internal/scanner"
+	"nabe/internal/store"
 	"nabe/internal/theme"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,6 +17,7 @@ import (
 type Options struct {
 	Settings                         config.Settings
 	Index                            *scanner.Index
+	Store                            *store.Store
 	Manager                          *deps.Manager
 	Dependencies                     deps.Report
 	Styles                           theme.Styles
@@ -30,9 +32,10 @@ func Run(options Options) error {
 	}
 	m := newModel()
 	c := options.Settings
-	m.config, m.settings = c, c
-	m.root, m.version, m.skin = c.Source, options.Version, options.Styles
-	m.persistence, m.dependencyManager, m.dependencies = options.Index, options.Manager, options.Dependencies
+	m.config = c
+	m.version, m.skin = options.Version, options.Styles
+	m.scanner, m.db = options.Index, options.Store
+	m.dependencyManager, m.dependencies = options.Manager, options.Dependencies
 	m.setLanguage(c.Language)
 	if options.Language != "" {
 		m.setLanguage(options.Language)
@@ -47,7 +50,7 @@ func Run(options Options) error {
 			m.notify("status.config_failed", options.FontErr)
 		}
 		if options.DirectPath == "" {
-			m.startup, m.browsePath = true, c.Initial
+			m.startup, m.browsePath = true, c.Source
 		} else {
 			m.rootOverride = options.DirectPath
 		}
@@ -64,5 +67,10 @@ func Run(options Options) error {
 		}
 	}
 	m.cancelBackground()
+	if m.updates != nil {
+		m.cancelBatch()
+		for range m.updates {
+		}
+	}
 	return err
 }

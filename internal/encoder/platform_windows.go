@@ -1,4 +1,4 @@
-package tui
+package encoder
 
 import "os"
 

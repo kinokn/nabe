@@ -16,7 +16,7 @@ archive=nabe-v0.1.0-linux-amd64.tar.gz
 sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 ```
 
-首次启动会生成 `nabe/conf/nabe.toml`。按向导安装媒体工具，退出后编辑配置中的 `source_dir` 和 `output_dir`，再启动并选择要扫描的目录。用 `./nabe/nabe --lang zh` 启动中文界面，按 `?` 查看按键帮助。
+首次启动会生成 `nabe/conf/nabe.toml`。按向导安装媒体工具，退出后编辑配置中的 `source_dir` 和可选的 `output_dir`，再启动并选择要扫描的目录。用 `./nabe/nabe --lang zh` 启动中文界面，按 `?` 查看按键帮助。
 
 ## 媒体工具
 
@@ -36,8 +36,8 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 ## 配置和操作
 
-- `source_dir` 和 `output_dir` 可设为同一目录，或设为互不包含的两个目录。同目录成片命名为 `<名称>.nabe.mp4`，编号副本命名为 `<名称>.nabe (N).mp4`。分离目录沿用 `<名称>.mp4` 和源相对目录结构。扫描外部目录时，成片归入 `output_dir/_nabe_roots/` 下的独立目录。
-- `scan_dir` 设置启动时目录选择器的位置。启动时可按 `p` 输入绝对路径，或用 `./nabe --root /path/to/recordings` 直接扫描。NAS 断开时保留上次缓存，重新挂载后按 `r` 刷新。SQLite 请保存在本地磁盘。
+- `source_dir` 指定录像根目录。`output_dir` 留空时，成片命名为 `<名称>.nabe.mp4`，编号副本命名为 `<名称>.nabe (N).mp4`。分离的输出目录与源目录必须互不包含，成片使用 `<名称>.mp4` 并保留源相对路径。
+- 启动时可从录像根目录浏览子目录，按 `p` 输入源目录内的绝对路径，或用 `./nabe --root /path/to/source/room` 直接扫描。目录暂时不可读时，界面保留上次缓存。恢复访问后按 `r` 刷新。目录和文件由操作系统提供。
 - 按 `m` 切换压制与清理模式，空格选择，Enter 查看操作计划。压制模式按 `c` 切换编码器，已完成的录像也可重新压制。默认保留同名成片，新成片保存为 `录制 (1).mp4` 等编号文件。设定 `overwrite_output = true` 后，验证通过的新成片可替换已核对的同名成片。
 - 清理时可分别选择原片、XML 和成片。核对计划中的完整路径后，输入 `DELETE` 确认。界面显示的节省空间按已完成的录像及其成片计算。
 - 自定义弹幕字体可放在 `fonts/` 下，在 `font_file` 中填入路径，并在 `font_name` 中填入字体内部的家族名称。压制失败时可从任务队列打开日志。

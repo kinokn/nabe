@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"nabe/internal/cleanup"
 	"nabe/internal/recording"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -16,24 +17,24 @@ type fileAction struct {
 	cursor, scroll int
 	loading        bool
 	confirm        bool
-	targets        []deleteTarget
+	targets        []cleanup.Target
 	picked         map[int]bool
 	phrase         textinput.Model
 }
 
 type targetsMsg struct {
 	action  *fileAction
-	targets []deleteTarget
+	targets []cleanup.Target
 	err     error
 }
 
 type deletedMsg struct {
-	results []deleteResult
+	results []cleanup.Result
 	err     error
 }
 
-func (a *fileAction) chosen() []deleteTarget {
-	var out []deleteTarget
+func (a *fileAction) chosen() []cleanup.Target {
+	var out []cleanup.Target
 	for i, target := range a.targets {
 		if a.picked[i] {
 			out = append(out, target)
@@ -69,22 +70,8 @@ func (m *model) openCleanup() tea.Cmd {
 	m.action = action
 	c, files := m.config, action.files
 	return func() tea.Msg {
-		result := targetsMsg{action: action}
-		seen := make(map[string]bool)
-		for _, file := range files {
-			targets, err := availableTargets(c, file)
-			if err != nil {
-				result.err, result.targets = err, nil
-				return result
-			}
-			for _, target := range targets {
-				if !seen[target.path] {
-					seen[target.path] = true
-					result.targets = append(result.targets, target)
-				}
-			}
-		}
-		return result
+		targets, err := cleanup.Plan(c, files)
+		return targetsMsg{action: action, targets: targets, err: err}
 	}
 }
 
@@ -122,7 +109,7 @@ func (m *model) actionKey(msg tea.KeyMsg) tea.Cmd {
 			m.action, m.deleting = nil, true
 			c, files, targets := m.config, a.files, a.chosen()
 			return func() tea.Msg {
-				results, err := executeCleanup(c, files, targets)
+				results, err := cleanup.Execute(c, files, targets)
 				return deletedMsg{results: results, err: err}
 			}
 		}
@@ -134,11 +121,11 @@ func (m *model) actionKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) deleteLabel(kind int) string {
+func (m *model) deleteLabel(kind cleanup.Kind) string {
 	switch kind {
-	case deleteSource:
+	case cleanup.Source:
 		return m.text("actions.original_video")
-	case deleteXML:
+	case cleanup.Danmaku:
 		return m.text("actions.original_xml")
 	default:
 		return m.text("actions.encoded_mp4")
@@ -151,7 +138,7 @@ func (m *model) actionDialog(width int) (string, []string) {
 		chosen := a.chosen()
 		var bytes int64
 		for _, target := range chosen {
-			bytes += target.info.Size()
+			bytes += target.Size()
 		}
 		lines := []string{m.text("actions.delete_summary", len(chosen), FormatSize(bytes)), m.text("actions.type_delete_then_press_enter"), a.phrase.View()}
 		page := max(1, m.modalPage()-1)
@@ -174,10 +161,10 @@ func (m *model) actionDialog(width int) (string, []string) {
 			if a.picked[i] {
 				mark = "[x]"
 			}
-			label := mark + " " + m.deleteLabel(target.kind) + " "
-			bytes := FormatSize(target.info.Size())
+			label := mark + " " + m.deleteLabel(target.Kind()) + " "
+			bytes := FormatSize(target.Size())
 			pathWidth := max(1, width-8-ansi.StringWidth(label)-ansi.StringWidth(bytes))
-			path := safe(target.path)
+			path := safe(target.Path())
 			if excess := ansi.StringWidth(path) - pathWidth; excess > 0 {
 				path = ansi.TruncateLeft(path, excess+1, "…")
 			}
@@ -190,7 +177,7 @@ func (m *model) actionDialog(width int) (string, []string) {
 func (m *model) deletePathLines(width int) []string {
 	var lines []string
 	for _, target := range m.action.chosen() {
-		line := m.deleteLabel(target.kind) + "  " + safe(target.path)
+		line := m.deleteLabel(target.Kind()) + "  " + safe(target.Path())
 		lines = append(lines, strings.Split(ansi.Hardwrap(line, max(1, width-4), true), "\n")...)
 	}
 	return lines
@@ -200,12 +187,12 @@ func (m *model) cleanupResultLines(width int) []string {
 	var lines []string
 	for _, item := range m.cleanupResults {
 		label := m.text("actions.result_skipped")
-		if item.removed {
+		if item.Removed {
 			label = m.text("actions.result_removed")
-		} else if item.err != nil {
+		} else if item.Err != nil {
 			label = m.text("actions.result_failed")
 		}
-		line := label + "  " + safe(item.target.path)
+		line := label + "  " + safe(item.Target.Path())
 		lines = append(lines, strings.Split(ansi.Hardwrap(line, max(1, width-4), true), "\n")...)
 	}
 	return lines

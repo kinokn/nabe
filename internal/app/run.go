@@ -106,7 +106,7 @@ func run(args []string, build BuildInfo) error {
 		return fmt.Errorf("load config %s: %w", path, err)
 	}
 	manager := deps.Manager{
-		Base: base, Bin: layout.Tools(), Temp: layout.Temp(), ToolDir: c.Tools, Explicit: c.ExplicitTools,
+		Base: base, Bin: layout.Tools(), Temp: layout.Temp(), ToolDir: c.Tools, Explicit: c.ToolOverrides(),
 		SearchFile: layout.Path("conf/dependency-paths.toml"),
 	}
 	if *manual {
@@ -125,7 +125,7 @@ func run(args []string, build BuildInfo) error {
 		return dependencyCLI(ctx, c, manager, report, reportErr, command == "doctor", *download)
 	}
 
-	scan := c.Initial
+	scan := c.Source
 	if *root != "" {
 		scan = layout.Path(*root)
 	}
@@ -144,12 +144,12 @@ func run(args []string, build BuildInfo) error {
 		return errors.Join(missingDependencies(report), reportErr)
 	}
 
-	index, err := scanner.Open(context.Background(), c)
+	db, err := openStore(context.Background(), c)
 	if err != nil {
 		return fmt.Errorf("open SQLite database %s: %w", c.DatabaseFile, err)
 	}
-	defer index.Close()
-	opts.Index = index
+	defer db.Close()
+	opts.Store, opts.Index = db, scanner.NewIndex(db)
 	var fontErr error
 	if c.FontFile != "" {
 		font, err := os.Open(c.FontFile)

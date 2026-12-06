@@ -26,6 +26,9 @@ type foldersMsg struct {
 
 func readFolders(path string) tea.Cmd {
 	return func() tea.Msg {
+		if err := filesystem.CheckPath(path); err != nil {
+			return foldersMsg{path: path, err: err}
+		}
 		entries, err := os.ReadDir(path)
 		result := foldersMsg{path: path, err: err}
 		for _, entry := range entries {
@@ -112,10 +115,8 @@ type detailMsg struct {
 }
 
 type taskUpdate struct {
-	key, value          string
-	fps, speed, seconds float64
-	done                bool
-	err, cacheErr       error
+	encoder.Event
+	result *encoder.BatchResult
 }
 
 func waitTask(updates <-chan taskUpdate) tea.Cmd {
@@ -151,29 +152,4 @@ func readLog(path string) tea.Cmd {
 		}
 		return result
 	}
-}
-
-func taskErrorTail(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return ""
-	}
-	if _, err := file.Seek(max(0, info.Size()-4096), io.SeekStart); err != nil {
-		return ""
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 4096))
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) < 2 {
-		return ""
-	}
-	last := len(lines) - 1 // The final "Error" line repeats the returned error.
-	return strings.Join(lines[max(1, last-3):last], "\n")
 }

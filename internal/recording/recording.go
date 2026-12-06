@@ -2,6 +2,7 @@ package recording
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -91,4 +92,28 @@ func IsInPlaceOutput(path string) bool {
 	}
 	number, err := strconv.ParseUint(name[start+len(".nabe ("):len(name)-len(").mp4")], 10, 64)
 	return err == nil && number > 0
+}
+
+// IsSource identifies source videos within the configured root.
+func IsSource(paths filesystem.Mapping, path string) bool {
+	return filesystem.Contains(paths.Source, path) && IsVideo(path) &&
+		(!paths.InPlace() || (!IsInPlaceOutput(path) && !strings.HasSuffix(strings.ToLower(path), ".partial.mp4")))
+}
+
+// SourceConflict checks for multiple videos with the same stem in a directory.
+func SourceConflict(paths filesystem.Mapping, source string) (bool, error) {
+	dir := filepath.Dir(source)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	stem := filesystem.Stem(source)
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if path != source && entry.Type().IsRegular() && IsSource(paths, path) &&
+			strings.EqualFold(filesystem.Stem(path), stem) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

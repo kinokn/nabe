@@ -2,26 +2,27 @@ package tui
 
 import (
 	"nabe/internal/deps"
+	"nabe/internal/encoder"
 	"nabe/internal/recording"
 )
 
-func (m *model) confirmEncoding(requests []encodeRequest) bool {
+func (m *model) confirmEncoding(requests []encoder.Request) bool {
 	if !m.canEncode(requests) {
 		return false
 	}
 	for i := range requests {
-		if requests[i].codec == "" {
-			requests[i].codec = m.codec
+		if requests[i].Codec == "" {
+			requests[i].Codec = m.codec
 		}
 	}
 	m.confirm = requests
 	return true
 }
 
-func (m *model) canEncode(requests []encodeRequest) bool {
+func (m *model) canEncode(requests []encoder.Request) bool {
 	for _, request := range requests {
 		var file *recording.Recording
-		if node := m.index[request.path]; node != nil {
+		if node := m.index[request.Path]; node != nil {
 			file = node.file
 		}
 		if name := m.encodeBlocker(file); name != "" {

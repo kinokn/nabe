@@ -51,6 +51,13 @@ func Fingerprint(info fs.FileInfo) Stamp {
 	return Stamp{Size: info.Size(), MTime: info.ModTime().UnixNano()}
 }
 
+func SameVersion(a, b fs.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && Fingerprint(a) == Fingerprint(b)
+}
+
 func Unchanged(path string, before fs.FileInfo) error {
 	if err := CheckPath(path); err != nil {
 		return err
@@ -59,11 +66,7 @@ func Unchanged(path string, before fs.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if before == nil && after == nil {
-		return nil
-	}
-	if before != nil && after != nil && os.SameFile(before, after) &&
-		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) {
+	if SameVersion(before, after) {
 		return nil
 	}
 	return fmt.Errorf("file changed while the operation was in progress: %s", path)

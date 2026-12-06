@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,37 +22,9 @@ type Index struct {
 	probes chan struct{}
 }
 
-func Open(ctx context.Context, c config.Settings) (*Index, error) {
-	path, err := filesystem.ResolvePath(c.DatabaseFile)
-	if err != nil {
-		return nil, err
-	}
-	if filesystem.Contains(c.Source, path) || filesystem.Contains(c.Output, path) {
-		return nil, fmt.Errorf("database must be outside the recording and output directories: %s", path)
-	}
-	if err := filesystem.CheckLocalDatabase(path); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	// Another instance may still own active jobs.
-	if lock, err := filesystem.LockBatch(c.Layout().Temp()); err == nil {
-		defer lock.Close()
-		if err := db.Recover(ctx); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	return &Index{db: db, probes: make(chan struct{}, 1)}, nil
+func NewIndex(db *store.Store) *Index {
+	return &Index{db: db, probes: make(chan struct{}, 1)}
 }
-
-func (i *Index) Close() error        { return i.db.Close() }
-func (i *Index) Store() *store.Store { return i.db }
 
 type Result struct {
 	Recordings []recording.Recording
@@ -81,13 +52,13 @@ func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string
 	if !filesystem.Contains(c.Source, directory) {
 		return Result{}, fmt.Errorf("scan directory is outside the source root: %s", directory)
 	}
-	roots, prefix := Roots(c), filesystem.RelativeKey(c.Source, directory)
+	roots, prefix := store.Roots{Source: c.Source, Output: c.Output}, filesystem.RelativeKey(c.Source, directory)
 	old, loadErr := i.db.Load(ctx, roots, prefix)
 	cacheErr := loadErr
 	if options.Cached != nil {
 		cached := Cached{Result: Result{CacheErr: cacheErr}}
 		if loadErr == nil {
-			cutoff := time.Now().Add(-c.MinimumAge)
+			cutoff := time.Now().Add(-c.MinimumAge())
 			for _, f := range old.Files {
 				cached.Recordings = append(cached.Recordings, indexedRecording(c, f, cutoff))
 			}
@@ -106,7 +77,7 @@ func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string
 	var validate outputProbe
 	if c.Tool("ffprobe") != "" {
 		validate = func(ctx context.Context, path string) (bool, error) {
-			info, err := i.Probe(ctx, c, path)
+			info, err := i.probe(ctx, c, path)
 			if err != nil {
 				if ctx.Err() != nil {
 					return false, ctx.Err()
@@ -141,11 +112,7 @@ func (i *Index) Refresh(ctx context.Context, c config.Settings, directory string
 	return Result{Recordings: walk.records, CacheErr: cacheErr}, nil
 }
 
-func (i *Index) Published(ctx context.Context, c config.Settings, path string, input, xml, output filesystem.Stamp) error {
-	return i.db.Published(ctx, Roots(c), filesystem.RelativeKey(c.Source, path), input, xml, output, indexOutputValid|indexOutputPresent)
-}
-
-func (i *Index) Probe(ctx context.Context, c config.Settings, path string) (encoder.Media, error) {
+func (i *Index) probe(ctx context.Context, c config.Settings, path string) (encoder.Media, error) {
 	select {
 	case i.probes <- struct{}{}:
 		defer func() { <-i.probes }()
@@ -157,7 +124,7 @@ func (i *Index) Probe(ctx context.Context, c config.Settings, path string) (enco
 
 func (i *Index) SourceMedia(ctx context.Context, c config.Settings, source recording.File, online bool) (encoder.Media, error) {
 	var info encoder.Media
-	roots, path := Roots(c), filesystem.RelativeKey(c.Source, source.Path)
+	roots, path := store.Roots{Source: c.Source, Output: c.Output}, filesystem.RelativeKey(c.Source, source.Path)
 	data, err := i.db.Metadata(ctx, roots, path, source.Stamp)
 	if err == nil && len(data) != 0 && json.Unmarshal(data, &info) == nil {
 		return info, nil
@@ -175,7 +142,7 @@ func (i *Index) SourceMedia(ctx context.Context, c config.Settings, source recor
 	if filesystem.Fingerprint(before) != source.Stamp || (source.Info != nil && !os.SameFile(before, source.Info)) {
 		return info, fmt.Errorf("recording changed: %s", source.Path)
 	}
-	info, err = i.Probe(ctx, c, source.Path)
+	info, err = i.probe(ctx, c, source.Path)
 	if err == nil {
 		err = filesystem.Unchanged(source.Path, before)
 	}

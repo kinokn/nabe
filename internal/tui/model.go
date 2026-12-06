@@ -4,13 +4,16 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
-	"strconv"
 
+	"nabe/internal/cleanup"
 	"nabe/internal/config"
 	"nabe/internal/deps"
+	"nabe/internal/encoder"
 	"nabe/internal/filesystem"
 	"nabe/internal/i18n"
+	"nabe/internal/recording"
 	"nabe/internal/scanner"
+	"nabe/internal/store"
 	"nabe/internal/theme"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -27,20 +30,20 @@ const (
 type job struct {
 	path, status, log             string
 	restored, redo                bool
-	request                       encodeRequest
+	codec                         deps.VideoCodec
 	duration, fps, speed, seconds float64
 	output                        string
 	outputSize                    int64
 }
 
 type model struct {
-	root, directory                 string
+	directory                       string
 	codec                           deps.VideoCodec
 	cleanup                         bool
 	cleanupSelected                 map[string]bool
-	cleanupResults                  []deleteResult
+	cleanupResults                  []cleanup.Result
 	rootOverride, language, version string
-	config, settings                config.Settings
+	config                          config.Settings
 	skin                            theme.Styles
 	action                          *fileAction
 	deleting                        bool
@@ -56,7 +59,8 @@ type model struct {
 	detail                          detailMsg
 	cancelDetail                    context.CancelFunc
 	detailGeneration                uint64
-	persistence                     *scanner.Index
+	scanner                         *scanner.Index
+	db                              *store.Store
 	dependencyManager               *deps.Manager
 	dependencies                    deps.Report
 	setup                           *setupModel
@@ -86,7 +90,7 @@ type model struct {
 	active, batchLog        string
 	updates                 <-chan taskUpdate
 	cancelBatch             context.CancelFunc
-	confirm                 []encodeRequest
+	confirm                 []encoder.Request
 	exiting, stopping, help bool
 	log                     logMsg
 	logPath                 string
@@ -135,7 +139,7 @@ func (m *model) startScan(path string) tea.Cmd {
 }
 
 func (m *model) scanPath(path string, rebuild bool) tea.Cmd {
-	if m.scan != nil || m.persistence == nil || path == "" {
+	if m.scan != nil || m.scanner == nil || path == "" {
 		return nil
 	}
 	m.scanReady, m.scanRebuild, m.scanInvalid = false, rebuild, false
@@ -152,7 +156,7 @@ func (m *model) scanPath(path string, rebuild bool) tea.Cmd {
 	m.cancelScan = cancel
 	results := make(chan scanMsg)
 	m.scan = results
-	go scanDirectory(ctx, m.persistence, m.config, path, rebuild, results)
+	go scanDirectory(ctx, m.scanner, m.config, path, rebuild, results)
 	return tea.Batch(waitScan(results), m.spinner.Tick)
 }
 
@@ -206,7 +210,7 @@ func (m *model) syncDetail() tea.Cmd {
 	n := m.current()
 	path := ""
 	var stamp filesystem.Stamp
-	if m.persistence != nil && n != nil && n.file != nil && n.file.Source.Present() && (m.wide() || m.focus == detailPanel) {
+	if m.scanner != nil && n != nil && n.file != nil && n.file.Source.Present() && (m.wide() || m.focus == detailPanel) {
 		path, stamp = n.path, n.file.Source.Stamp
 	}
 	if m.detail.path == path && m.detail.fingerprint == stamp && m.detail.online == m.scanReady {
@@ -222,7 +226,7 @@ func (m *model) syncDetail() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelDetail = cancel
-	return readDetail(ctx, m.persistence, m.config, n.file.Source, m.scanReady, m.detailGeneration)
+	return readDetail(ctx, m.scanner, m.config, n.file.Source, m.scanReady, m.detailGeneration)
 }
 
 func (m *model) applyTree(msg scanMsg) {
@@ -294,15 +298,23 @@ func (m *model) batchSelection() []string {
 	return m.availablePaths(paths)
 }
 
-func encodeRequests(paths []string) []encodeRequest {
-	requests := make([]encodeRequest, 0, len(paths))
+func (m *model) encodeRequests(paths []string) []encoder.Request {
+	requests := make([]encoder.Request, 0, len(paths))
 	for _, path := range paths {
-		requests = append(requests, encodeRequest{path: path})
+		requests = append(requests, encodingRequest(m.index[path].file, false, m.codec))
 	}
 	return requests
 }
 
-func (m *model) launch(requests []encodeRequest) tea.Cmd {
+func encodingRequest(r *recording.Recording, redo bool, codec deps.VideoCodec) encoder.Request {
+	request := encoder.Request{Path: r.Path, SourceInfo: r.Source.Info, DanmakuInfo: r.Danmaku.Info, Codec: codec}
+	if redo {
+		request.Output = r.Output.File
+	}
+	return request
+}
+
+func (m *model) launch(requests []encoder.Request) tea.Cmd {
 	m.confirm = nil
 	if len(requests) == 0 || !m.canEncode(requests) {
 		return nil
@@ -310,16 +322,16 @@ func (m *model) launch(requests []encodeRequest) tea.Cmd {
 	m.batch = make([]string, 0, len(requests))
 	m.batchLog = ""
 	for _, request := range requests {
-		path := request.path
+		path := request.Path
 		m.batch = append(m.batch, path)
 		if m.jobs[path] == nil {
 			m.jobOrder = append(m.jobOrder, path)
 		}
-		m.jobs[path] = &job{path: path, status: "queued", request: request}
+		m.jobs[path] = &job{path: path, status: "queued", codec: request.Codec, redo: request.Output.Present()}
 	}
 	m.focus = queuePanel
 	for index, path := range m.jobOrder {
-		if path == requests[0].path {
+		if path == requests[0].Path {
 			m.jobCursor = index
 			break
 		}
@@ -327,13 +339,20 @@ func (m *model) launch(requests []encodeRequest) tea.Cmd {
 	updates := make(chan taskUpdate, 16)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.updates, m.cancelBatch = updates, cancel
-	go runBatch(ctx, m.config, m.persistence, requests, updates)
+	c, db := m.config, m.db
+	go func() {
+		defer close(updates)
+		result := encoder.RunBatch(ctx, c, db, requests, func(event encoder.Event) {
+			updates <- taskUpdate{Event: event}
+		})
+		updates <- taskUpdate{result: &result}
+	}()
 	return waitTask(updates)
 }
 
 func (m *model) applyTask(msg taskUpdate) tea.Cmd {
-	j := m.jobs[m.active]
-	if msg.done {
+	j := m.jobs[msg.Path]
+	if msg.result != nil {
 		m.cancelBatch()
 		for _, path := range m.batch {
 			task := m.jobs[path]
@@ -350,14 +369,14 @@ func (m *model) applyTask(msg taskUpdate) tea.Cmd {
 			return tea.Quit
 		}
 		switch {
-		case msg.cacheErr != nil:
-			m.notify("status.history_failed", msg.cacheErr)
-		case msg.err == nil:
+		case msg.result.HistoryErr != nil:
+			m.notify("status.history_failed", msg.result.HistoryErr)
+		case msg.result.Err == nil:
 			m.notify("status.batch_done")
-		case msg.err == errTaskFailures:
+		case msg.result.Err == encoder.ErrTaskFailures:
 			m.notify("status.batch_failed")
 		default:
-			m.notify("status.batch_error", msg.err)
+			m.notify("status.batch_error", msg.result.Err)
 		}
 		if m.scan != nil {
 			m.rescanPending = true
@@ -366,45 +385,34 @@ func (m *model) applyTask(msg taskUpdate) tea.Cmd {
 		m.rescanPending = false
 		return m.refreshAfterBatch()
 	}
-	switch msg.key {
-	case "batchlog":
-		m.batchLog = msg.value
-	case "file":
-		m.active = msg.value
-		if task := m.jobs[m.active]; task != nil {
-			task.status = "running"
+	switch msg.Kind {
+	case encoder.BatchLog:
+		m.batchLog = msg.Log
+	case encoder.TaskStarted:
+		m.active = msg.Path
+		if task := m.jobs[msg.Path]; task != nil {
+			task.status, task.log = "running", msg.Log
 		}
-	case "log":
+	case encoder.TaskDuration:
 		if j != nil {
-			j.log = msg.value
+			j.duration = msg.Duration
 		}
-	case "duration":
+	case encoder.TaskProgress:
 		if j != nil {
-			j.duration, _ = strconv.ParseFloat(msg.value, 64)
+			j.fps, j.speed, j.seconds = msg.FPS, msg.Speed, msg.Seconds
 		}
-	case "progress":
+	case encoder.TaskFinished:
 		if j != nil {
-			j.fps, j.speed, j.seconds = msg.fps, msg.speed, msg.seconds
-		}
-	case "output-size":
-		if j != nil {
-			j.outputSize, _ = strconv.ParseInt(msg.value, 10, 64)
-		}
-	case "published":
-		if j != nil {
-			if m.scan != nil {
-				m.scanInvalid = true
+			j.status, j.output, j.outputSize = msg.Status, msg.Output, msg.OutputSize
+			if msg.Output != "" {
+				if m.scan != nil {
+					m.scanInvalid = true
+				}
+				if canonical, err := m.config.OutputPath(j.path); err == nil && msg.Output == canonical {
+					m.index[j.path].publish(msg.Output, msg.OutputSize)
+				}
+				m.project(m.anchor())
 			}
-			j.output = msg.value
-			if canonical, err := m.config.OutputPath(j.path); err == nil && j.output == canonical {
-				m.index[j.path].publish(j.output, j.outputSize)
-			}
-			delete(m.selected, j.path)
-			m.project(m.anchor())
-		}
-	case "result":
-		if j != nil {
-			j.status = msg.value
 			if j.status == "done" || j.status == "skipped" {
 				delete(m.selected, j.path)
 			}
@@ -449,12 +457,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.notify("status.directory_failed", msg.err)
 			if msg.direct {
 				m.startup = true
-				return m, m.openBrowser(m.config.Initial)
+				return m, m.openBrowser(m.config.Source)
 			}
 			return m, nil
 		}
-		msg.config.ResolvedTools = m.settings.ResolvedTools
-		m.config, m.root = msg.config, msg.config.Source
 		m.enteringRoot = false
 		if msg.direct {
 			return m, m.startScan(msg.path)
@@ -471,7 +477,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.deleting = false
 		count := 0
 		for _, result := range msg.results {
-			if result.removed {
+			if result.Removed {
 				count++
 			}
 		}
@@ -698,10 +704,10 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.updateQuery()
 		return nil
 	case "d":
-		if m.root != "" {
+		if m.config.Source != "" {
 			path := m.directory
 			if path == "" {
-				path = m.root
+				path = m.config.Source
 			}
 			return m.openBrowser(path)
 		}
@@ -765,7 +771,7 @@ func moveCursor(key string, cursor, count, page int) int {
 }
 
 func (m *model) browseKey(key string) tea.Cmd {
-	hasParent := m.browsePath != m.root
+	hasParent := m.browsePath != m.config.Source
 	extra := 1
 	if hasParent {
 		extra++
@@ -783,8 +789,7 @@ func (m *model) browseKey(key string) tea.Cmd {
 		}
 	case "esc":
 		if m.startup {
-			m.config, m.root = m.settings, m.settings.Source
-			return m.startScan(m.settings.Initial)
+			return m.startScan(m.config.Source)
 		}
 		m.browsePath = ""
 	case "h", "left", "backspace":
@@ -849,11 +854,11 @@ func (m *model) treeKey(key string) {
 	case "enter":
 		ready := m.updates == nil && m.scanReady
 		if paths := m.batchSelection(); ready && len(paths) > 0 {
-			m.confirmEncoding(encodeRequests(paths))
+			m.confirmEncoding(m.encodeRequests(paths))
 		} else if paths := m.availablePaths(n.pending); ready && n.file != nil && len(paths) > 0 {
-			m.confirmEncoding(encodeRequests(paths))
+			m.confirmEncoding(m.encodeRequests(paths))
 		} else if ready && n.file != nil && n.file.CanRedo() {
-			m.confirmEncoding([]encodeRequest{{path: n.path, result: n.file.Output.Path, previous: n.file.Output.Info}})
+			m.confirmEncoding([]encoder.Request{encodingRequest(n.file, true, m.codec)})
 		}
 	default:
 		m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
@@ -901,12 +906,8 @@ func (m *model) queueKey(key string) tea.Cmd {
 	case "R":
 		if !m.cleanup && (task.status == "failed" || task.status == "interrupted") && m.updates == nil && m.scanReady {
 			n := m.index[path]
-			if task.restored && task.redo {
-				if n != nil && n.file != nil && n.file.CanRedo() {
-					m.confirmEncoding([]encodeRequest{{path: path, result: n.file.Output.Path, previous: n.file.Output.Info, codec: task.request.codec}})
-				}
-			} else if n != nil && n.file != nil && (n.file.Selectable() || (!task.restored && task.request.result != "")) {
-				m.confirmEncoding([]encodeRequest{task.request})
+			if n != nil && n.file != nil && ((task.redo && n.file.CanRedo()) || (!task.redo && n.file.Selectable())) {
+				m.confirmEncoding([]encoder.Request{encodingRequest(n.file, task.redo, task.codec)})
 			}
 		}
 	default:
@@ -916,7 +917,6 @@ func (m *model) queueKey(key string) tea.Cmd {
 }
 
 type rootMsg struct {
-	config config.Settings
 	path   string
 	direct bool
 	err    error
@@ -924,14 +924,15 @@ type rootMsg struct {
 
 func (m *model) resolveRoot(path string, direct bool) tea.Cmd {
 	m.resolvingRoot = true
-	config := m.settings
+	paths := m.config.Paths()
 	return func() tea.Msg {
-		if direct {
-			c, dir, err := config.Scope(path)
-			return rootMsg{config: c, path: dir, direct: true, err: err}
+		dir, err := paths.ScanDirectory(path)
+		if err == nil && !direct {
+			if err = filesystem.CheckPath(dir); err == nil {
+				err = filesystem.DirectoryAccess(dir, true)
+			}
 		}
-		c, dir, err := config.SelectRoot(path)
-		return rootMsg{config: c, path: dir, err: err}
+		return rootMsg{path: dir, direct: direct, err: err}
 	}
 }
 

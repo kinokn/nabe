@@ -30,22 +30,17 @@ func LockBatch(dir string) (*os.File, error) {
 	return file, nil
 }
 
-func RenameNew(from, to string) error {
+func PublishNew(from, to string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return err
 	}
-	// DrvFS can reject both RENAME_NOREPLACE and hard links. The batch lock
-	// serializes Nabe jobs. Other writers can still race this check and rename.
-	if _, err := os.Lstat(to); err == nil {
-		return os.ErrExist
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Rename(from, to)
+	// A hard link also creates the destination atomically without replacing it.
+	// The caller still owns and removes the staged name.
+	return os.Link(from, to)
 }
 
-type mount struct{ path, kind, key, id string }
+type mount struct{ path, key, id string }
 
 func mounts() ([]mount, error) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
@@ -62,7 +57,7 @@ func mounts() ([]mount, error) {
 		}
 		path := unescape.Replace(fields[4])
 		// Device IDs can change on a normal unmount/remount.
-		result = append(result, mount{path, fs[0], fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1], fields[0] + " " + fields[2]})
+		result = append(result, mount{path, fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1], fields[0] + " " + fields[2]})
 	}
 	return result, nil
 }
@@ -114,22 +109,6 @@ func InspectMounts(paths ...string) (Mounts, error) {
 	sort.Strings(keys)
 	sort.Strings(sessions)
 	return Mounts{Stable: strings.Join(keys, "\n"), Session: strings.Join(sessions, "\n")}, nil
-}
-
-func CheckLocalDatabase(path string) error {
-	entries, err := mounts()
-	if err != nil {
-		return err
-	}
-	m, err := enclosingMount(path, entries)
-	if err != nil {
-		return err
-	}
-	switch m.kind {
-	case "cifs", "smb3", "smbfs", "nfs", "nfs4", "9p", "ceph", "afs", "fuse.sshfs", "fuse.rclone":
-		return fmt.Errorf("SQLite requires a local database path: %s", path)
-	}
-	return nil
 }
 
 func DirectoryAccess(path string, readOnly bool) error {

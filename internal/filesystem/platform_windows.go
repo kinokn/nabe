@@ -38,7 +38,7 @@ func LockBatch(dir string) (*os.File, error) {
 	return file, nil
 }
 
-func RenameNew(from, to string) error {
+func PublishNew(from, to string) error {
 	source, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -48,31 +48,6 @@ func RenameNew(from, to string) error {
 		return err
 	}
 	return windows.MoveFile(source, dest)
-}
-
-func volumeRoot(path string) (string, error) {
-	for {
-		_, err := os.Stat(path)
-		if err == nil {
-			break
-		}
-		if !os.IsNotExist(err) || filepath.Dir(path) == path {
-			return "", err
-		}
-		path = filepath.Dir(path)
-	}
-	if volume := filepath.VolumeName(path); strings.HasPrefix(volume, `\\`) {
-		return volume + `\`, nil
-	}
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return "", err
-	}
-	buf := make([]uint16, 32768)
-	if err := windows.GetVolumePathName(name, &buf[0], uint32(len(buf))); err != nil {
-		return "", err
-	}
-	return windows.UTF16ToString(buf), nil
 }
 
 func InspectMounts(paths ...string) (Mounts, error) {
@@ -88,34 +63,27 @@ func InspectMounts(paths ...string) (Mounts, error) {
 }
 
 func FileMount(path string) (string, error) {
-	volume, err := volumeRoot(path)
-	if err != nil {
-		return "", err
+	for {
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return "", err
+		}
+		handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if err == nil {
+			defer windows.CloseHandle(handle)
+			var info windows.ByHandleFileInformation
+			if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s:%d", strings.ToLower(filepath.VolumeName(path)), info.VolumeSerialNumber), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(path) == path {
+			return "", err
+		}
+		path = filepath.Dir(path)
 	}
-	name, err := windows.UTF16PtrFromString(volume)
-	if err != nil {
-		return "", err
-	}
-	var serial uint32
-	if err := windows.GetVolumeInformation(name, nil, 0, &serial, nil, nil, nil, 0); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s:%d:%d", strings.ToLower(volume), windows.GetDriveType(name), serial), nil
-}
-
-func CheckLocalDatabase(path string) error {
-	volume, err := volumeRoot(path)
-	if err != nil {
-		return err
-	}
-	name, err := windows.UTF16PtrFromString(volume)
-	if err != nil {
-		return err
-	}
-	if strings.HasPrefix(volume, `\\`) || windows.GetDriveType(name) == windows.DRIVE_REMOTE {
-		return fmt.Errorf("SQLite requires a local database path: %s", path)
-	}
-	return nil
 }
 
 func DirectoryAccess(path string, _ bool) error {

@@ -28,37 +28,6 @@ const (
 	indexOutputPresent
 )
 
-func Roots(c config.Settings) store.Roots {
-	return store.Roots{Source: c.Source, Output: c.Output}
-}
-
-func IsSource(c config.Settings, path string) bool {
-	return filesystem.Contains(c.Source, path) && recording.IsVideo(path) &&
-		(!c.Paths().InPlace() || (!recording.IsInPlaceOutput(path) && !isPartial(path) &&
-			!c.Paths().Reserved(filepath.Dir(path))))
-}
-
-func isPartial(path string) bool {
-	return strings.HasSuffix(strings.ToLower(path), ".partial.mp4")
-}
-
-// ConflictInDirectory is also used just before processing a source or deleting shared XML.
-func ConflictInDirectory(c config.Settings, source string) (bool, error) {
-	entries, err := os.ReadDir(filepath.Dir(source))
-	if err != nil {
-		return false, err
-	}
-	stem := filesystem.Stem(source)
-	for _, entry := range entries {
-		path := filepath.Join(filepath.Dir(source), entry.Name())
-		if path != source && entry.Type().IsRegular() && IsSource(c, path) &&
-			strings.EqualFold(filesystem.Stem(path), stem) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func indexedRecording(c config.Settings, f store.File, cutoff time.Time) recording.Recording {
 	path := filepath.Join(c.Source, filepath.FromSlash(f.Path))
 	r := recording.Recording{
@@ -135,9 +104,6 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 	if err := c.Paths().Validate(); err != nil {
 		return nil, "", err
 	}
-	if c.Paths().InPlace() && c.Paths().Reserved(directory) {
-		return nil, "", fmt.Errorf("reserved output directory: %s", directory)
-	}
 	if err := filesystem.CheckPath(c.Source); err != nil {
 		return nil, "", err
 	}
@@ -163,7 +129,7 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 		return nil, "", fmt.Errorf("previously indexed output directory is unavailable: %s", c.Output)
 	}
 	w := &walk{
-		config: c, old: old, rebuild: rebuild, probe: probe, cutoff: time.Now().Add(-c.MinimumAge),
+		config: c, old: old, rebuild: rebuild, probe: probe, cutoff: time.Now().Add(-c.MinimumAge()),
 		files: store.Inventory{Files: make(map[string]store.File, len(old.Files)),
 			Unmatched: make(map[store.UnmatchedKey]filesystem.Stamp, len(old.Unmatched))},
 		claimed: make(map[string]bool), progress: progress,
@@ -211,9 +177,6 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 		return err
 	}
 	c := w.config
-	if c.Paths().InPlace() && c.Paths().Reserved(dir) {
-		return nil
-	}
 	if err := filesystem.CheckPath(dir); err != nil {
 		return err
 	}
@@ -229,7 +192,7 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 		switch {
 		case entry.IsDir():
 			dirs = append(dirs, path)
-		case entry.Type().IsRegular() && IsSource(c, path):
+		case entry.Type().IsRegular() && recording.IsSource(c.Paths(), path):
 			videos = append(videos, path)
 			counts[foldedStem(path)]++
 		}
@@ -245,16 +208,19 @@ func (w *walk) scanFolder(ctx context.Context, dir string) error {
 			}
 		}
 	}
-	outDir, reserved := c.Paths().OutputDir(dir)
 	var outputNames map[string]string
-	if reserved == nil && len(videos) != 0 {
+	if len(videos) != 0 {
+		outDir, err := c.Paths().OutputDir(dir)
+		if err != nil {
+			return err
+		}
 		outputNames, err = filesystem.Names(outDir)
 		if err != nil {
 			return err
 		}
 	}
 	for _, path := range videos {
-		if err := w.scanSource(ctx, path, outputNames, xmlNames, counts, reserved != nil); err != nil {
+		if err := w.scanSource(ctx, path, outputNames, xmlNames, counts); err != nil {
 			return err
 		}
 	}
@@ -277,7 +243,7 @@ func foldedStem(path string) string {
 	return strings.ToLower(filesystem.Stem(filepath.Base(path)))
 }
 
-func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlNames map[string]string, counts map[string]int, reserved bool) error {
+func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlNames map[string]string, counts map[string]int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -308,9 +274,6 @@ func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlName
 				f.XML = filesystem.Fingerprint(xml)
 			}
 		}
-	}
-	if reserved {
-		f.Flags |= indexBlocked
 	}
 	var out fs.FileInfo
 	if f.Flags&(indexConflict|indexBlocked) == 0 {
@@ -407,9 +370,6 @@ func (w *walk) walkUnmatchedOutputs(ctx context.Context, dir string) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if entry.IsDir() && path == filepath.Join(c.Output, filesystem.RootNamespace) {
-			return filepath.SkipDir
 		}
 		if entry.IsDir() {
 			return filesystem.CheckPath(path)
