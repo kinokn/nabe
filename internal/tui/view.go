@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"fmt"
@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"nabe/internal/recording"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -50,6 +52,8 @@ func (m *model) dotState(status string) string {
 		return tone(m.text("task.recent"), m.skin.Colors.Muted)
 	case "no-xml":
 		return tone(m.text("task.video_only"), m.skin.Colors.Pending)
+	case "danmaku-only":
+		return tone(m.text("task.danmaku_only"), m.skin.Colors.Muted)
 	case "output-only":
 		return tone(m.text("task.output_only"), m.skin.Colors.Muted)
 	case "blocked":
@@ -73,19 +77,40 @@ func (m *model) dotState(status string) string {
 	}
 }
 
-func (m *model) recordingStatus(f *recording) string {
+func fileStatus(f recording.Recording) string {
+	switch {
+	case f.OutputOnly():
+		return "output-only"
+	case f.DanmakuOnly():
+		return "danmaku-only"
+	case f.Conflict:
+		return "conflict"
+	case f.Blocked || (f.Output.Present() && f.Output.Verification != recording.Verified):
+		return "blocked"
+	case f.Output.Verification == recording.Verified:
+		return "done"
+	case f.Recent:
+		return "recent"
+	case f.Danmaku.State != recording.DanmakuPresent:
+		return "no-xml"
+	default:
+		return "pending"
+	}
+}
+
+func (m *model) recordingStatus(f *recording.Recording) string {
 	if m.cleanup {
-		return f.Status
+		return fileStatus(*f)
 	}
 	if j := m.jobs[f.Path]; j != nil {
-		if j.status == "queued" || j.status == "running" || (j.status == "failed" && f.selectable()) {
+		if j.status == "queued" || j.status == "running" || (j.status == "failed" && f.Selectable()) {
 			return j.status
 		}
 	}
-	if f.selectable() && m.encodeBlocker(f) != "" {
+	if f.Selectable() && m.encodeBlocker(f) != "" {
 		return "dependency"
 	}
-	return f.Status
+	return fileStatus(*f)
 }
 
 func (m *model) panel(title string, lines []string, width, height int, focused bool) string {
@@ -120,7 +145,7 @@ func (m *model) bar(fraction float64, width int) string {
 	return tone(strings.Repeat("━", full), m.skin.Colors.Accent) + tone(strings.Repeat("─", width-full), m.skin.Colors.Border)
 }
 
-func size(bytes int64) string {
+func FormatSize(bytes int64) string {
 	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
 	value := float64(bytes)
 	unit := 0
@@ -312,18 +337,20 @@ func (m *model) detailLines(width int) []string {
 		return append(lines,
 			m.text("detail.completed", n.stats.done, n.stats.total),
 			m.text("detail.ready", len(m.availablePaths(n.pending))),
-			m.text("detail.source")+size(n.stats.input),
-			m.text("detail.encoded")+size(n.stats.matchedInput)+" → "+size(n.stats.output),
+			m.text("detail.source")+FormatSize(n.stats.input),
+			m.text("detail.encoded")+FormatSize(n.stats.matchedInput)+" → "+FormatSize(n.stats.output),
 			m.text("detail.storage")+m.savings(n.stats.matchedInput, n.stats.output),
 		)
 	}
 	f := n.file
 	lines = append(lines, m.dotState(m.recordingStatus(f)))
-	if f.outputOnly {
-		lines = append(lines, m.text("detail.output")+size(f.OutputSize))
+	if !f.Source.Present() {
+		if f.OutputOnly() {
+			lines = append(lines, m.text("detail.output")+FormatSize(f.Output.Stamp.Size))
+		}
 		return append(lines, strings.Split(ansi.Hardwrap(safe(f.Path), max(1, width), true), "\n")...)
 	}
-	if !m.cleanup && f.selectable() {
+	if !m.cleanup && f.Selectable() {
 		if tool := m.encodeBlocker(f); tool != "" {
 			lines = append(lines, tone(m.text("status.dependencies_encode", tool), m.skin.Colors.Warning))
 		}
@@ -333,22 +360,22 @@ func (m *model) detailLines(width int) []string {
 	}
 	lines = append(lines,
 		"",
-		m.text("detail.source")+size(f.Size),
+		m.text("detail.source")+FormatSize(f.Source.Stamp.Size),
 	)
-	if f.Output != "" {
-		lines = append(lines, m.text("detail.output")+size(f.OutputSize), m.text("detail.storage")+m.savings(f.Size, f.OutputSize))
+	if f.Output.Verification == recording.Verified {
+		lines = append(lines, m.text("detail.output")+FormatSize(f.Output.Stamp.Size), m.text("detail.storage")+m.savings(f.Source.Stamp.Size, f.Output.Stamp.Size))
 	}
-	for _, output := range f.encoded {
-		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(output.path))))
+	if f.Output.Present() {
+		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(f.Output.Path))))
 	}
-	if len(f.encoded) == 0 && f.Output != "" {
-		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(f.Output))))
+	for _, output := range f.OtherOutputs {
+		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(output.Path))))
 	}
 	switch {
 	case m.detail.err != nil:
 		lines = append(lines, m.text("detail.video")+m.skin.Muted.Render(m.text("detail.unavailable")))
-	case m.detail.info.video().Codec != "":
-		video := m.detail.info.video()
+	case m.detail.info.Video().Codec != "":
+		video := m.detail.info.Video()
 		lines = append(lines, m.text("detail.dimensions", video.Width, video.Height, strings.ToUpper(video.Codec)),
 			m.text("detail.fps")+videoFPS(video.FPS))
 		duration, _ := strconv.ParseFloat(m.detail.info.Format.Duration, 64)
@@ -466,14 +493,14 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 				policy = "confirm.replace"
 			}
 			notes := []string{safe(filepath.Base(request.path)), codec, m.text(policy)}
-			if n := m.index[request.path]; n != nil && n.file != nil && n.file.NoXML {
+			if n := m.index[request.path]; n != nil && n.file != nil && n.file.Danmaku.State != recording.DanmakuPresent {
 				notes = append(notes, m.text("confirm.redo_no_danmaku"))
 			}
 			return m.text("ui.confirm_re_encode"), append(notes, hint), true
 		}
 		plain := 0
 		for _, request := range m.confirm {
-			if n := m.index[request.path]; n != nil && n.file.NoXML {
+			if n := m.index[request.path]; n != nil && n.file.Danmaku.State != recording.DanmakuPresent {
 				plain++
 			}
 		}
@@ -553,7 +580,7 @@ func (m *model) footer(width int) []string {
 	selectedSize := int64(0)
 	for path := range selected {
 		if n := m.index[path]; n != nil && n.file != nil {
-			selectedSize += n.file.Size
+			selectedSize += n.file.Source.Stamp.Size
 		}
 	}
 	hint := m.text("footer.tree")
@@ -591,7 +618,7 @@ func (m *model) footer(width int) []string {
 		}
 		last = columns(last, warning, width)
 	}
-	selection := m.text("footer.selected", len(selected), size(selectedSize))
+	selection := m.text("footer.selected", len(selected), FormatSize(selectedSize))
 	if m.cleanup {
 		selection = m.text("footer.cleanup_selected", len(selected))
 	}

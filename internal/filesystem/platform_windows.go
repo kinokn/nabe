@@ -1,4 +1,4 @@
-package app
+package filesystem
 
 import (
 	"fmt"
@@ -7,13 +7,10 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
-
-	"nabe/internal/config"
 )
 
-func lockBatch(c config.Settings) (*os.File, error) {
-	dir := c.Layout().Temp()
-	if err := checkPath(dir); err != nil {
+func LockBatch(dir string) (*os.File, error) {
+	if err := CheckPath(dir); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -41,7 +38,7 @@ func lockBatch(c config.Settings) (*os.File, error) {
 	return file, nil
 }
 
-func renameNew(from, to string) error {
+func RenameNew(from, to string) error {
 	source, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -51,14 +48,6 @@ func renameNew(from, to string) error {
 		return err
 	}
 	return windows.MoveFile(source, dest)
-}
-
-func stageFont(source, dest string) error {
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dest, data, 0600)
 }
 
 func volumeRoot(path string) (string, error) {
@@ -86,29 +75,35 @@ func volumeRoot(path string) (string, error) {
 	return windows.UTF16ToString(buf), nil
 }
 
-func filesystems(paths ...string) (string, error) {
+func InspectMounts(paths ...string) (Mounts, error) {
 	var keys []string
 	for _, path := range paths {
-		volume, err := volumeRoot(path)
+		key, err := FileMount(path)
 		if err != nil {
-			return "", err
+			return Mounts{}, err
 		}
-		name, err := windows.UTF16PtrFromString(volume)
-		if err != nil {
-			return "", err
-		}
-		var serial uint32
-		if err := windows.GetVolumeInformation(name, nil, 0, &serial, nil, nil, nil, 0); err != nil {
-			return "", err
-		}
-		keys = append(keys, fmt.Sprintf("%s:%d:%d", strings.ToLower(volume), windows.GetDriveType(name), serial))
+		keys = append(keys, key)
 	}
-	return strings.Join(keys, "\n"), nil
+	return Mounts{Stable: strings.Join(keys, "\n")}, nil
 }
 
-func fileMount(path string) (string, error) { return filesystems(path) }
+func FileMount(path string) (string, error) {
+	volume, err := volumeRoot(path)
+	if err != nil {
+		return "", err
+	}
+	name, err := windows.UTF16PtrFromString(volume)
+	if err != nil {
+		return "", err
+	}
+	var serial uint32
+	if err := windows.GetVolumeInformation(name, nil, 0, &serial, nil, nil, nil, 0); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%d", strings.ToLower(volume), windows.GetDriveType(name), serial), nil
+}
 
-func localDatabase(path string) error {
+func CheckLocalDatabase(path string) error {
 	volume, err := volumeRoot(path)
 	if err != nil {
 		return err
@@ -123,7 +118,7 @@ func localDatabase(path string) error {
 	return nil
 }
 
-func directoryAccess(path string, _ bool) error {
+func DirectoryAccess(path string, _ bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

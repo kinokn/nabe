@@ -1,11 +1,19 @@
-package app
+package tui
 
 import (
+	"context"
 	"io"
-	"nabe/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"nabe/internal/config"
+	"nabe/internal/encoder"
+	"nabe/internal/filesystem"
+	"nabe/internal/recording"
+	"nabe/internal/scanner"
+	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -29,6 +37,61 @@ func readFolders(path string) tea.Cmd {
 	}
 }
 
+type scanMsg struct {
+	tree     *node
+	index    map[string]*node
+	history  []store.Task
+	count    int
+	done     bool
+	err      error
+	cacheErr error
+}
+
+func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings, dir string, rebuild bool, results chan<- scanMsg) {
+	defer close(results)
+	send := func(msg scanMsg) {
+		select {
+		case results <- msg:
+		case <-ctx.Done():
+		}
+	}
+	last := time.Now()
+	result, err := index.Refresh(ctx, c, dir, scanner.Options{
+		Rebuild: rebuild,
+		Cached: func(cached scanner.Cached) {
+			tree, nodes := makeTree(dir, cached.Recordings)
+			send(scanMsg{tree: tree, index: nodes, history: cached.History, cacheErr: cached.CacheErr})
+		},
+		Progress: func(count int) {
+			if time.Since(last) >= 200*time.Millisecond {
+				send(scanMsg{count: count})
+				last = time.Now()
+			}
+		},
+	})
+	if err != nil {
+		send(scanMsg{done: true, err: err})
+		return
+	}
+	tree, nodes := makeTree(dir, result.Recordings)
+	send(scanMsg{tree: tree, index: nodes, done: true, cacheErr: result.CacheErr})
+}
+
+func readDetail(ctx context.Context, index *scanner.Index, c config.Settings, source recording.File, online bool, generation uint64) tea.Cmd {
+	return func() tea.Msg {
+		result := detailMsg{path: source.Path, online: online, fingerprint: source.Stamp, generation: generation}
+		if online {
+			select {
+			case <-time.After(180 * time.Millisecond):
+			case <-ctx.Done():
+				return result
+			}
+		}
+		result.info, result.err = index.SourceMedia(ctx, c, source, online)
+		return result
+	}
+}
+
 func waitScan(source <-chan scanMsg) tea.Cmd {
 	return func() tea.Msg {
 		msg, ok := <-source
@@ -41,10 +104,10 @@ func waitScan(source <-chan scanMsg) tea.Cmd {
 
 type detailMsg struct {
 	path        string
-	info        mediaInfo
+	info        encoder.Media
 	err         error
 	online      bool
-	fingerprint store.Stamp
+	fingerprint filesystem.Stamp
 	generation  uint64
 }
 

@@ -2,7 +2,6 @@ package config
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -14,11 +13,10 @@ import (
 	"time"
 
 	"nabe/configs"
+	"nabe/internal/filesystem"
 
 	"github.com/pelletier/go-toml/v2"
 )
-
-const RootNamespace = "_nabe_roots"
 
 type Settings struct {
 	Base, Source, Initial, Output, Tools                             string
@@ -158,13 +156,13 @@ func settings(base, path string, values map[string]string) (Settings, error) {
 		return c, fmt.Errorf("source_dir, output_dir and tool_dir are required in %s", path)
 	}
 	c.Source, c.Output = filepath.Clean(values["source_dir"]), filepath.Clean(values["output_dir"])
-	if Contains(c.Source, c.Output) || Contains(c.Output, c.Source) {
-		return c, fmt.Errorf("source_dir and output_dir must be disjoint")
+	if err := c.Paths().Validate(); err != nil {
+		return c, err
 	}
 	c.Initial = c.Source
 	if values["scan_dir"] != "" {
 		initial := filepath.Clean(values["scan_dir"])
-		if !Contains(c.Source, initial) {
+		if !filesystem.Contains(c.Source, initial) {
 			return c, fmt.Errorf("scan_dir must be inside source_dir")
 		}
 		c.Initial = initial
@@ -215,44 +213,12 @@ func settings(base, path string, values map[string]string) (Settings, error) {
 	return c, nil
 }
 
-func Contains(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// Resolve existing components and retain a missing tail for an output that has yet to be created.
-func ResolvePath(path string) (string, error) {
-	path = filepath.Clean(path)
-	resolved, err := filepath.EvalSymlinks(path)
-	if err == nil || !os.IsNotExist(err) {
-		return resolved, err
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		if err == nil {
-			err = fmt.Errorf("dangling symlink: %s", path)
-		}
-		return "", err
-	}
-	parent, err := ResolvePath(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(parent, filepath.Base(path)), nil
+func (c Settings) Paths() filesystem.Mapping {
+	return filesystem.Mapping{Source: c.Source, Output: c.Output, External: c.external}
 }
 
 func (c Settings) OutputPath(source string) (string, error) {
-	if source == c.Source || !Contains(c.Source, source) {
-		return "", fmt.Errorf("recording is outside the source root: %s", source)
-	}
-	rel, err := filepath.Rel(c.Source, source)
-	if err != nil {
-		return "", err
-	}
-	rel = strings.TrimSuffix(rel, filepath.Ext(rel)) + ".mp4"
-	if !c.external && strings.HasPrefix(rel, RootNamespace+string(filepath.Separator)) {
-		return "", fmt.Errorf("reserved output directory: %s", RootNamespace)
-	}
-	return filepath.Join(c.Output, rel), nil
+	return c.Paths().OutputPath(source)
 }
 
 func (c Settings) Layout() Layout { return Layout(c.Base) }
@@ -265,14 +231,6 @@ func (c Settings) Tool(name string) string {
 		name += ".exe"
 	}
 	return filepath.Join(c.Tools, name)
-}
-
-func (c Settings) withExternalRoot(path string) Settings {
-	digest := sha256.Sum256([]byte(path))
-	c.Source, c.Initial = path, path
-	c.Output = filepath.Join(c.Output, RootNamespace, fmt.Sprintf("%x", digest[:16]))
-	c.external = true
-	return c
 }
 
 func (c Settings) SelectRoot(path string) (Settings, string, error) {
@@ -296,17 +254,11 @@ func (c Settings) SelectRoot(path string) (Settings, string, error) {
 
 // Scope computes the cache and output namespace without touching the source filesystem.
 func (c Settings) Scope(path string) (Settings, string, error) {
-	directory, err := filepath.Abs(path)
-	if err != nil {
-		return c, "", err
+	mapping, directory, err := c.Paths().Scope(path)
+	if err == nil && mapping.Source != c.Source {
+		c.Source, c.Initial, c.Output, c.external = mapping.Source, mapping.Source, mapping.Output, mapping.External
 	}
-	if !Contains(c.Source, directory) {
-		if Contains(c.Output, directory) || Contains(directory, c.Output) {
-			return c, "", errors.New("source and output must be disjoint")
-		}
-		c = c.withExternalRoot(directory)
-	}
-	return c, directory, nil
+	return c, directory, err
 }
 
 // LegacyTOML preserves legacy path semantics before writing application-relative TOML.

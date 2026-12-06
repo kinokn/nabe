@@ -120,6 +120,7 @@
   "storage.larger": "Larger by %.1f%%",
   "storage.saved": "Saved %.1f%%",
   "task.video_only": "○ Video only",
+  "task.danmaku_only": "Unmatched XML",
   "task.output_only": "◌ Unpaired output",
   "task.blocked": "! Output blocked",
   "task.conflict": "! Name conflict",

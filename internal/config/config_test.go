@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nabe/internal/filesystem"
 )
 
 func TestDefaultAndCustomConfigPaths(t *testing.T) {
@@ -86,7 +88,7 @@ func TestOutputPathKeepsSourceRelativeDirectories(t *testing.T) {
 	for _, source := range []string{
 		c.Source,
 		filepath.Join(base, "input-other", "clip.flv"),
-		filepath.Join(c.Source, RootNamespace, "clip.flv"),
+		filepath.Join(c.Source, filesystem.RootNamespace, "clip.flv"),
 	} {
 		if out, err := c.OutputPath(source); err == nil {
 			t.Errorf("accepted %q with output %q", source, out)
@@ -106,7 +108,7 @@ func TestOutputPathKeepsSourceRelativeDirectories(t *testing.T) {
 		t.Fatalf("external roots share an output: %q %q %v", first.Output, second.Output, err)
 	}
 	out, err = first.OutputPath(filepath.Join(first.Source, "clip.flv"))
-	if err != nil || !Contains(filepath.Join(c.Output, RootNamespace), out) ||
+	if err != nil || !filesystem.Contains(filepath.Join(c.Output, filesystem.RootNamespace), out) ||
 		out != filepath.Join(first.Output, "clip.mp4") {
 		t.Fatalf("external output escaped its namespace: %q %v", out, err)
 	}
@@ -114,5 +116,27 @@ func TestOutputPathKeepsSourceRelativeDirectories(t *testing.T) {
 		if _, _, err := c.Scope(overlapping); err == nil {
 			t.Errorf("accepted overlapping source and output: %s", overlapping)
 		}
+	}
+}
+
+func TestSameDirectoryConfigReservesOutputNames(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "nabe.toml")
+	if err := os.WriteFile(path, []byte("source_dir = 'media'\noutput_dir = './media'\nscan_dir = 'media/room'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.OutputPath(filepath.Join(c.Initial, "recording.MP4"))
+	if err != nil || !c.Paths().InPlace() || out != filepath.Join(c.Initial, "recording.nabe.mp4") {
+		t.Fatalf("same-directory mapping produced %q, %v", out, err)
+	}
+	if err := os.WriteFile(path, []byte("source_dir = 'media'\noutput_dir = 'media/output'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(base, path); err == nil {
+		t.Fatal("nested roots must still be rejected")
 	}
 }

@@ -120,6 +120,7 @@
   "storage.larger": "增加 %.1f%%",
   "storage.saved": "节省 %.1f%%",
   "task.video_only": "○ 无弹幕",
+  "task.danmaku_only": "未匹配弹幕",
   "task.output_only": "◌ 未配对成片",
   "task.blocked": "! 输出异常",
   "task.conflict": "! 重名",

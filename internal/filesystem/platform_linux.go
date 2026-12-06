@@ -1,4 +1,4 @@
-package app
+package filesystem
 
 import (
 	"errors"
@@ -9,13 +9,10 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-
-	"nabe/internal/config"
 )
 
-func lockBatch(c config.Settings) (*os.File, error) {
-	dir := c.Layout().Temp()
-	if err := checkPath(dir); err != nil {
+func LockBatch(dir string) (*os.File, error) {
+	if err := CheckPath(dir); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -33,7 +30,7 @@ func lockBatch(c config.Settings) (*os.File, error) {
 	return file, nil
 }
 
-func renameNew(from, to string) error {
+func RenameNew(from, to string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return err
@@ -47,8 +44,6 @@ func renameNew(from, to string) error {
 	}
 	return os.Rename(from, to)
 }
-
-func stageFont(source, dest string) error { return os.Symlink(source, dest) }
 
 type mount struct{ path, kind, key, id string }
 
@@ -72,7 +67,7 @@ func mounts() ([]mount, error) {
 	return result, nil
 }
 
-func fileMount(path string) (string, error) {
+func FileMount(path string) (string, error) {
 	entries, err := mounts()
 	if err != nil {
 		return "", err
@@ -84,7 +79,7 @@ func fileMount(path string) (string, error) {
 func enclosingMount(path string, entries []mount) (mount, error) {
 	var nearest mount
 	for _, m := range entries {
-		if len(m.path) >= len(nearest.path) && config.Contains(m.path, path) {
+		if len(m.path) >= len(nearest.path) && Contains(m.path, path) {
 			nearest = m
 		}
 	}
@@ -94,29 +89,34 @@ func enclosingMount(path string, entries []mount) (mount, error) {
 	return nearest, nil
 }
 
-func filesystems(paths ...string) (string, error) {
+func InspectMounts(paths ...string) (Mounts, error) {
 	entries, err := mounts()
 	if err != nil {
-		return "", err
+		return Mounts{}, err
 	}
-	var keys []string
+	var keys, sessions []string
+	add := func(m mount) {
+		keys = append(keys, m.key)
+		sessions = append(sessions, m.id+" "+m.key)
+	}
 	for _, path := range paths {
 		nearest, err := enclosingMount(path, entries)
 		if err != nil {
-			return "", err
+			return Mounts{}, err
 		}
-		keys = append(keys, nearest.key)
+		add(nearest)
 		for _, m := range entries {
-			if m.path != path && config.Contains(path, m.path) {
-				keys = append(keys, m.key)
+			if m.path != path && Contains(path, m.path) {
+				add(m)
 			}
 		}
 	}
 	sort.Strings(keys)
-	return strings.Join(keys, "\n"), nil
+	sort.Strings(sessions)
+	return Mounts{Stable: strings.Join(keys, "\n"), Session: strings.Join(sessions, "\n")}, nil
 }
 
-func localDatabase(path string) error {
+func CheckLocalDatabase(path string) error {
 	entries, err := mounts()
 	if err != nil {
 		return err
@@ -132,7 +132,7 @@ func localDatabase(path string) error {
 	return nil
 }
 
-func directoryAccess(path string, readOnly bool) error {
+func DirectoryAccess(path string, readOnly bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

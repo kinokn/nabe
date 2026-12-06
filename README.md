@@ -36,7 +36,7 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 ## 配置和操作
 
-- `source_dir` 和 `output_dir` 必须互不包含。成片保留录像的相对目录结构，扫描外部目录时，成片归入 `output_dir/_nabe_roots/` 下的独立目录。
+- `source_dir` 和 `output_dir` 可设为同一目录，或设为互不包含的两个目录。同目录成片命名为 `<名称>.nabe.mp4`，编号副本命名为 `<名称>.nabe (N).mp4`。分离目录沿用 `<名称>.mp4` 和源相对目录结构。扫描外部目录时，成片归入 `output_dir/_nabe_roots/` 下的独立目录。
 - `scan_dir` 设置启动时目录选择器的位置。启动时可按 `p` 输入绝对路径，或用 `./nabe --root /path/to/recordings` 直接扫描。NAS 断开时保留上次缓存，重新挂载后按 `r` 刷新。SQLite 请保存在本地磁盘。
 - 按 `m` 切换压制与清理模式，空格选择，Enter 查看操作计划。压制模式按 `c` 切换编码器，已完成的录像也可重新压制。默认保留同名成片，新成片保存为 `录制 (1).mp4` 等编号文件。设定 `overwrite_output = true` 后，验证通过的新成片可替换已核对的同名成片。
 - 清理时可分别选择原片、XML 和成片。核对计划中的完整路径后，输入 `DELETE` 确认。界面显示的节省空间按已完成的录像及其成片计算。

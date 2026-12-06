@@ -1,8 +1,11 @@
-package app
+package tui
 
 import (
 	"strings"
 	"testing"
+
+	"nabe/internal/filesystem"
+	"nabe/internal/recording"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -10,11 +13,17 @@ import (
 func testModel() *model {
 	m := newModel()
 	m.root, m.directory = "/source", "/source"
-	m.tree, m.index = makeTree(m.directory, []recording{
-		{Path: "/source/直播間/录制-20260828-あいうえお-🎮.flv", Status: "pending", Size: 300},
-		{Path: "/source/直播間/录制-20260827.flv", Status: "done", Size: 500, OutputSize: 200},
-		{Path: "/source/直播間/录制-20260829.flv", Status: "pending", Size: 800},
-	})
+	files := []recording.Recording{
+		{Path: "/source/直播間/录制-20260828-あいうえお-🎮.flv"},
+		{Path: "/source/直播間/录制-20260827.flv", Output: recording.Output{Verification: recording.Verified,
+			File: recording.File{Path: "/output/录制-20260827.mp4", Stamp: filesystem.Stamp{Size: 200}}}},
+		{Path: "/source/直播間/录制-20260829.flv"},
+	}
+	for i, size := range []int64{300, 500, 800} {
+		files[i].Source = recording.File{Path: files[i].Path, Stamp: filesystem.Stamp{Size: size}}
+		files[i].Danmaku.State = recording.DanmakuPresent
+	}
+	m.tree, m.index = makeTree(m.directory, files)
 	m.expanded[m.directory], m.expanded["/source/直播間"] = true, true
 	m.project("")
 	return m
@@ -73,7 +82,7 @@ func TestPublishedRecordingUpdatesTotals(t *testing.T) {
 	if m.tree.stats.done != 2 || m.tree.stats.matchedInput != 800 || m.tree.stats.output != 320 {
 		t.Fatalf("unexpected totals: %+v", m.tree.stats)
 	}
-	if len(m.tree.pending) != 1 || n.file.Status != "done" {
+	if len(m.tree.pending) != 1 || fileStatus(*n.file) != "done" {
 		t.Fatal("a published file should no longer be selectable")
 	}
 }

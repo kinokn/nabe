@@ -10,31 +10,59 @@ import (
 	"path/filepath"
 	"strings"
 
+	"nabe/internal/filesystem"
+
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
-var ErrScanChanged = errors.New("another scan updated the index. Press r to refresh")
+var ErrScanChanged = errors.New("another scan updated the index")
 var ErrVolumeChanged = errors.New("source or output filesystem changed")
 
 type Store struct{ db *sql.DB }
 
 type Roots struct{ Source, Output string }
 
-type Stamp struct{ Size, MTime int64 }
-
 type File struct {
 	Path            string
-	Input, XML, Out Stamp
+	Input, XML, Out filesystem.Stamp
 	Flags           int
+}
+
+type UnmatchedKind int
+
+const (
+	UnmatchedOutput UnmatchedKind = iota + 1
+	UnmatchedDanmaku
+)
+
+type UnmatchedKey struct {
+	Path string
+	Kind UnmatchedKind
+}
+
+type Inventory struct {
+	Files     map[string]File
+	Unmatched map[UnmatchedKey]filesystem.Stamp
 }
 
 type Snapshot struct {
 	Volume   string
 	Revision int64
-	Files    map[string]File
+	Inventory
 }
+
+const unmatchedSchema = `
+CREATE TABLE unmatched (
+	root_id INTEGER NOT NULL REFERENCES roots(id),
+	path TEXT NOT NULL,
+	kind INTEGER NOT NULL,
+	size INTEGER NOT NULL,
+	mtime INTEGER NOT NULL,
+	PRIMARY KEY(root_id, path, kind)
+) WITHOUT ROWID;
+`
 
 const schema = `
 CREATE TABLE roots (
@@ -124,11 +152,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
-			return err
+		case 1:
+			// Keep v1 fingerprints, metadata and task history in place.
 		default:
 			return fmt.Errorf("unsupported SQLite schema version %d (supported: %d)", version, schemaVersion)
 		}
+		if _, err := tx.ExecContext(ctx, unmatchedSchema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		return err
 	}); err != nil {
 		db.Close()
 		return nil, err
@@ -202,27 +235,33 @@ func subtree(column, prefix string) (string, []any) {
 }
 
 func (s *Store) Load(ctx context.Context, r Roots, prefix string) (Snapshot, error) {
-	result := Snapshot{Files: make(map[string]File)}
-	where, args := subtree("f.path", prefix)
-	// One statement provides a consistent snapshot, including the empty-root revision.
-	const query = `SELECT r.volume, r.revision, f.path, f.size, f.mtime, f.xml_size, f.xml_mtime,
-		f.out_size, f.out_mtime, f.flags
-		FROM roots r LEFT JOIN files f ON f.root_id=r.id`
-	rows, err := s.db.QueryContext(ctx, query+where+" WHERE r.source=? AND r.output=?", append(args, r.Source, r.Output)...)
+	result := Snapshot{Inventory: Inventory{Files: make(map[string]File), Unmatched: make(map[UnmatchedKey]filesystem.Stamp)}}
+	where, args := subtree("path", prefix)
+	// The two inventories and root revision come from the same SQLite read snapshot.
+	query := `WITH root AS (SELECT id, volume, revision FROM roots WHERE source=? AND output=?)
+		SELECT volume, revision, '', 0, 0, 0, 0, 0, 0, 0, 0 FROM root
+		UNION ALL
+		SELECT volume, revision, path, 0, size, mtime, xml_size, xml_mtime, out_size, out_mtime, flags
+		  FROM root JOIN files ON root_id=id WHERE 1=1` + where + `
+		UNION ALL
+		SELECT volume, revision, path, kind, size, mtime, 0, 0, 0, 0, 0
+		  FROM root JOIN unmatched ON root_id=id WHERE 1=1` + where
+	params := append([]any{r.Source, r.Output}, args...)
+	rows, err := s.db.QueryContext(ctx, query, append(params, args...)...)
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var f File
-		var path sql.NullString
-		var size, mt, xs, xm, os, om, flags sql.NullInt64
-		if err := rows.Scan(&result.Volume, &result.Revision, &path, &size, &mt, &xs, &xm, &os, &om, &flags); err != nil {
+		var kind UnmatchedKind
+		if err := rows.Scan(&result.Volume, &result.Revision, &f.Path, &kind, &f.Input.Size, &f.Input.MTime,
+			&f.XML.Size, &f.XML.MTime, &f.Out.Size, &f.Out.MTime, &f.Flags); err != nil {
 			return result, err
 		}
-		if path.Valid {
-			f = File{Path: path.String, Input: Stamp{size.Int64, mt.Int64}, XML: Stamp{xs.Int64, xm.Int64},
-				Out: Stamp{os.Int64, om.Int64}, Flags: int(flags.Int64)}
+		if kind != 0 {
+			result.Unmatched[UnmatchedKey{Path: f.Path, Kind: kind}] = f.Input
+		} else if f.Path != "" {
 			result.Files[f.Path] = f
 		}
 	}
@@ -230,7 +269,7 @@ func (s *Store) Load(ctx context.Context, r Roots, prefix string) (Snapshot, err
 }
 
 // Reconcile is called after a complete scan. Other directories and task history are untouched.
-func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, old Snapshot, files []File, rebuild bool) error {
+func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, old Snapshot, observed Inventory, rebuild bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		id, err := rootID(ctx, tx, r)
 		if err != nil {
@@ -260,9 +299,7 @@ func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, o
 			return err
 		}
 		defer upsert.Close()
-		seen := make(map[string]bool, len(files))
-		for _, f := range files {
-			seen[f.Path] = true
+		for _, f := range observed.Files {
 			if before, ok := old.Files[f.Path]; ok && f == before {
 				continue
 			}
@@ -273,13 +310,33 @@ func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, o
 			}
 		}
 		for path := range old.Files {
-			if !seen[path] {
+			if _, seen := observed.Files[path]; !seen {
 				changed = true
 				if _, err := tx.ExecContext(ctx, "DELETE FROM files WHERE root_id=? AND path=?", id, path); err != nil {
 					return err
 				}
 			}
 		}
+		for key, stamp := range observed.Unmatched {
+			if before, ok := old.Unmatched[key]; ok && before == stamp {
+				continue
+			}
+			changed = true
+			if _, err := tx.ExecContext(ctx, `INSERT INTO unmatched VALUES(?, ?, ?, ?, ?)
+				ON CONFLICT(root_id,path,kind) DO UPDATE SET size=excluded.size, mtime=excluded.mtime`,
+				id, key.Path, key.Kind, stamp.Size, stamp.MTime); err != nil {
+				return err
+			}
+		}
+		for key := range old.Unmatched {
+			if _, seen := observed.Unmatched[key]; !seen {
+				changed = true
+				if _, err := tx.ExecContext(ctx, "DELETE FROM unmatched WHERE root_id=? AND path=? AND kind=?", id, key.Path, key.Kind); err != nil {
+					return err
+				}
+			}
+		}
+
 		if changed {
 			_, err = tx.ExecContext(ctx, "UPDATE roots SET volume=?, revision=revision+1 WHERE id=?", volume, id)
 		}
@@ -287,7 +344,7 @@ func (s *Store) Reconcile(ctx context.Context, r Roots, prefix, volume string, o
 	})
 }
 
-func (s *Store) Metadata(ctx context.Context, r Roots, path string, stamp Stamp) ([]byte, error) {
+func (s *Store) Metadata(ctx context.Context, r Roots, path string, stamp filesystem.Stamp) ([]byte, error) {
 	var data string
 	err := s.db.QueryRowContext(ctx, `SELECT m.data FROM metadata m JOIN files f USING(root_id, path)
 		WHERE m.`+rootFilter+` AND m.path=? AND f.size=? AND f.mtime=?`, r.Source, r.Output, path, stamp.Size, stamp.MTime).Scan(&data)
@@ -297,7 +354,7 @@ func (s *Store) Metadata(ctx context.Context, r Roots, path string, stamp Stamp)
 	return []byte(data), err
 }
 
-func (s *Store) SaveMetadata(ctx context.Context, r Roots, path string, stamp Stamp, data []byte) error {
+func (s *Store) SaveMetadata(ctx context.Context, r Roots, path string, stamp filesystem.Stamp, data []byte) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(root_id,path,data)
 			SELECT root_id,path,? FROM files WHERE `+rootFilter+` AND path=? AND size=? AND mtime=?
@@ -308,7 +365,7 @@ func (s *Store) SaveMetadata(ctx context.Context, r Roots, path string, stamp St
 
 // Published records the fingerprint of an output the transcoder has already inspected.
 // Reconciliation still checks that the actual output exists and has this fingerprint.
-func (s *Store) Published(ctx context.Context, r Roots, path string, input, xml, output Stamp, flags int) error {
+func (s *Store) Published(ctx context.Context, r Roots, path string, input, xml, output filesystem.Stamp, flags int) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.ExecContext(ctx, `UPDATE files SET out_size=?, out_mtime=?, flags=? WHERE `+rootFilter+
 			` AND path=? AND size=? AND mtime=? AND xml_size=? AND xml_mtime=?`,

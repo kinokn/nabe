@@ -1,7 +1,6 @@
-package app
+package tui
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,10 +8,11 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"nabe/internal/config"
-	"nabe/internal/store"
+	"nabe/internal/filesystem"
+	"nabe/internal/recording"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func testWorkspace(t *testing.T) config.Settings {
@@ -47,95 +47,33 @@ func testFile(t *testing.T, path, contents string, age time.Duration) {
 	}
 }
 
-func TestNativeScanNoXMLAndIgnoreLegacyOutput(t *testing.T) {
-	c := testWorkspace(t)
-	dir := filepath.Join(c.Source, "房间")
-	good, recent, conflict := filepath.Join(dir, "record.flv"), filepath.Join(dir, "new.mp4"), filepath.Join(dir, "same.flv")
-	testFile(t, good, "input", 48*time.Hour)
-	testFile(t, recent, "still writing", 0)
-	testFile(t, conflict, "input", 48*time.Hour)
-	testFile(t, stem(conflict)+".MP4", "input", 48*time.Hour)
-	testFile(t, filepath.Join(c.Output, "房间", "record.flv.av1.mp4"), "legacy ignored", 0)
-	status := make(map[string]recording)
-	_, err := walkRecordings(context.Background(), c, c.Source, store.Snapshot{}, false,
-		func(context.Context, string) (bool, error) { t.Fatal("unexpected output probe"); return false, nil },
-		func(_ store.File, r recording) { status[r.Path] = r })
-	if err != nil {
-		t.Fatal(err)
-	}
-	for path, expected := range map[string]string{good: "no-xml", recent: "recent", conflict: "conflict"} {
-		if status[path].Status != expected {
-			t.Errorf("%s: got %q instead of %q", path, status[path].Status, expected)
-		}
-	}
-	tree, _ := makeTree(c.Source, []recording{status[good], status[recent], status[conflict]})
-	if len(tree.pending) != 1 || tree.pending[0] != good {
-		t.Fatalf("unexpected batch selection: %v", tree.pending)
-	}
-}
-
-func TestScanSkipsSymlinksAndBlocksAliasedOutput(t *testing.T) {
-	c := testWorkspace(t)
-	source := filepath.Join(c.Source, "capture.flv")
-	output := filepath.Join(c.Output, "capture.mp4")
-	external := filepath.Join(c.Base, "external")
-	testFile(t, source, "input", 48*time.Hour)
-	testFile(t, filepath.Join(external, "outside.flv"), "outside", 48*time.Hour)
-	if err := os.Symlink(external, filepath.Join(c.Source, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(source, filepath.Join(c.Source, "linked.flv")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(c.Output, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(source, output); err != nil {
-		t.Fatal(err)
-	}
-	var files []recording
-	_, err := walkRecordings(context.Background(), c, c.Source, store.Snapshot{}, false,
-		func(context.Context, string) (bool, error) {
-			t.Fatal("an output linked to the source should not be probed")
-			return false, nil
-		},
-		func(_ store.File, r recording) {
-			if !r.outputOnly {
-				files = append(files, r)
-			}
-		})
-	if err != nil || len(files) != 1 || files[0].Path != source || files[0].Status != "blocked" {
-		t.Fatalf("unexpected source scan: %+v %v", files, err)
-	}
-}
-
 func TestDeleteTargetsAreExplicitAndUnchanged(t *testing.T) {
 	c := testWorkspace(t)
 	source := filepath.Join(c.Source, "record.flv")
-	xml, output := stem(source)+".xml", filepath.Join(c.Output, "record.mp4")
+	xml, output := filesystem.Stem(source)+".xml", filepath.Join(c.Output, "record.mp4")
 	testFile(t, source, "input", 48*time.Hour)
 	testFile(t, xml, "comments", 48*time.Hour)
 	testFile(t, output, "encoded", 0)
-	info, err := regular(output)
+	info, err := filesystem.Regular(output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := recording{Path: source, Output: output, outputInfo: info}
+	r := recording.Recording{Path: source, Source: recording.File{Path: source}, Output: recording.Output{File: recording.File{Path: output, Info: info}}}
 	targets, err := availableTargets(c, r)
 	if err != nil || len(targets) != 3 {
 		t.Fatalf("expected three eligible targets, got %v, %v", targets, err)
 	}
-	lock, err := lockBatch(c)
+	lock, err := filesystem.LockBatch(c.Layout().Temp())
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := executeCleanup(c, []recording{r}, targets)
+	results, err := executeCleanup(c, []recording.Recording{r}, targets)
 	lock.Close()
 	if err == nil || len(results) != 0 {
 		t.Fatalf("an active batch should block deletes: %v %v", results, err)
 	}
 	testFile(t, xml, "different comments", 48*time.Hour)
-	if results, err := executeCleanup(c, []recording{r}, targets); err == nil || len(results) != 0 {
+	if results, err := executeCleanup(c, []recording.Recording{r}, targets); err == nil || len(results) != 0 {
 		t.Fatalf("a changed file should block the entire selection: %v %v", results, err)
 	}
 	for _, path := range []string{source, xml, output} {
@@ -153,7 +91,7 @@ func TestDeleteTargetsAreExplicitAndUnchanged(t *testing.T) {
 			selected = append(selected, target)
 		}
 	}
-	if results, err := executeCleanup(c, []recording{r}, selected); err != nil || len(results) != 2 ||
+	if results, err := executeCleanup(c, []recording.Recording{r}, selected); err != nil || len(results) != 2 ||
 		!results[0].removed || !results[1].removed || results[1].target.kind != deleteSource {
 		t.Fatalf("delete XML before original video: %v %v", results, err)
 	}
@@ -175,11 +113,11 @@ func TestDeleteRejectsOutputSwappedForSymlink(t *testing.T) {
 	testFile(t, source, "input", 48*time.Hour)
 	testFile(t, output, "encoded", 0)
 	testFile(t, external, "outside", 0)
-	info, err := regular(output)
+	info, err := filesystem.Regular(output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := recording{Path: source, Output: output, outputInfo: info}
+	r := recording.Recording{Path: source, Source: recording.File{Path: source}, Output: recording.Output{File: recording.File{Path: output, Info: info}}}
 	targets, err := availableTargets(c, r)
 	if err != nil || len(targets) != 2 {
 		t.Fatalf("expected source and output: %v %v", targets, err)
@@ -190,7 +128,7 @@ func TestDeleteRejectsOutputSwappedForSymlink(t *testing.T) {
 	if err := os.Symlink(external, output); err != nil {
 		t.Fatal(err)
 	}
-	if results, err := executeCleanup(c, []recording{r}, targets); err == nil || len(results) != 0 {
+	if results, err := executeCleanup(c, []recording.Recording{r}, targets); err == nil || len(results) != 0 {
 		t.Fatalf("a symlink should block the entire selection: %v %v", results, err)
 	}
 	for path, expected := range map[string]string{external: "outside", source: "input"} {
@@ -205,7 +143,7 @@ func TestPublishDoesNotOverwriteUnexpectedOutput(t *testing.T) {
 	tmp, final := filepath.Join(dir, "partial"), filepath.Join(dir, "final")
 	testFile(t, tmp, "new", 0)
 	testFile(t, final, "old", 0)
-	if err := renameNew(tmp, final); !errors.Is(err, os.ErrExist) {
+	if err := filesystem.RenameNew(tmp, final); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("expected a no-overwrite error, got %v", err)
 	}
 	if data, err := os.ReadFile(final); err != nil || string(data) != "old" {
@@ -231,7 +169,7 @@ func TestConfigLanguageAndRootChoice(t *testing.T) {
 	}
 	external := t.TempDir()
 	got, scan, err := got.SelectRoot(external)
-	if err != nil || scan != external || !strings.HasPrefix(got.Output, filepath.Join(c.Output, config.RootNamespace)+"/") {
+	if err != nil || scan != external || !strings.HasPrefix(got.Output, filepath.Join(c.Output, filesystem.RootNamespace)+"/") {
 		t.Fatalf("external root was not isolated: %+v %s %v", got, scan, err)
 	}
 	m := newModel()

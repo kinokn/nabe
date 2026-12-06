@@ -16,15 +16,15 @@
 | 测试 | 负责验证 |
 | --- | --- |
 | 单元 | 配置、路径边界、翻译键、主题和模型状态。 |
-| 集成 | 使用临时目录、SQLite 和替身工具验证扫描、缓存、成片发布、删除、任务恢复和依赖完整性。 |
+| 集成 | 使用临时目录、SQLite 和替身工具验证扫描、缓存、成片发布、删除、任务恢复和依赖完整性。独立扫描入口可用 `bash scripts/docker.sh go test ./internal/scanner` 验证。 |
 | TUI | 验证按键、选择、布局边界和固定尺寸、语言下的 Golden 文本。 |
 | 发行包 | 从最终归档解包，核对内容并执行独立环境的冒烟测试。 |
 | 实机 | 在适用环境验证实际 GPU、弹幕、终端和 NAS，见 [发行与分发](distribution.md)。 |
 
-Golden 比较去除 ANSI 序列及行尾空格后的可见文本。仅在有意改变界面时更新并审查 `internal/app/testdata/golden/` 的差异。
+Golden 比较去除 ANSI 序列及行尾空格后的可见文本。仅在有意改变界面时更新并审查 `internal/tui/testdata/golden/` 的差异。
 
 ```sh
-bash scripts/docker.sh env NABE_UPDATE_GOLDEN=1 go test ./internal/app -run '^TestViewGolden$' -count=1
+bash scripts/docker.sh env NABE_UPDATE_GOLDEN=1 go test ./internal/tui -run '^TestViewGolden$' -count=1
 ```
 
 如果需要迁移旧开发环境，`make dev` 优先使用已有的 `.dev/conf/nabe.toml`，首次初始化时才查找 `nabe.local.conf` 或旧版 `nabe.conf`。旧配置中的相对路径按原配置位置解析，默认的 `bin/nabe.sqlite3` 可快照到 `.dev/data/nabe.db`，已有目标库优先保留。

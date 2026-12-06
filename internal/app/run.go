@@ -13,12 +13,11 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
+	"nabe/internal/filesystem"
+	"nabe/internal/scanner"
 	"nabe/internal/store"
 	"nabe/internal/theme"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"nabe/internal/tui"
 )
 
 type BuildInfo struct {
@@ -94,7 +93,7 @@ func run(args []string, build BuildInfo) error {
 		return err
 	}
 	for _, dir := range dirs {
-		if err := directoryAccess(dir, dir == layout.Tools()); err != nil {
+		if err := filesystem.DirectoryAccess(dir, dir == layout.Tools()); err != nil {
 			return fmt.Errorf("runtime directory %s: %w", dir, err)
 		}
 	}
@@ -125,7 +124,7 @@ func run(args []string, build BuildInfo) error {
 		return printManual(manager)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	report, reportErr := checkDependencies(ctx, manager)
+	report, reportErr := manager.Check(ctx)
 	interrupted := ctx.Err()
 	cancel() // Bubble Tea takes ownership of terminal signals in interactive mode.
 	if interrupted != nil {
@@ -142,37 +141,26 @@ func run(args []string, build BuildInfo) error {
 		scan = layout.Path(*root)
 	}
 	palette, themeErr := theme.Load(c.ThemeFile)
-	if os.Getenv("WT_SESSION") != "" && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
-		lipgloss.SetColorProfile(termenv.TrueColor)
-	}
-	m := newModel()
-	m.dependencyManager, m.dependencies = &manager, report
 	c.ResolvedTools = report.Paths()
-	m.config, m.settings = c, c
-	m.root, m.version = c.Source, build.Version
-	m.setLanguage(c.Language)
-	if *language != "" {
-		m.setLanguage(*language)
+	opts := tui.Options{
+		Settings: c, Styles: palette.Styles(), Manager: &manager, Dependencies: report, DependencyErr: reportErr,
+		Language: *language, Version: build.Version,
 	}
-	m.skin = palette.Styles()
 	if command == "setup" {
-		m.setup = m.newSetup(setupStandalone, reportErr)
-		return runTUI(m)
+		opts.SetupOnly = true
+		return tui.Run(opts)
 	}
 	if *check && (report.Missing() > 0 || reportErr != nil) {
 		printDependencies(report)
 		return errors.Join(missingDependencies(report), reportErr)
 	}
 
-	index := &fileIndex{settings: c, probes: make(chan struct{}, 1)}
-	db, err := index.open()
-	if db != nil {
-		defer db.Close()
-	}
+	index, err := scanner.Open(context.Background(), c)
 	if err != nil {
 		return fmt.Errorf("open SQLite database %s: %w", c.DatabaseFile, err)
 	}
-	m.persistence = index
+	defer index.Close()
+	opts.Index = index
 	var fontErr error
 	if c.FontFile != "" {
 		font, err := os.Open(c.FontFile)
@@ -183,41 +171,18 @@ func run(args []string, build BuildInfo) error {
 		}
 	}
 	if *check {
-		if err := errors.Join(checkMedia(c, scan), themeErr, fontErr); err != nil {
+		if err := errors.Join(scanner.CheckMedia(c, scan), themeErr, fontErr); err != nil {
 			return err
 		}
 		fmt.Printf("Runtime ready. Config %s, SQLite %s\n", path, c.DatabaseFile)
 		return nil
 	}
 
-	if themeErr != nil {
-		m.notify("status.theme_failed", themeErr)
+	opts.ThemeErr, opts.FontErr = themeErr, fontErr
+	if *root != "" {
+		opts.DirectPath = scan
 	}
-	if fontErr != nil {
-		m.notify("status.config_failed", fontErr)
-	}
-	if *root == "" {
-		m.startup, m.browsePath = true, c.Initial
-	} else {
-		m.rootOverride = scan
-	}
-	if report.Missing() > 0 {
-		m.setup = m.newSetup(setupStartup, reportErr)
-	} else if reportErr != nil {
-		m.notify("status.dependencies_check", reportErr)
-	}
-	return runTUI(m)
-}
-
-func runTUI(m *model) error {
-	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
-	if m.setup != nil && m.setup.cancel != nil {
-		m.setup.cancel()
-		for range m.setup.events {
-		}
-	}
-	m.cancelBackground()
-	return err
+	return tui.Run(opts)
 }
 
 func applicationRoot(override string) (string, error) {
@@ -226,7 +191,7 @@ func applicationRoot(override string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return config.ResolvePath(path)
+		return filesystem.ResolvePath(path)
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -249,7 +214,7 @@ func importLegacy(layout config.Layout, path string) error {
 	}
 	if legacyDatabase != "" {
 		if _, err := os.Stat(legacyDatabase); err == nil {
-			if err := localDatabase(layout.Database()); err != nil {
+			if err := filesystem.CheckLocalDatabase(layout.Database()); err != nil {
 				return err
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -262,26 +227,4 @@ func importLegacy(layout config.Layout, path string) error {
 		}
 	}
 	return config.CreateFile(layout.Config(), data)
-}
-
-func checkMedia(c config.Settings, source string) error {
-	scoped, _, err := c.Scope(source)
-	if err != nil {
-		return err
-	}
-	output := scoped.Output
-	if err := directoryAccess(source, true); err != nil {
-		return fmt.Errorf("recording directory %s is unavailable (check the path or NAS mount): %w", source, err)
-	}
-	if err := checkPath(output); err != nil {
-		return fmt.Errorf("output directory %s: %w", output, err)
-	}
-	for parent := output; ; parent = filepath.Dir(parent) {
-		if err := directoryAccess(parent, false); !os.IsNotExist(err) || filepath.Dir(parent) == parent {
-			if err != nil {
-				return fmt.Errorf("cannot write to output directory %s: %w", parent, err)
-			}
-			return nil
-		}
-	}
 }

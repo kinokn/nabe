@@ -1,5 +1,5 @@
 # Relative paths are resolved from the directory containing the nabe executable.
-# Set these to your recording and output directories. They must be disjoint.
+# Set these to identical or disjoint directories. Identical roots produce *.nabe.mp4 files in place.
 source_dir = "input"
 output_dir = "output"
 overwrite_output = false # On a name collision, save a numbered copy. Set true to replace the existing MP4.

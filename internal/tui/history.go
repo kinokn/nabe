@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"context"
@@ -7,11 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"nabe/internal/deps"
+	"nabe/internal/filesystem"
+	"nabe/internal/scanner"
+	"nabe/internal/store"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-
-	"nabe/internal/deps"
-	"nabe/internal/store"
 )
 
 type historyMsg struct {
@@ -58,21 +60,17 @@ func (m *model) showHistory() tea.Cmd {
 		if len(m.jobOrder) > 0 {
 			path = m.jobOrder[m.jobCursor]
 		}
-	} else if n := m.current(); n != nil && n.file != nil && !n.file.outputOnly {
+	} else if n := m.current(); n != nil && n.file != nil && n.file.Source.Present() {
 		path = n.path
 	}
 	if path == "" || m.persistence == nil {
 		return nil
 	}
 	m.historyPath, m.logScroll, m.history = path, 0, historyMsg{}
-	persistence, roots, rel := m.persistence, scopeRoots(m.config), relativeKey(m.config.Source, path)
+	persistence, roots, rel := m.persistence, scanner.Roots(m.config), filesystem.RelativeKey(m.config.Source, path)
 	return func() tea.Msg {
-		db, err := persistence.open()
-		result := historyMsg{path: path, err: err}
-		if db != nil {
-			result.tasks, result.err = db.History(context.Background(), roots, rel)
-		}
-		return result
+		tasks, err := persistence.Store().History(context.Background(), roots, rel)
+		return historyMsg{path: path, tasks: tasks, err: err}
 	}
 }
 
@@ -89,7 +87,7 @@ func (m *model) historyLines(width int) []string {
 	for _, task := range m.history.tasks {
 		date := time.UnixMilli(task.Queued).Local().Format("2006-01-02 15:04")
 		elapsed := (time.Duration(task.Elapsed) * time.Millisecond).Round(time.Millisecond).String()
-		lines = append(lines, date+"  "+m.dotState(task.Status)+"  "+elapsed+"  "+size(task.OutputSize))
+		lines = append(lines, date+"  "+m.dotState(task.Status)+"  "+elapsed+"  "+FormatSize(task.OutputSize))
 		for _, entry := range []string{task.Error, task.Parameters} {
 			if entry != "" {
 				for _, line := range strings.Split(entry, "\n") {

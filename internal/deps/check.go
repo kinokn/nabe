@@ -89,6 +89,8 @@ func Executable(name string) string {
 }
 
 func (m Manager) Check(ctx context.Context) (Report, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	search, searchErr := m.SearchPaths()
 	active, activeErr := m.active()
 	work, err := os.MkdirTemp(m.Temp, "deps-check.")

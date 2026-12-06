@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"context"
@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"nabe/internal/config"
+	"nabe/internal/filesystem"
+	"nabe/internal/scanner"
 	"nabe/internal/store"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestPublishRequiresValidatedOutput(t *testing.T) {
@@ -40,7 +42,7 @@ func TestPublishRequiresValidatedOutput(t *testing.T) {
 			if tc.redo {
 				testFile(t, output, "old output", 0)
 				expectedFiles["clip.mp4"] = "old output"
-				info, err := regular(output)
+				info, err := filesystem.Regular(output)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +79,7 @@ printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height"
 			}
 			var cached bool
 			destination, size, err := encodeRecording(context.Background(), c, i, request,
-				c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, func(_, _, _ store.Stamp) { cached = true })
+				c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, func(_, _, _ filesystem.Stamp) { cached = true })
 			if tc.invalid {
 				if err == nil || !strings.Contains(err.Error(), "dimensions validation") || destination != "" || size != 0 {
 					t.Fatalf("invalid output reported as published: %q %d %v", destination, size, err)
@@ -107,11 +109,8 @@ printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height"
 func TestIndexOpenRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
 	ctx := context.Background()
 	c, i := testIndex(t)
-	db, err := i.open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := scopeRoots(c)
+	db := i.Store()
+	roots := scanner.Roots(c)
 	ids, err := db.Queue(ctx, roots, []store.Task{{Path: "running.flv"}, {Path: "queued.flv"}})
 	if err != nil {
 		t.Fatal(err)
@@ -121,13 +120,12 @@ func TestIndexOpenRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
 	}
 	assertReopenedStatuses := func(want map[string]string) {
 		t.Helper()
-		reopened := &fileIndex{settings: c}
-		recovered, err := reopened.open()
+		reopened, err := scanner.Open(ctx, c)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer recovered.Close()
-		tasks, err := recovered.Latest(ctx, roots, "")
+		defer reopened.Close()
+		tasks, err := reopened.Store().Latest(ctx, roots, "")
 		if err != nil || len(tasks) != len(want) {
 			t.Fatalf("reopened tasks: %+v %v", tasks, err)
 		}
@@ -138,7 +136,7 @@ func TestIndexOpenRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
 		}
 	}
 	func() {
-		lock, err := lockBatch(c)
+		lock, err := filesystem.LockBatch(c.Layout().Temp())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +146,7 @@ func TestIndexOpenRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
 	assertReopenedStatuses(map[string]string{"running.flv": "interrupted", "queued.flv": "interrupted"})
 }
 
-func testIndex(t *testing.T) (config.Settings, *fileIndex) {
+func testIndex(t *testing.T) (config.Settings, *scanner.Index) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("fixture uses Linux shell tools")
@@ -168,21 +166,26 @@ printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1","width":1920
 	if err := os.Chmod(c.Tool("ffprobe"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	i := &fileIndex{settings: c, probes: make(chan struct{}, 1)}
-	t.Cleanup(func() {
-		if i.db != nil {
-			i.db.Close()
-		}
-	})
+	i := openTestIndex(t, c)
 	return c, i
 }
 
-func scanIndex(t *testing.T, i *fileIndex, c config.Settings, directory string, rebuild bool) (scanMsg, scanMsg) {
+func openTestIndex(t *testing.T, c config.Settings) *scanner.Index {
+	t.Helper()
+	index, err := scanner.Open(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { index.Close() })
+	return index
+}
+
+func scanIndex(t *testing.T, i *scanner.Index, c config.Settings, directory string, rebuild bool) (scanMsg, scanMsg) {
 	t.Helper()
 	ch := make(chan scanMsg, 8)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	go i.scan(ctx, c, directory, rebuild, ch)
+	go scanDirectory(ctx, i, c, directory, rebuild, ch)
 	cached, ok := <-ch
 	if !ok || cached.tree == nil || cached.done || cached.cacheErr != nil {
 		t.Fatalf("expected cached snapshot first: %+v", cached)
@@ -226,21 +229,20 @@ func TestIndexIncrementalAndLazyMetadata(t *testing.T) {
 	}
 	r := *live.index[a].file
 	for range 2 {
-		info, err := i.sourceMedia(ctx, c, r, true)
-		if err != nil || info.video().FPS != "60/1" {
+		info, err := i.SourceMedia(ctx, c, r.Source, true)
+		if err != nil || info.Video().FPS != "60/1" {
 			t.Fatalf("video metadata: %+v %v", info, err)
 		}
 	}
 	if probesRun(t, c) != 2 {
 		t.Fatal("metadata should have been probed once")
 	}
-	reopen := &fileIndex{settings: c, probes: make(chan struct{}, 1)}
-	defer func() { reopen.db.Close() }()
+	reopen := openTestIndex(t, c)
 	cached, live = scanIndex(t, reopen, c, filepath.Dir(a), false)
 	if live.err != nil || cached.tree.stats.done != 1 || live.tree.stats.total != 1 || probesRun(t, c) != 2 {
 		t.Fatalf("warm subtree scan should reuse the verdict: %+v, %+v", cached, live)
 	}
-	if info, err := reopen.sourceMedia(ctx, c, *cached.index[a].file, false); err != nil || info.video().Width != 1920 {
+	if info, err := reopen.SourceMedia(ctx, c, cached.index[a].file.Source, false); err != nil || info.Video().Width != 1920 {
 		t.Fatalf("offline metadata cache miss: %+v %v", info, err)
 	}
 	// Same-size source rewrite changes mtime and invalidates details, with no effect on the output verdict.
@@ -250,11 +252,11 @@ func TestIndexIncrementalAndLazyMetadata(t *testing.T) {
 		t.Fatal("changed input triggered an output probe")
 	}
 	current := *live.index[a].file
-	data, err := reopen.db.Metadata(ctx, scopeRoots(c), relativeKey(c.Source, a), r.fingerprint)
-	if err != nil || data != nil || current.fingerprint == r.fingerprint {
+	data, err := reopen.Store().Metadata(ctx, scanner.Roots(c), filesystem.RelativeKey(c.Source, a), r.Source.Stamp)
+	if err != nil || data != nil || current.Source.Stamp == r.Source.Stamp {
 		t.Fatalf("source metadata should be invalidated: %q %v", data, err)
 	}
-	if _, err := reopen.sourceMedia(ctx, c, current, true); err != nil || probesRun(t, c) != 3 {
+	if _, err := reopen.SourceMedia(ctx, c, current.Source, true); err != nil || probesRun(t, c) != 3 {
 		t.Fatalf("changed source should be probed on demand: %v", err)
 	}
 	testFile(t, out, "new output file", 48*time.Hour)
@@ -263,7 +265,7 @@ func TestIndexIncrementalAndLazyMetadata(t *testing.T) {
 		t.Fatal("changed output did not trigger a probe")
 	}
 	_, live = scanIndex(t, reopen, c, filepath.Dir(a), true)
-	data, err = reopen.db.Metadata(ctx, scopeRoots(c), relativeKey(c.Source, a), current.fingerprint)
+	data, err = reopen.Store().Metadata(ctx, scanner.Roots(c), filesystem.RelativeKey(c.Source, a), current.Source.Stamp)
 	if live.err != nil || err != nil || data != nil || probesRun(t, c) != 5 {
 		t.Fatalf("rebuild should revalidate output and clear lazy details: %q %v", data, err)
 	}
@@ -279,8 +281,8 @@ func TestIndexIncrementalAndLazyMetadata(t *testing.T) {
 	if live.err != nil || live.index[a] != nil || live.index[newSource] == nil || live.tree.stats.done != 0 {
 		t.Fatal("deletion and discovery were not applied")
 	}
-	saved, err := reopen.db.Load(ctx, scopeRoots(c), "")
-	if err != nil || len(saved.Files) != 2 || saved.Files[relativeKey(c.Source, b)].Path == "" {
+	saved, err := reopen.Store().Load(ctx, scanner.Roots(c), "")
+	if err != nil || len(saved.Files) != 2 || saved.Files[filesystem.RelativeKey(c.Source, b)].Path == "" {
 		t.Fatalf("subtree reconciliation changed the sibling room: %+v %v", saved, err)
 	}
 	if _, err := os.Stat(c.DatabaseFile); err != nil {
@@ -306,7 +308,7 @@ func TestScanRecoversUnverifiedOutputsWhenProbeReturns(t *testing.T) {
 	limited := c
 	limited.ResolvedTools = map[string]string{}
 	_, live = scanIndex(t, i, limited, c.Source, false)
-	if live.err != nil || live.index[known].file.Status != "done" || live.index[unknown].file.Status != "blocked" || probesRun(t, c) != 1 {
+	if live.err != nil || fileStatus(*live.index[known].file) != "done" || fileStatus(*live.index[unknown].file) != "blocked" || probesRun(t, c) != 1 {
 		t.Fatalf("limited scan: %+v", live)
 	}
 	cached, live := scanIndex(t, i, c, c.Source, false)
@@ -327,11 +329,11 @@ func TestScanFailurePreservesCacheAndHistoryDoesNotMarkDone(t *testing.T) {
 	if live.err != nil {
 		t.Fatal(live.err)
 	}
-	ids, err := i.db.Queue(ctx, scopeRoots(c), []store.Task{{Path: "a.flv", Parameters: "av1_nvenc"}})
+	ids, err := i.Store().Queue(ctx, scanner.Roots(c), []store.Task{{Path: "a.flv", Parameters: "av1_nvenc"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := i.db.FinishTask(ctx, ids[0], store.Task{Status: "done", OutputSize: 14}); err != nil {
+	if err := i.Store().FinishTask(ctx, ids[0], store.Task{Status: "done", OutputSize: 14}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(b); err != nil {
@@ -343,13 +345,9 @@ func TestScanFailurePreservesCacheAndHistoryDoesNotMarkDone(t *testing.T) {
 	if failure.err == nil || cached.tree.stats.total != 2 || cached.tree.stats.done != 1 {
 		t.Fatalf("failed scan must retain previous tree: %+v, %+v", cached, failure)
 	}
-	snapshot, err := i.db.Load(ctx, scopeRoots(c), "")
+	snapshot, err := i.Store().Load(ctx, scanner.Roots(c), "")
 	if err != nil || len(snapshot.Files) != 2 {
 		t.Fatalf("failed scan must retain rows: %+v %v", snapshot, err)
-	}
-	_, err = walkRecordings(ctx, c, c.Source, store.Snapshot{Volume: "missing NAS mount"}, false, nil, nil)
-	if err != store.ErrVolumeChanged {
-		t.Fatalf("volume change should stop reconciliation: %v", err)
 	}
 	if err := os.Rename(c.Source, c.Source+".offline"); err != nil {
 		t.Fatal(err)
@@ -365,7 +363,7 @@ func TestScanFailurePreservesCacheAndHistoryDoesNotMarkDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, live = scanIndex(t, i, c, c.Source, false)
-	if live.err != nil || live.tree.stats.total != 1 || live.tree.stats.done != 0 || !live.index[a].file.selectable() {
+	if live.err != nil || live.tree.stats.total != 1 || live.tree.stats.done != 0 || !live.index[a].file.Selectable() {
 		t.Fatal("a deleted output must not count as done based on its history")
 	}
 	cached, _ = scanIndex(t, i, c, c.Source, false)
@@ -395,9 +393,6 @@ exit 1
 	if err := os.Chmod(c.Tool("ffmpeg"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.open(); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	requests := []encodeRequest{{path: source}}
 	updates := make(chan taskUpdate, 16)
@@ -417,10 +412,53 @@ done
 	if err != errTaskFailures || cacheErr != nil {
 		t.Fatalf("unexpected encoding result: %v %v", err, cacheErr)
 	}
-	tasks, err := i.db.History(ctx, scopeRoots(c), "a.flv")
+	tasks, err := i.Store().History(ctx, scanner.Roots(c), "a.flv")
 	if err != nil || len(tasks) != 2 || tasks[0].Status != "failed" || !strings.Contains(tasks[0].Error, "intentional encode failure") ||
 		!strings.Contains(tasks[0].Parameters, "faststart") || tasks[0].Started == 0 || tasks[0].End == 0 ||
 		tasks[1].Status != "failed" || tasks[1].Started != 0 || !strings.Contains(tasks[1].Error, "NVENC") {
 		t.Fatalf("unexpected task history: %+v %v", tasks, err)
+	}
+}
+
+func TestInPlacePublicationKeepsNumberedCopiesOutOfSources(t *testing.T) {
+	c, index := testIndex(t)
+	c.Output = c.Source
+	source := filepath.Join(c.Source, "clip.mp4")
+	baseOutput := filepath.Join(c.Source, "clip.nabe.mp4")
+	otherSource := filepath.Join(c.Source, "clip (1).flv")
+	testFile(t, source, "original bytes", 48*time.Hour)
+	testFile(t, baseOutput, "prior encode", 48*time.Hour)
+	testFile(t, otherSource, "another recording", 48*time.Hour)
+	testFile(t, c.Tool("ffmpeg"), `#!/bin/sh
+for output do :; done
+printf '%s' 'new output' > "$output"
+`, 0)
+	if err := os.Chmod(c.Tool("ffmpeg"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := filesystem.Regular(baseOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := encodeRequest{path: source, result: baseOutput, previous: existing}
+	output, _, err := encodeRecording(context.Background(), c, index, request,
+		c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, nil)
+	if err != nil || output != filepath.Join(c.Source, "clip.nabe (1).mp4") {
+		t.Fatalf("numbered output = %q, %v", output, err)
+	}
+	_, live := scanIndex(t, index, c, c.Source, false)
+	if live.err != nil || live.tree.stats.total != 2 || live.tree.stats.done != 1 {
+		t.Fatalf("same-directory scan misplaced a source or output: %+v", live)
+	}
+	file := live.index[output].file
+	if !file.OutputOnly() || file.Selectable() {
+		t.Fatalf("numbered output was treated as another source: %+v", file)
+	}
+	targets, err := availableTargets(c, *file)
+	if err != nil || len(targets) != 1 || targets[0].path != output || targets[0].kind != deleteOutput {
+		t.Fatalf("numbered output had unexpected cleanup targets: %+v, %v", targets, err)
+	}
+	if contents, err := os.ReadFile(source); err != nil || string(contents) != "original bytes" {
+		t.Fatalf("publication touched the source: %s, %v", contents, err)
 	}
 }

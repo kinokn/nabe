@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"nabe/internal/deps"
+	"nabe/internal/filesystem"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -88,7 +89,7 @@ func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) t
 	go func() {
 		defer close(events)
 		if save {
-			lock, err := lockBatch(c)
+			lock, err := filesystem.LockBatch(c.Layout().Temp())
 			if err == nil {
 				err = manager.SavePaths(paths)
 				lock.Close()
@@ -105,13 +106,13 @@ func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) t
 			}
 		}
 		if len(assets) > 0 {
-			if err := installDependencies(ctx, c, manager, assets, publish); err != nil {
+			if err := manager.Install(ctx, assets, publish); err != nil {
 				events <- setupDone{err: err}
 				return
 			}
 			publish(deps.Progress{Stage: "scan"})
 		}
-		report, err := checkDependencies(ctx, manager)
+		report, err := manager.Check(ctx)
 		events <- setupDone{report: report, err: err}
 	}()
 	return waitSetup(events)
@@ -400,7 +401,7 @@ func (m *model) setupContent(width int) []string {
 			lines = append(lines, m.text("setup.no_download"))
 		}
 		for _, asset := range assets {
-			lines = append(lines, m.skin.Accent.Render(asset.Name), asset.Version+"  ·  "+size(asset.Bytes)+"  ·  "+asset.License)
+			lines = append(lines, m.skin.Accent.Render(asset.Name), asset.Version+"  ·  "+FormatSize(asset.Bytes)+"  ·  "+asset.License)
 			wrap(asset.Source)
 			if s.page == setupManual {
 				lines = append(lines, "")
@@ -437,7 +438,7 @@ func (m *model) setupContent(width int) []string {
 			lines = append(lines, m.bar(fraction, min(50, width)),
 				m.text("setup.progress", fraction*100))
 			if p.Stage != "validate" {
-				lines = append(lines, m.skin.Secondary.Render(size(p.Done)+" / "+size(p.Total)))
+				lines = append(lines, m.skin.Secondary.Render(FormatSize(p.Done)+" / "+FormatSize(p.Total)))
 			}
 		}
 	}

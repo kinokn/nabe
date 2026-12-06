@@ -1,8 +1,10 @@
-package app
+package tui
 
 import (
 	"sort"
 	"strings"
+
+	"nabe/internal/recording"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -10,7 +12,7 @@ import (
 )
 
 type fileAction struct {
-	files          []recording
+	files          []recording.Recording
 	cursor, scroll int
 	loading        bool
 	confirm        bool
@@ -151,7 +153,7 @@ func (m *model) actionDialog(width int) (string, []string) {
 		for _, target := range chosen {
 			bytes += target.info.Size()
 		}
-		lines := []string{m.text("actions.delete_summary", len(chosen), size(bytes)), m.text("actions.type_delete_then_press_enter"), a.phrase.View()}
+		lines := []string{m.text("actions.delete_summary", len(chosen), FormatSize(bytes)), m.text("actions.type_delete_then_press_enter"), a.phrase.View()}
 		page := max(1, m.modalPage()-1)
 		paths := m.deletePathLines(width)
 		top := min(a.scroll, max(0, len(paths)-page))
@@ -173,7 +175,7 @@ func (m *model) actionDialog(width int) (string, []string) {
 				mark = "[x]"
 			}
 			label := mark + " " + m.deleteLabel(target.kind) + " "
-			bytes := size(target.info.Size())
+			bytes := FormatSize(target.info.Size())
 			pathWidth := max(1, width-8-ansi.StringWidth(label)-ansi.StringWidth(bytes))
 			path := safe(target.path)
 			if excess := ansi.StringWidth(path) - pathWidth; excess > 0 {

@@ -1,15 +1,17 @@
-package app
+package tui
 
 import (
 	"context"
-	"nabe/internal/config"
-	"nabe/internal/deps"
-	"nabe/internal/i18n"
-	"nabe/internal/store"
-	"nabe/internal/theme"
 	"path/filepath"
 	"sort"
 	"strconv"
+
+	"nabe/internal/config"
+	"nabe/internal/deps"
+	"nabe/internal/filesystem"
+	"nabe/internal/i18n"
+	"nabe/internal/scanner"
+	"nabe/internal/theme"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -54,7 +56,7 @@ type model struct {
 	detail                          detailMsg
 	cancelDetail                    context.CancelFunc
 	detailGeneration                uint64
-	persistence                     *fileIndex
+	persistence                     *scanner.Index
 	dependencyManager               *deps.Manager
 	dependencies                    deps.Report
 	setup                           *setupModel
@@ -124,7 +126,7 @@ func (m *model) initMain() tea.Cmd {
 		first = m.resolveRoot(path, true)
 	}
 	return tea.Batch(first, func() tea.Msg {
-		return mediaCheckMsg{path: path, err: checkMedia(c, path)}
+		return mediaCheckMsg{path: path, err: scanner.CheckMedia(c, path)}
 	})
 }
 
@@ -150,7 +152,7 @@ func (m *model) scanPath(path string, rebuild bool) tea.Cmd {
 	m.cancelScan = cancel
 	results := make(chan scanMsg)
 	m.scan = results
-	go m.persistence.scan(ctx, m.config, path, rebuild, results)
+	go scanDirectory(ctx, m.persistence, m.config, path, rebuild, results)
 	return tea.Batch(waitScan(results), m.spinner.Tick)
 }
 
@@ -203,9 +205,9 @@ func (m *model) anchor() string {
 func (m *model) syncDetail() tea.Cmd {
 	n := m.current()
 	path := ""
-	var stamp store.Stamp
-	if m.persistence != nil && n != nil && n.file != nil && !n.file.outputOnly && (m.wide() || m.focus == detailPanel) {
-		path, stamp = n.path, n.file.fingerprint
+	var stamp filesystem.Stamp
+	if m.persistence != nil && n != nil && n.file != nil && n.file.Source.Present() && (m.wide() || m.focus == detailPanel) {
+		path, stamp = n.path, n.file.Source.Stamp
 	}
 	if m.detail.path == path && m.detail.fingerprint == stamp && m.detail.online == m.scanReady {
 		return nil
@@ -220,7 +222,7 @@ func (m *model) syncDetail() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelDetail = cancel
-	return m.persistence.details(ctx, m.config, *n.file, m.scanReady, m.detailGeneration)
+	return readDetail(ctx, m.persistence, m.config, n.file.Source, m.scanReady, m.detailGeneration)
 }
 
 func (m *model) applyTree(msg scanMsg) {
@@ -233,7 +235,7 @@ func (m *model) applyTree(msg scanMsg) {
 	m.tree, m.index = msg.tree, msg.index
 	for path := range m.selected {
 		n := m.index[path]
-		if n == nil || n.file == nil || !n.file.selectable() {
+		if n == nil || n.file == nil || !n.file.Selectable() {
 			delete(m.selected, path)
 		}
 	}
@@ -248,19 +250,19 @@ func (m *model) applyTree(msg scanMsg) {
 func (m *model) finishScan(msg scanMsg) tea.Cmd {
 	m.cancelScan()
 	m.scan = nil
+	// A scan that overlapped a publication may have an older view of the output.
+	if m.rescanPending || m.scanInvalid {
+		m.rescanPending = false
+		return m.refreshAfterBatch()
+	}
 	if msg.err != nil {
-		if m.tree != nil && m.tree.stats.total > 0 {
+		if m.tree != nil && len(m.tree.children) > 0 {
 			m.notify("status.scan_cached", msg.err)
 		} else {
 			m.notify("status.scan_failed", msg.err)
 		}
 		m.rescanPending = false
 		return m.syncDetail()
-	}
-	// A scan that overlapped a publication may have an older view of the output.
-	if m.rescanPending || m.scanInvalid {
-		m.rescanPending = false
-		return m.refreshAfterBatch()
 	}
 	m.applyTree(msg)
 	m.scanReady = true
@@ -850,8 +852,8 @@ func (m *model) treeKey(key string) {
 			m.confirmEncoding(encodeRequests(paths))
 		} else if paths := m.availablePaths(n.pending); ready && n.file != nil && len(paths) > 0 {
 			m.confirmEncoding(encodeRequests(paths))
-		} else if ready && n.file != nil && n.file.canRedo() {
-			m.confirmEncoding([]encodeRequest{{path: n.path, result: n.file.Output, previous: n.file.outputInfo}})
+		} else if ready && n.file != nil && n.file.CanRedo() {
+			m.confirmEncoding([]encodeRequest{{path: n.path, result: n.file.Output.Path, previous: n.file.Output.Info}})
 		}
 	default:
 		m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
@@ -900,10 +902,10 @@ func (m *model) queueKey(key string) tea.Cmd {
 		if !m.cleanup && (task.status == "failed" || task.status == "interrupted") && m.updates == nil && m.scanReady {
 			n := m.index[path]
 			if task.restored && task.redo {
-				if n != nil && n.file != nil && n.file.canRedo() {
-					m.confirmEncoding([]encodeRequest{{path: path, result: n.file.Output, previous: n.file.outputInfo, codec: task.request.codec}})
+				if n != nil && n.file != nil && n.file.CanRedo() {
+					m.confirmEncoding([]encodeRequest{{path: path, result: n.file.Output.Path, previous: n.file.Output.Info, codec: task.request.codec}})
 				}
-			} else if n != nil && n.file != nil && (n.file.selectable() || (!task.restored && task.request.result != "")) {
+			} else if n != nil && n.file != nil && (n.file.Selectable() || (!task.restored && task.request.result != "")) {
 				m.confirmEncoding([]encodeRequest{task.request})
 			}
 		}

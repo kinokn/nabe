@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"fmt"
@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"nabe/internal/config"
+	"nabe/internal/filesystem"
+	"nabe/internal/recording"
+	"nabe/internal/scanner"
 )
 
 const (
@@ -30,40 +33,44 @@ type deleteResult struct {
 	err     error
 }
 
-func availableTargets(c config.Settings, r recording) ([]deleteTarget, error) {
-	if r.outputOnly {
-		if !config.Contains(c.Output, r.Path) || !isOutputFile(r.Path) || len(r.encoded) != 1 || r.encoded[0].path != r.Path || r.encoded[0].info == nil {
+func availableTargets(c config.Settings, r recording.Recording) ([]deleteTarget, error) {
+	if r.OutputOnly() {
+		if !filesystem.Contains(c.Output, r.Path) || !recording.IsOutput(r.Path) || r.Output.Path != r.Path || r.Output.Info == nil ||
+			(c.Paths().InPlace() && !recording.IsInPlaceOutput(r.Path)) {
 			return nil, fmt.Errorf("invalid output path: %s", r.Path)
 		}
-		info := r.encoded[0].info
-		if err := unchanged(r.Path, info); err != nil {
+		info := r.Output.Info
+		if err := filesystem.Unchanged(r.Path, info); err != nil {
 			return nil, err
 		}
-		mount, err := fileMount(r.Path)
+		mount, err := filesystem.FileMount(r.Path)
 		if err != nil {
 			return nil, err
 		}
 		return []deleteTarget{{kind: deleteOutput, path: r.Path, info: info, mount: mount}}, nil
 	}
-	if !isVideo(r.Path) || !config.Contains(c.Source, r.Path) {
+	if r.DanmakuOnly() {
+		return nil, nil
+	}
+	if !scanner.IsSource(c, r.Path) {
 		return nil, fmt.Errorf("invalid recording path: %s", r.Path)
 	}
-	if err := checkPath(r.Path); err != nil {
+	if err := filesystem.CheckPath(r.Path); err != nil {
 		return nil, err
 	}
-	video, err := regular(r.Path)
+	video, err := filesystem.Regular(r.Path)
 	if err != nil {
 		return nil, err
 	}
-	if r.sourceInfo != nil && (!os.SameFile(video, r.sourceInfo) || fingerprint(video) != fingerprint(r.sourceInfo)) {
+	if r.Source.Info != nil && (!os.SameFile(video, r.Source.Info) || filesystem.Fingerprint(video) != filesystem.Fingerprint(r.Source.Info)) {
 		return nil, fmt.Errorf("recording changed since the scan: %s", r.Path)
 	}
-	xml := stem(r.Path) + ".xml"
-	xmlInfo, xmlErr := optionalFile(xml)
+	xml := filesystem.Stem(r.Path) + ".xml"
+	xmlInfo, xmlErr := filesystem.OptionalFile(xml)
 	cutoff := time.Now().Add(-c.MinimumAge)
 	var list []deleteTarget
 	add := func(kind int, path string, info fs.FileInfo) error {
-		mount, err := fileMount(path)
+		mount, err := filesystem.FileMount(path)
 		if err != nil {
 			return err
 		}
@@ -75,20 +82,20 @@ func availableTargets(c config.Settings, r recording) ([]deleteTarget, error) {
 			return nil, err
 		}
 		if xmlErr == nil && xmlInfo != nil {
-			shared, err := conflictInDirectory(r.Path)
+			shared, err := scanner.ConflictInDirectory(c, r.Path)
 			if err != nil {
 				return nil, err
 			}
-			if !shared {
+			if !shared && r.Danmaku.State != recording.DanmakuConflict {
 				if err := add(deleteXML, xml, xmlInfo); err != nil {
 					return nil, err
 				}
 			}
 		}
 	}
-	outputs := r.encoded
-	if len(outputs) == 0 && r.Output != "" && r.outputInfo != nil {
-		outputs = []encodedFile{{path: r.Output, info: r.outputInfo}}
+	outputs := r.OtherOutputs
+	if r.Output.Present() && r.Output.Info != nil {
+		outputs = append([]recording.File{r.Output.File}, outputs...)
 	}
 	if len(outputs) == 0 {
 		return list, nil
@@ -97,16 +104,16 @@ func availableTargets(c config.Settings, r recording) ([]deleteTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	legacy := legacyOutputs(r.Path, expected)
+	legacy := scanner.LegacyOutputs(r.Path, expected)
 	for _, output := range outputs {
-		if output.path != expected && !slices.Contains(legacy[:], output.path) {
-			return nil, fmt.Errorf("invalid output path: %s", output.path)
+		if output.Path != expected && !slices.Contains(legacy[:], output.Path) {
+			return nil, fmt.Errorf("invalid output path: %s", output.Path)
 		}
-		if err := unchanged(output.path, output.info); err != nil {
+		if err := filesystem.Unchanged(output.Path, output.Info); err != nil {
 			return nil, err
 		}
-		if !os.SameFile(output.info, video) {
-			if err := add(deleteOutput, output.path, output.info); err != nil {
+		if !os.SameFile(output.Info, video) {
+			if err := add(deleteOutput, output.Path, output.Info); err != nil {
 				return nil, err
 			}
 		}
@@ -115,20 +122,20 @@ func availableTargets(c config.Settings, r recording) ([]deleteTarget, error) {
 }
 
 func verifyDeleteTarget(target deleteTarget) error {
-	mount, err := fileMount(target.path)
+	mount, err := filesystem.FileMount(target.path)
 	if err != nil {
 		return err
 	}
 	if mount != target.mount {
 		return fmt.Errorf("filesystem changed while reviewing %s", target.path)
 	}
-	return unchanged(target.path, target.info)
+	return filesystem.Unchanged(target.path, target.info)
 }
 
 // Validate the entire plan under the batch lock before deleting the first file.
 // Leave originals until last so companions remain discoverable after an I/O error.
-func executeCleanup(c config.Settings, files []recording, targets []deleteTarget) ([]deleteResult, error) {
-	lock, err := lockBatch(c)
+func executeCleanup(c config.Settings, files []recording.Recording, targets []deleteTarget) ([]deleteResult, error) {
+	lock, err := filesystem.LockBatch(c.Layout().Temp())
 	if err != nil {
 		return nil, err
 	}

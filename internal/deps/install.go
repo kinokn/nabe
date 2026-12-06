@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"nabe/internal/filesystem"
 	"net/http"
 	"os"
 	"path"
@@ -68,8 +69,12 @@ func (m Manager) active() (map[string]string, error) {
 }
 
 // Install stages immutable binaries and activates all selected assets in one rename.
-// The caller holds the application batch lock until installation finishes.
 func (m Manager) Install(ctx context.Context, assets []Asset, progress func(Progress)) error {
+	lock, err := filesystem.LockBatch(m.Temp)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	client := &http.Client{
 		Timeout: 20 * time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {

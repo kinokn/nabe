@@ -1,11 +1,13 @@
-package app
+package tui
 
 import (
-	"nabe/internal/config"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+
+	"nabe/internal/filesystem"
+	"nabe/internal/recording"
 )
 
 type totals struct {
@@ -13,19 +15,19 @@ type totals struct {
 	input, matchedInput, output int64
 }
 
-func (t *totals) add(f recording) {
+func (t *totals) add(f recording.Recording) {
 	t.total++
-	t.input += f.Size
-	if f.Status == "done" {
+	t.input += f.Source.Stamp.Size
+	if f.Output.Verification == recording.Verified {
 		t.done++
-		t.matchedInput += f.Size
-		t.output += f.OutputSize
+		t.matchedInput += f.Source.Stamp.Size
+		t.output += f.Output.Stamp.Size
 	}
 }
 
 type node struct {
 	path     string
-	file     *recording
+	file     *recording.Recording
 	children []*node
 	parent   *node
 	stats    totals
@@ -37,7 +39,7 @@ type row struct {
 	depth int
 }
 
-func makeTree(directory string, files []recording) (*node, map[string]*node) {
+func makeTree(directory string, files []recording.Recording) (*node, map[string]*node) {
 	root := &node{path: directory}
 	index := map[string]*node{directory: root}
 	var folder func(string) *node
@@ -53,26 +55,30 @@ func makeTree(directory string, files []recording) (*node, map[string]*node) {
 	}
 	for i := range files {
 		f := &files[i]
-		if f.outputOnly {
+		if f.OutputOnly() && !filesystem.Contains(directory, f.Path) {
 			n := &node{path: f.Path, file: f, parent: root}
 			index[f.Path] = n
 			root.children = append(root.children, n)
 			continue
 		}
-		if f.Path == directory || !config.Contains(directory, f.Path) {
+		if f.Path == directory || !filesystem.Contains(directory, f.Path) {
 			continue
 		}
 		parent := folder(filepath.Dir(f.Path))
 		n := &node{path: f.Path, file: f, parent: parent}
-		if f.selectable() {
+		if f.Selectable() {
 			n.pending = []string{f.Path}
 		}
-		n.stats.add(*f)
+		if f.Source.Present() {
+			n.stats.add(*f)
+		}
 		index[f.Path] = n
 		parent.children = append(parent.children, n)
-		for dir := parent; dir != nil; dir = dir.parent {
-			dir.stats.add(*f)
-			dir.pending = append(dir.pending, n.pending...)
+		if f.Source.Present() {
+			for dir := parent; dir != nil; dir = dir.parent {
+				dir.stats.add(*f)
+				dir.pending = append(dir.pending, n.pending...)
+			}
 		}
 	}
 	for _, dir := range index {
@@ -91,8 +97,8 @@ func compactDate(value string) string {
 	return strings.NewReplacer("-", "", "/", "", ".", "").Replace(value)
 }
 
-func matches(file *recording, filter int, terms []string) bool {
-	done := file.Status == "done" || file.outputOnly
+func matches(file *recording.Recording, filter int, terms []string) bool {
+	done := file.Output.Verification == recording.Verified || file.OutputOnly()
 	if (filter == 1 && !done) || (filter == 2 && done) {
 		return false
 	}
@@ -161,15 +167,17 @@ func (n *node) publish(output string, bytes int64) {
 	if n == nil || n.file == nil {
 		return
 	}
-	wasDone, delta := n.file.Status == "done", bytes
+	wasDone, delta := n.file.Output.Verification == recording.Verified, bytes
 	if wasDone {
-		delta -= n.file.OutputSize
+		delta -= n.file.Output.Stamp.Size
 	}
-	n.file.Status, n.file.Output, n.file.OutputSize = "done", output, bytes
+	n.file.Output = recording.Output{
+		File: recording.File{Path: output, Stamp: filesystem.Stamp{Size: bytes}}, Verification: recording.Verified,
+	}
 	for parent := n; parent != nil; parent = parent.parent {
 		if !wasDone {
 			parent.stats.done++
-			parent.stats.matchedInput += n.file.Size
+			parent.stats.matchedInput += n.file.Source.Stamp.Size
 		}
 		parent.stats.output += delta
 		if index := slices.Index(parent.pending, n.path); index >= 0 {
