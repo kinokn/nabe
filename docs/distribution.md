@@ -7,8 +7,8 @@ Nabe 使用 MIT 许可证，版权记录见 `LICENSE`。公开仓库前，确认
 
 ## 轻量便携包
 
-1. 在 GitHub 仓库的 **Settings → Releases** 启用发行不可变性。为 `main` 要求 PR 和 `Linux checks` 通过，并为 `v*` 标签限制修改和删除。启用后发布的归档及关联标签由 GitHub 保护。[GitHub 发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
-2. 从通过 CI 且完成下方实机验收的 `main` 提交创建带注释的版本标签，例如 `git tag -a v0.1.0 -m 'Nabe v0.1.0' <已验收提交>`，然后推送该标签。GitHub Actions 校验标签与提交，生成 Linux amd64 便携归档、单包 SHA256 和 GitHub Release Notes。
+1. 启用正式发行工作流前，在 GitHub 仓库的 **Settings → Releases** 启用发行不可变性，并为 `v*` 标签限制修改和删除。启用后发布的归档及关联标签由 GitHub 保护。[GitHub 发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+2. 从通过完整检查且完成下方实机验收的 `main` 提交创建带注释的版本标签，例如 `git tag -a v0.1.0 -m 'Nabe v0.1.0' <已验收提交>`，然后推送该标签。GitHub Actions 校验标签与提交，生成 Linux amd64 便携归档、单包 SHA256 和 GitHub Release Notes。
 3. 如需本地复核，在指向标签且干净的工作区运行 `bash scripts/docker.sh make release VERSION=0.1.0`。`dist/` 同时保留单包 SHA256 及总表 `SHA256SUMS`。GitHub Release 附带单包 SHA256。下载后用 `sha256sum -c nabe-v0.1.0-linux-amd64.tar.gz.sha256` 校验。
 
 本地构建遇到同版本归档或校验文件会失败。发布工作流遇到现有同标签的 Release 或草稿会失败。上传中断时，维护者检查草稿和资产状态后处理。已发布版本如需修正应使用新版本标签。
