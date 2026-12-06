@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd -- "$repo"
+mode=${1:-}
+bin_files=(ffmpeg ffprobe DanmakuFactory)
+docs=(LICENSE README.md THIRD_PARTY_NOTICES.md VERSION BUILD-INFO docs/distribution.md)
+notices=(README.md Go-dependencies.txt FFmpeg-GPL-3.0.txt DanmakuFactory-MIT.txt dependencies.lock)
+dirs=(bin conf data docs fonts logs tmp licenses)
+
+assert_disposable() {
+    local root=$1 file relative
+    [[ -e "$root" || -L "$root" ]] || return 0
+    if [[ -d "$root" && ! -L "$root" ]]; then
+        find "$root" -mindepth 1 -print0 | while IFS= read -r -d '' file; do
+            relative=${file#"$root/"}
+            case "$relative" in
+                bin|conf|data|docs|fonts|logs|tmp|licenses)
+                    [[ -d "$file" && ! -L "$file" ]] && continue ;;
+                nabe|LICENSE|README.md|THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|docs/distribution.md|licenses/README.md|licenses/Nabe.txt|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|licenses/DanmakuFactory-MIT.txt|licenses/dependencies.lock)
+                    [[ -f "$file" && ! -L "$file" ]] && continue ;;
+            esac
+            printf 'Package contains runtime files or unexpected paths. Preserve them before replacing %s.\n' "$root" >&2
+            return 1
+        done
+        return $?
+    fi
+    printf 'Unexpected package path %s\n' "$root" >&2
+    return 1
+}
+
+if [[ "$mode" == clean ]]; then
+    if [[ -d build ]]; then
+        exec 9>build/package.lock
+        flock -x 9
+        assert_disposable build/package/nabe
+        assert_disposable build/offline/nabe
+        rm -rf -- build/package/nabe build/offline/nabe
+        rm -f -- build/bin/nabe build/bin/nabe.exe
+        rmdir --ignore-fail-on-non-empty build/bin build/package build/offline 2>/dev/null || true
+    fi
+    exit
+fi
+
+if [[ "${GOOS:-linux}/${GOARCH:-amd64}" != linux/amd64 || $(uname -sm) != 'Linux x86_64' ]]; then
+    printf 'Portable packages require Linux amd64.\n' >&2
+    exit 1
+fi
+
+mkdir -p -- build
+work=$(mktemp -d "$repo/build/package.XXXXXXXX")
+publish=
+trap 'rm -rf -- "$work"; if [[ -n "$publish" ]]; then rm -rf -- "$publish"; fi' EXIT
+epoch=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}
+
+stage() {
+    local root=$1 dependency_dir tool notice expected actual build toolchain manifest
+    mkdir -p -- "$root"/{bin,docs,licenses}
+    mkdir -m 0700 -- "$root"/{conf,data,fonts,logs,tmp}
+    install -m 0755 -- build/bin/nabe "$root/nabe"
+    if [[ "$mode" == offline ]]; then
+        dependency_dir=$(realpath -m -- "${NABE_DEPENDENCY_DIR:-$repo/bin}")
+        for tool in "${bin_files[@]}"; do
+            install -m 0755 -- "$dependency_dir/$tool" "$root/bin/$tool"
+        done
+    fi
+    install -m 0644 -- configs/nabe.example.toml "$root/conf/"
+    install -m 0644 -- LICENSE README.md THIRD_PARTY_NOTICES.md "$root/"
+    install -m 0644 -- docs/distribution.md "$root/docs/"
+    for notice in "${notices[@]}"; do
+        [[ "$notice" == dependencies.lock ]] && continue
+        install -m 0644 -- "licenses/$notice" "$root/licenses/"
+    done
+    install -m 0644 -- third_party/dependencies.lock "$root/licenses/dependencies.lock"
+    printf '%s\n' "${VERSION:-dev}" > "$root/VERSION"
+    build=$("$root/nabe" --version)
+    toolchain=$("${GO:-go}" version -m "$root/nabe")
+    manifest=$(sha256sum -- third_party/dependencies.lock)
+    printf '%s\ntoolchain=%s\nsource_date_epoch=%s\ndependency_lock_sha256=%s\nbundle=%s\n' \
+        "$build" "$(awk 'NR==1 {print $NF}' <<< "$toolchain")" "$epoch" "${manifest%% *}" "$mode" > "$root/BUILD-INFO"
+    if [[ "$mode" == offline ]]; then
+        (cd -- "$root" && sha256sum -- "${bin_files[@]/#/bin/}") >> "$root/BUILD-INFO"
+    fi
+    expected=$(awk -F'|' '/^\| `/ && $5 ~ /Linux/ {gsub(/[` ]/, "", $2); gsub(/[` ]/, "", $3); print $2, $3}' THIRD_PARTY_NOTICES.md | LC_ALL=C sort)
+    actual=$(awk '$1 == "dep" {print $2, $3}' <<< "$toolchain" | LC_ALL=C sort)
+    if [[ "$expected" != "$actual" ]] || grep -q '^[[:space:]]*=>' <<< "$toolchain"; then
+        printf 'Linked modules differ from the Linux license audit in THIRD_PARTY_NOTICES.md.\n' >&2
+        diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
+        exit 1
+    fi
+}
+
+smoke() {
+    local root=$1 bundle=$2 file sample="$work/isolated/nabe"
+    [[ -f "$root/nabe" && ! -L "$root/nabe" && -x "$root/nabe" ]]
+    for file in "${docs[@]}" conf/nabe.example.toml "${notices[@]/#/licenses/}"; do
+        [[ -f "$root/$file" && ! -L "$root/$file" ]]
+    done
+    for file in "${dirs[@]}"; do
+        [[ -d "$root/$file" && ! -L "$root/$file" ]]
+    done
+    for file in data fonts logs tmp; do
+        [[ -z $(ls -A -- "$root/$file") ]]
+    done
+    [[ ! -e "$root/conf/nabe.toml" && $(cat "$root/VERSION") == "${VERSION:-dev}" ]]
+    if [[ "$bundle" == offline ]]; then
+        for file in "${bin_files[@]}"; do
+            [[ -f "$root/bin/$file" && ! -L "$root/bin/$file" && -x "$root/bin/$file" ]]
+        done
+    else
+        [[ -z $(ls -A -- "$root/bin") ]]
+    fi
+    mkdir -p -- "$work/isolated" "$work/other-cwd"
+    cp -a --reflink=auto -- "$root" "$sample"
+    mkdir -- "$sample/input"
+    (
+        cd -- "$work/other-cwd"
+        [[ $(env -i PATH= "$sample/nabe" --version) == "nabe ${VERSION:-dev} (commit "*", linux/amd64)" ]]
+        if [[ "$bundle" == offline ]]; then
+            env -i PATH= "$sample/nabe" --check
+            [[ -s "$sample/data/nabe.db" ]]
+        else
+            local report
+            if report=$(env -i PATH= "$sample/nabe" setup --rescan 2>&1); then
+                printf 'An empty portable package unexpectedly found dependencies.\n' >&2
+                exit 1
+            fi
+            [[ "$report" == *"3 dependencies unavailable"* ]]
+            env -i PATH= "$sample/nabe" setup --manual > "$work/manual.txt"
+            [[ -s "$work/manual.txt" ]]
+        fi
+        cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
+    )
+    printf 'Portable smoke test passed (%s).\n' "$bundle"
+}
+
+archive_stage() {
+    local output=$1
+    tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - nabe |
+        gzip -n > "$output"
+    tar -tzf "$output" >/dev/null
+}
+
+case "$mode" in
+    package|offline)
+        stage "$work/nabe"
+        if [[ "$mode" == offline ]]; then
+            destination=build/offline
+            smoke "$work/nabe" offline
+            archive="nabe-v${VERSION:-dev}-linux-amd64-personal-offline.tar.gz"
+            archive_stage "$work/$archive"
+        else
+            destination=build/package
+        fi
+        mkdir -p -- "$destination"
+        exec 9>build/package.lock
+        flock -x 9
+        assert_disposable "$destination/nabe"
+        rm -rf -- "$destination/nabe"
+        mv -T -- "$work/nabe" "$destination/nabe"
+        if [[ "$mode" == offline ]]; then
+            mv -fT -- "$work/$archive" "$destination/$archive"
+            printf 'Personal offline archive written to %s/%s\n' "$destination" "$archive"
+        fi
+        printf 'Package assembled in %s/nabe\n' "$destination"
+        ;;
+    smoke-test)
+        exec 9>build/package.lock
+        flock -s 9
+        smoke "$repo/build/package/nabe" lightweight
+        ;;
+    release|preview)
+        stage "$work/nabe"
+        smoke "$work/nabe" lightweight
+        archive="nabe-v$VERSION-linux-amd64.tar.gz"
+        destination=dist
+        if [[ "$mode" == preview ]]; then
+            archive="nabe-v$VERSION-linux-amd64-preview.tar.gz"
+            destination=dist/preview
+        else
+            bash scripts/build.sh validate-release >/dev/null
+            grep -Fx "nabe $VERSION (commit $(git rev-parse HEAD), linux/amd64)" "$work/nabe/BUILD-INFO" >/dev/null
+        fi
+        mkdir -p -- "$destination"
+        publish=$(mktemp -d "$repo/$destination/.release.XXXXXXXX")
+        archive_stage "$publish/$archive"
+        (
+            cd -- "$destination"
+            flock -x 9
+            shopt -s nullglob
+            # Preserve checksums only for other verified archives from this packaging mode.
+            {
+                for existing in nabe-v*-linux-amd64*.tar.gz; do
+                    if [[ "$existing" != "$archive" && -f "$existing.sha256" ]]; then
+                        cat -- "$existing.sha256"
+                    fi
+                done
+                (cd -- "$publish" && sha256sum -- "$archive")
+            } | LC_ALL=C sort -k2 > "$publish/SHA256SUMS"
+            (cd -- "$publish" && sha256sum -- "$archive") > "$publish/$archive.sha256"
+            mv -fT -- "$publish/$archive" "$archive"
+            mv -fT -- "$publish/$archive.sha256" "$archive.sha256"
+            mv -fT -- "$publish/SHA256SUMS" SHA256SUMS
+        ) 9>"$destination/.release.lock"
+        printf 'Archive written to %s/%s\n' "$destination" "$archive"
+        ;;
+    *) exit 2 ;;
+esac

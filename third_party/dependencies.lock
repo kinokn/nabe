@@ -1,0 +1,37 @@
+{
+  "assets": [
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg + ffprobe",
+      "version": "n8.1.4-3-gdda796fddf-20261205",
+      "platform": "linux/amd64",
+      "source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-05-12-43",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/ffmpeg-n8.1.4-3-gdda796fddf-linux64-gpl-8.1.tar.xz",
+      "sha256": "5446e62ad55b2c371daac107e4f0a9cdcd39226926e646283612d39b92c78f54",
+      "bytes": 62483652,
+      "archive": "tar.xz",
+      "license": "GPL-3.0-or-later",
+      "files": [
+        {"name": "ffmpeg", "member": "ffmpeg-n8.1.4-3-gdda796fddf-linux64-gpl-8.1/bin/ffmpeg", "bytes": 175572496, "sha256": "26d0da0b4aea993ede25d8607aa88700ebad87f97caceabacabd9cea0d8a2f09"},
+        {"name": "ffprobe", "member": "ffmpeg-n8.1.4-3-gdda796fddf-linux64-gpl-8.1/bin/ffprobe", "bytes": 175338960, "sha256": "1b4e439207dd711e986bc30d5196d5e998d262bf0d673e947ab379b649a60636"}
+      ]
+    },
+    {
+      "id": "danmaku",
+      "name": "DanmakuFactory",
+      "version": "1.70 CLI (1c575c6)",
+      "platform": "linux/amd64",
+      "source": "https://github.com/hihkm/DanmakuFactory/tree/1c575c6cda49d32457fd3d7436c722c8999c0633",
+      "url": "https://api.github.com/repos/hihkm/DanmakuFactory/releases/assets/471245242",
+      "accept": "application/octet-stream",
+      "fallback_url": "https://github.com/hihkm/DanmakuFactory/releases/download/dev/DanmakuFactory-dev-linux-x86_64-CLI.tar.gz",
+      "sha256": "a7c50a5d1173c4489c0810eb010ed4d180cfa72bb9846f5ba31d69b4be725e19",
+      "bytes": 300698,
+      "archive": "tar.gz",
+      "license": "MIT",
+      "files": [
+        {"name": "DanmakuFactory", "member": "./DanmakuFactory", "bytes": 751848, "sha256": "5349c59b3496c8541ee428cd24c7dd234153bda6dacf2c1f3ccd187ddc32ac5b"}
+      ]
+    }
+  ]
+}
