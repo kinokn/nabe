@@ -5,10 +5,12 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo"
 mode=${1:-}
 bin_files=(ffmpeg ffprobe DanmakuFactory)
-user_docs=(docs/distribution.md docs/usage.md)
-docs=(LICENSE README.md THIRD_PARTY_NOTICES.md VERSION BUILD-INFO "${user_docs[@]}")
-notices=(README.md Go-dependencies.txt FFmpeg-GPL-3.0.txt DanmakuFactory-MIT.txt dependencies.lock)
-dirs=(bin conf data docs fonts logs tmp licenses)
+notice=licenses/THIRD_PARTY_NOTICES.md
+license_files=("$notice" licenses/Go-dependencies.txt licenses/FFmpeg-GPL-3.0.txt licenses/DanmakuFactory-MIT.txt)
+build_info=metadata/BUILD-INFO
+packaged_lock=metadata/dependencies.lock
+package_files=(README.md LICENSE conf/nabe.example.toml "${license_files[@]}" "$build_info" "$packaged_lock")
+dirs=(bin conf data fonts logs tmp licenses metadata)
 
 assert_disposable() {
     local root=$1 file relative
@@ -17,9 +19,15 @@ assert_disposable() {
         find "$root" -mindepth 1 -print0 | while IFS= read -r -d '' file; do
             relative=${file#"$root/"}
             case "$relative" in
-                bin|conf|data|docs|fonts|logs|tmp|licenses)
+                bin|conf|data|fonts|logs|tmp|licenses|metadata|docs)
                     [[ -d "$file" && ! -L "$file" ]] && continue ;;
-                nabe|LICENSE|README.md|THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|docs/distribution.md|docs/usage.md|licenses/README.md|licenses/Nabe.txt|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|licenses/DanmakuFactory-MIT.txt|licenses/dependencies.lock)
+                nabe|LICENSE|README.md|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|\
+                licenses/THIRD_PARTY_NOTICES.md|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|\
+                licenses/DanmakuFactory-MIT.txt|metadata/BUILD-INFO|metadata/dependencies.lock)
+                    [[ -f "$file" && ! -L "$file" ]] && continue ;;
+                # Accept only the known files from older staging layouts.
+                THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|docs/distribution.md|docs/usage.md|\
+                licenses/README.md|licenses/Nabe.txt|licenses/dependencies.lock)
                     [[ -f "$file" && ! -L "$file" ]] && continue ;;
             esac
             printf 'Package contains runtime files or unexpected paths. Preserve them before replacing %s.\n' "$root" >&2
@@ -57,8 +65,8 @@ trap 'rm -rf -- "$work"; if [[ -n "$publish" ]]; then rm -rf -- "$publish"; fi' 
 epoch=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}
 
 stage() {
-    local root=$1 dependency_dir tool notice expected actual build toolchain manifest
-    mkdir -p -- "$root"/{bin,docs,licenses}
+    local root=$1 dependency_dir tool expected actual build toolchain manifest
+    mkdir -p -- "$root"/{bin,licenses,metadata}
     mkdir -m 0700 -- "$root"/{conf,data,fonts,logs,tmp}
     install -m 0755 -- build/bin/nabe "$root/nabe"
     if [[ "$mode" == offline ]]; then
@@ -68,34 +76,29 @@ stage() {
         done
     fi
     install -m 0644 -- configs/nabe.example.toml "$root/conf/"
-    install -m 0644 -- LICENSE README.md THIRD_PARTY_NOTICES.md "$root/"
-    install -m 0644 -- "${user_docs[@]}" "$root/docs/"
-    for notice in "${notices[@]}"; do
-        [[ "$notice" == dependencies.lock ]] && continue
-        install -m 0644 -- "licenses/$notice" "$root/licenses/"
-    done
-    install -m 0644 -- third_party/dependencies.lock "$root/licenses/dependencies.lock"
-    printf '%s\n' "${VERSION:-dev}" > "$root/VERSION"
+    install -m 0644 -- LICENSE README.md "$root/"
+    install -m 0644 -- "${license_files[@]}" "$root/licenses/"
+    install -m 0644 -- third_party/dependencies.lock "$root/$packaged_lock"
     build=$("$root/nabe" --version)
     toolchain=$("${GO:-go}" version -m "$root/nabe")
-    manifest=$(sha256sum -- third_party/dependencies.lock)
+    manifest=$(sha256sum -- "$root/$packaged_lock")
     printf '%s\ntoolchain=%s\nsource_date_epoch=%s\ndependency_lock_sha256=%s\nbundle=%s\n' \
-        "$build" "$(awk 'NR==1 {print $NF}' <<< "$toolchain")" "$epoch" "${manifest%% *}" "$mode" > "$root/BUILD-INFO"
+        "$build" "$(awk 'NR==1 {print $NF}' <<< "$toolchain")" "$epoch" "${manifest%% *}" "$mode" > "$root/$build_info"
     if [[ "$mode" == offline ]]; then
-        (cd -- "$root" && sha256sum -- "${bin_files[@]/#/bin/}") >> "$root/BUILD-INFO"
+        (cd -- "$root" && sha256sum -- "${bin_files[@]/#/bin/}") >> "$root/$build_info"
     fi
-    expected=$(awk -F'|' '/^\| `/ && $5 ~ /Linux/ {gsub(/[` ]/, "", $2); gsub(/[` ]/, "", $3); print $2, $3}' THIRD_PARTY_NOTICES.md | LC_ALL=C sort)
+    expected=$(awk -F'|' '/^\| `/ && $5 ~ /Linux/ {gsub(/[` ]/, "", $2); gsub(/[` ]/, "", $3); print $2, $3}' "$notice" | LC_ALL=C sort)
     actual=$(awk '$1 == "dep" {print $2, $3}' <<< "$toolchain" | LC_ALL=C sort)
     if [[ "$expected" != "$actual" ]] || grep -q '^[[:space:]]*=>' <<< "$toolchain"; then
-        printf 'Linked modules differ from the Linux license audit in THIRD_PARTY_NOTICES.md.\n' >&2
+        printf 'Linked modules differ from the Linux license audit in %s.\n' "$notice" >&2
         diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
         exit 1
     fi
 }
 
 smoke() {
-    local root=$1 bundle=$2 file actual expected sample="$work/isolated/nabe"
-    local paths=(nabe "${docs[@]}" conf/nabe.example.toml "${notices[@]/#/licenses/}" "${dirs[@]}")
+    local root=$1 bundle=$2 file actual expected manifest build version sample="$work/isolated/nabe"
+    local paths=(nabe "${package_files[@]}" "${dirs[@]}")
     if [[ "$bundle" == offline ]]; then
         paths+=("${bin_files[@]/#/bin/}")
     fi
@@ -107,24 +110,31 @@ smoke() {
         exit 1
     fi
     [[ -f "$root/nabe" && ! -L "$root/nabe" && -x "$root/nabe" ]]
-    for file in "${docs[@]}" conf/nabe.example.toml "${notices[@]/#/licenses/}"; do
+    for file in "${package_files[@]}"; do
         [[ -f "$root/$file" && ! -L "$root/$file" ]]
     done
     for file in "${dirs[@]}"; do
         [[ -d "$root/$file" && ! -L "$root/$file" ]]
     done
-    [[ $(cat "$root/VERSION") == "${VERSION:-dev}" ]]
+    IFS= read -r build < "$root/$build_info"
+    grep -Fx "bundle=$bundle" "$root/$build_info" >/dev/null
+    cmp -- third_party/dependencies.lock "$root/$packaged_lock"
+    manifest=$(sha256sum -- "$root/$packaged_lock")
+    grep -Fx "dependency_lock_sha256=${manifest%% *}" "$root/$build_info" >/dev/null
     if [[ "$bundle" == offline ]]; then
         for file in "${bin_files[@]}"; do
             [[ -f "$root/bin/$file" && ! -L "$root/bin/$file" && -x "$root/bin/$file" ]]
         done
+        actual=$(cd -- "$root" && sha256sum -- "${bin_files[@]/#/bin/}")
+        [[ $(tail -n +6 -- "$root/$build_info") == "$actual" ]]
     fi
     mkdir -p -- "$work/isolated" "$work/other-cwd"
     cp -a --reflink=auto -- "$root" "$sample"
     mkdir -- "$sample/input"
     (
         cd -- "$work/other-cwd"
-        [[ $(env -i PATH= "$sample/nabe" --version) == "nabe ${VERSION:-dev} (commit "*", linux/amd64)" ]]
+        version=$(env -i PATH= "$sample/nabe" --version)
+        [[ "$version" == "$build" && "$version" == "nabe ${VERSION:-dev} (commit "*", linux/amd64)" ]]
         if [[ "$bundle" == offline ]]; then
             env -i PATH= "$sample/nabe" --check
             [[ -s "$sample/data/nabe.db" ]]
@@ -184,7 +194,7 @@ case "$mode" in
     smoke-test)
         exec 9>build/package.lock
         flock -s 9
-        smoke "$repo/build/package/nabe" lightweight
+        smoke "$repo/build/package/nabe" package
         ;;
     release|preview)
         stage "$work/nabe"
@@ -196,12 +206,12 @@ case "$mode" in
             destination=dist/preview
         else
             bash scripts/build.sh validate-release >/dev/null
-            grep -Fx "nabe $VERSION (commit $(git rev-parse HEAD), linux/amd64)" "$work/nabe/BUILD-INFO" >/dev/null
+            grep -Fx "nabe $VERSION (commit $(git rev-parse HEAD), linux/amd64)" "$work/nabe/$build_info" >/dev/null
         fi
         mkdir -p -- "$destination"
         publish=$(mktemp -d "$repo/$destination/.release.XXXXXXXX")
         archive_stage "$publish/$archive"
-        smoke_archive "$publish/$archive" lightweight
+        smoke_archive "$publish/$archive" "$mode"
         (cd -- "$publish" && sha256sum -- "$archive" > "$archive.sha256" && sha256sum --check "$archive.sha256")
         (
             cd -- "$destination"

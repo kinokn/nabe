@@ -1,35 +1,28 @@
 # Nabe 发行与分发
 
-Nabe 使用 MIT 许可证，版权记录见 `LICENSE`。公开仓库前，确认 Git 历史不包含不宜公开的信息。
-现有个人配置使用被 Git 忽略的 `nabe.local.conf` 或 `.dev/conf/nabe.toml`。
-公开示例仅使用通用值。若曾将密码或 Token 提交到 Git，应撤销或轮换。
-从当前工作区删除文件无法删除旧提交中的内容。
-
 ## 轻量便携包
 
 1. 启用正式发行工作流前，在 GitHub 仓库的 **Settings → Releases** 启用发行不可变性，并为 `v*` 标签限制修改和删除。启用后发布的归档及关联标签由 GitHub 保护。[GitHub 发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
 2. 从通过完整检查且完成下方实机验收的 `main` 提交创建带注释的版本标签，例如 `git tag -a v0.1.0 -m 'Nabe v0.1.0' <已验收提交>`，然后推送该标签。GitHub Actions 校验标签与提交，生成 Linux amd64 便携归档、单包 SHA256 和 GitHub Release Notes。
-3. 如需本地复核，在指向标签且干净的工作区运行 `bash scripts/docker.sh make release VERSION=0.1.0`。`dist/` 同时保留单包 SHA256 及总表 `SHA256SUMS`。GitHub Release 附带单包 SHA256。下载后用 `sha256sum -c nabe-v0.1.0-linux-amd64.tar.gz.sha256` 校验。
+3. 如需本地复核，在指向标签且干净的工作区运行 `bash scripts/docker.sh make release VERSION=0.1.0`。`dist/` 保留归档、各归档的 `.sha256` 文件和总表 `SHA256SUMS`。
 
 本地构建遇到同版本归档或校验文件会失败。发布工作流遇到现有同标签的 Release 或草稿会失败。上传中断时，维护者检查草稿和资产状态后处理。已发布版本如需修正应使用新版本标签。
 
 版本含构建元数据时，归档文件名用 `_` 表示 SemVer 中的 `+`，使下载后的文件名与校验文件一致。标签和程序版本保留原始 SemVer。[GitHub 发行资产说明](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
 
-`make preview` 生成带 `-preview` 文件名的验证用产物。预览包的 `BUILD-INFO` 记录 Git 提交和工作区状态，可用于验收尚未提交的修改。
+`bash scripts/docker.sh make preview VERSION=0.0.0-local` 运行完整检查，在 `dist/preview/` 生成带 `-preview` 的归档。预览可用于验收尚未提交的修改。
 
-归档使用 Git 提交时间或传入的 `SOURCE_DATE_EPOCH`，统一归档所有者并固定排序。
-打包时将链接的模块与第三方声明核对，再解压最终归档核对完整文件清单，从不同工作目录以空 PATH 执行冒烟检查。便携包的 `bin/` 为空。发布流程附带许可证、依赖锁和构建信息。
-模块版本变动时依据 Go 包依赖和模块实际许可证更新清单与正文。
+## 包内文件与校验
+
+发行包使用根目录的 [README](../README.md) 作为用户说明。根目录的 `LICENSE` 是 Nabe 的许可证，第三方声明和完整许可证文本在 `licenses/`。便携包保留配置样例及空运行子目录，媒体工具可在首次启动时安装。
+
+`metadata/BUILD-INFO` 记录程序版本、Git 提交（含脏工作区标记）、平台、Go 工具链、归档时间戳、打包模式及 `metadata/dependencies.lock` 的 SHA256。个人离线包另外记录实际随包的可执行工具哈希。
+
+归档使用 Git 提交时间或传入的 `SOURCE_DATE_EPOCH`，统一归档所有者并固定排序。打包时将链接的模块与第三方声明核对。冒烟测试从最终归档解包，核对文件清单、版本和依赖锁，从不同工作目录以空 PATH 验证便携启动。模块版本变动时按实际链接依赖和上游许可证更新清单及全文。
 
 ## 个人完整包
 
-将现有工具放在仓库 `bin/`，或设置 `NABE_DEPENDENCY_DIR` 指向容器内的工具目录。
-`bash scripts/docker.sh make package-offline` 会验证三个工具，解压归档执行离线冒烟检查，在 `build/offline/` 输出完整目录和归档。该包用于个人使用。
-包含当前 GPL FFmpeg 的包在公开发行前需要备齐相应源码与分发材料。
-许可证判定、具体上游来源和字体条款见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
-
-自动安装将已校验的一组工具放进 `bin/.nabe-tools.*`，验证完所有选中组件后统一切换使用路径。
-成功切换后保留旧的工具目录，已运行的进程仍可访问先前的路径。
+依照 [开发与测试](development.md) 提供现有媒体工具，再运行 `bash scripts/docker.sh make package-offline`。该命令验证三个工具，解压归档执行离线检查，在 `build/offline/` 输出目录和归档。该包用于个人使用。FFmpeg 的公开分发要求、上游来源和字体条款见 [第三方声明](../licenses/THIRD_PARTY_NOTICES.md)。
 
 ## 发布前实机验收
 

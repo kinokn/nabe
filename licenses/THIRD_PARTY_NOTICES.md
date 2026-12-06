@@ -1,18 +1,18 @@
 # Nabe third-party notices
 
-Nabe's application code is offered under the MIT terms in [LICENSE](LICENSE).
+Nabe's application code is offered under the MIT terms in [LICENSE](../LICENSE).
 
 ## External media tools
 
 | Component | Verified upstream asset and license | Invocation |
 | --- | --- | --- |
-| FFmpeg and ffprobe | `n8.1.4-3-gdda796fddf-20261205`, Linux amd64 GPL static build. Both executables match the published archive byte for byte and report GPL-3.0-or-later with `--enable-gpl --enable-version3`. [Build release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-05-12-43) · [FFmpeg license guidance](https://ffmpeg.org/legal.html) · [GPL text](licenses/FFmpeg-GPL-3.0.txt) | Separate executables |
-| DanmakuFactory | `1.70 CLI`, upstream Linux amd64 asset 471245242, automated build from commit `1c575c6cda49d32457fd3d7436c722c8999c0633`. The executable matches the previously used local tool byte for byte. MIT license at the exact source commit. [Upstream artifact](https://api.github.com/repos/hihkm/DanmakuFactory/releases/assets/471245242) · [Source and license](https://raw.githubusercontent.com/hihkm/DanmakuFactory/1c575c6cda49d32457fd3d7436c722c8999c0633/LICENSE) · [MIT text](licenses/DanmakuFactory-MIT.txt) | Separate executable |
+| FFmpeg and ffprobe | `n8.1.4-3-gdda796fddf-20261205`, Linux amd64 GPL static build. Both executables match the published archive byte for byte and report GPL-3.0-or-later with `--enable-gpl --enable-version3`. [Build release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-05-12-43) · [FFmpeg license guidance](https://ffmpeg.org/legal.html) · [GPL text](FFmpeg-GPL-3.0.txt) | Separate executables |
+| DanmakuFactory | `1.70 CLI`, upstream Linux amd64 asset 471245242, automated build from commit `1c575c6cda49d32457fd3d7436c722c8999c0633`. The executable matches the previously used local tool byte for byte. MIT license at the exact source commit. [Upstream artifact](https://api.github.com/repos/hihkm/DanmakuFactory/releases/assets/471245242) · [Source and license](https://raw.githubusercontent.com/hihkm/DanmakuFactory/1c575c6cda49d32457fd3d7436c722c8999c0633/LICENSE) · [MIT text](DanmakuFactory-MIT.txt) | Separate executable |
 
 The release has an empty `bin/` directory. Setup fetches external tools directly
 from upstream and verifies the archives and extracted files against
-[dependencies.lock](third_party/dependencies.lock). In the package the lock is
-at `licenses/dependencies.lock`. The DanmakuFactory asset-ID URL identifies the
+`third_party/dependencies.lock` in the source tree. The package includes a copy
+at `metadata/dependencies.lock`. The DanmakuFactory asset-ID URL identifies the
 specific upload. The upstream browser download is a fallback for API limits
 and must pass the same pinned hash.
 
@@ -26,7 +26,7 @@ libraries, as well as the applicable notices and a GPL-compliant distribution
 method. The verified upstream build archive and full accompanying source
 materials are different deliverables. [GPL version 3, section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6)
 
-If a personal bundle uses different compatible builds, `BUILD-INFO` records
+If a personal bundle uses different compatible builds, `metadata/BUILD-INFO` records
 the actual executable hashes. The external license rows above cover the
 assets in the lock.
 
@@ -41,8 +41,8 @@ The inventory covers Go 1.24.13 builds of Nabe for Linux amd64 and the Windows
 amd64 cross-build. It comes from `CGO_ENABLED=0 go list -deps` and is checked
 against the Linux binary's module information during packaging. The Go
 standard library uses BSD-3-Clause terms with Go's patent grant. Copyright
-notices, upstream license text and bundled SQLite, musl and netdb materials
-appear in [Go-dependencies.txt](licenses/Go-dependencies.txt).
+notices, upstream license text, Go runtime terms and bundled SQLite, musl and
+netdb materials appear in [Go-dependencies.txt](Go-dependencies.txt).
 
 Windows is cross-build-only. The pinned `go-localereader` README declares MIT,
 and the tagged module lacks a license file. Upstream includes the MIT text on

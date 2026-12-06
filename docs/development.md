@@ -9,7 +9,7 @@
 | `bash scripts/docker.sh make fmt` | 格式化 Go 源码。 |
 | `bash scripts/docker.sh make check build` | 检查格式、Shell 语法及 Git 路径，运行 go vet、覆盖率与 race detector，构建 Linux 二进制。 |
 | `bash scripts/docker.sh make build GOOS=windows GOARCH=amd64` | Windows amd64 交叉构建。 |
-| `bash scripts/docker.sh make preview VERSION=0.0.0-local` | 运行完整检查，构建并解包试运行预览归档。 |
+| `bash scripts/docker.sh make smoke-test` | 组装并独立试运行轻量目录。归档验证入口见 [发行与分发](distribution.md)。 |
 
 `make test` 可单独运行 Go 测试。`make coverage` 生成 `build/coverage.out` 和函数级报告 `build/coverage.txt`。`make race` 启用原生 Linux amd64 CGO，生产二进制仍使用 `CGO_ENABLED=0`。
 
@@ -29,4 +29,4 @@ bash scripts/docker.sh env NABE_UPDATE_GOLDEN=1 go test ./internal/app -run '^Te
 
 如果需要迁移旧开发环境，`make dev` 优先使用已有的 `.dev/conf/nabe.toml`，首次初始化时才查找 `nabe.local.conf` 或旧版 `nabe.conf`。旧配置中的相对路径按原配置位置解析，默认的 `bin/nabe.sqlite3` 可快照到 `.dev/data/nabe.db`，已有目标库优先保留。
 
-[架构导航](architecture.md) · [开发约束](../AGENTS.md) · [重构计划](refactor-plan.md)
+[架构](architecture.md) · [开发约束](../AGENTS.md) · [后续计划](refactor-plan.md)
