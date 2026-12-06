@@ -23,6 +23,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Start development container
+        run: NABE_UID="$(id -u)" NABE_GID="$(id -g)" docker compose up -d dev
       - name: Verify the release commit and build the archive
         env:
           TAG: ${{ github.ref_name }}
@@ -30,7 +32,7 @@ jobs:
           tag_commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
           test "$tag_commit" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
           git merge-base --is-ancestor "$tag_commit" refs/remotes/origin/main
-          bash scripts/docker.sh make release VERSION="${TAG#v}"
+          docker compose exec -T dev make release VERSION="${TAG#v}"
       - name: Publish archive, checksum, and release notes
         env:
           GH_TOKEN: ${{ github.token }}

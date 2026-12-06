@@ -1,0 +1,19 @@
+services:
+  dev:
+    # Go 1.24.13 on Debian trixie, with GCC for the race detector.
+    image: golang@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7ec9ba3a1339a1ee804
+    command: ["sh", "-c", "mkdir -p .tmp/docker/home .tmp/tooling && exec sleep infinity"]
+    init: true
+    user: "${NABE_UID:-1000}:${NABE_GID:-1000}"
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+    environment:
+      HOME: /workspace/.tmp/docker/home
+      GOCACHE: /workspace/.tmp/docker/build
+      GOMODCACHE: /workspace/.tmp/docker/mod
+      TMPDIR: /workspace/.tmp/tooling
+      TMP: /workspace/.tmp/tooling
+      TEMP: /workspace/.tmp/tooling
+      GOTOOLCHAIN: local
+      TERM: ${TERM:-xterm-256color}

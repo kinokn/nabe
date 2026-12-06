@@ -6,7 +6,7 @@ Nabe 处于早期开发阶段。不要求向后兼容，允许修改配置、数
 
 ## 开发环境与命令
 
-构建、测试和运行仓库代码均使用 Docker。提交前运行 `bash scripts/docker.sh make check build`。Docker 不可用时报告阻塞。其他命令见 [开发与测试](docs/development.md)。
+构建、测试和运行仓库代码均使用 Compose 的常驻 `dev` 容器。用 `docker compose up -d dev` 启动容器。提交前运行 `docker compose exec dev make check build`。Docker 不可用时报告阻塞。其他命令见 [开发与测试](docs/development.md)。
 
 开发临时文件、测试临时目录和工具缓存放在工作区内，优先使用 `.tmp/`，并将 `TMPDIR`、`TMP`、`TEMP` 指向工作区。可以读取 `/tmp`。禁止修改其内容或写入新的文件。构建产物放在 `build/`，发行归档放在 `dist/`。
 
