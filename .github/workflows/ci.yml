@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Linux checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run lint, coverage, race detector, build, and archive smoke test
+        run: bash scripts/docker.sh make preview VERSION=0.0.0-ci
+      - name: Cross-build Windows amd64
+        run: bash scripts/docker.sh make build GOOS=windows GOARCH=amd64
+      - name: Report coverage
+        run: tail -n 1 build/coverage.txt >> "$GITHUB_STEP_SUMMARY"

@@ -49,7 +49,9 @@ func (m *model) dotState(status string) string {
 	case "recent":
 		return tone(m.text("task.recent"), m.skin.Colors.Muted)
 	case "no-xml":
-		return tone(m.text("task.av1_only"), m.skin.Colors.Pending)
+		return tone(m.text("task.video_only"), m.skin.Colors.Pending)
+	case "output-only":
+		return tone(m.text("task.output_only"), m.skin.Colors.Muted)
 	case "blocked":
 		return tone(m.text("task.blocked"), m.skin.Colors.Error)
 	case "dependency":
@@ -72,6 +74,9 @@ func (m *model) dotState(status string) string {
 }
 
 func (m *model) recordingStatus(f *recording) string {
+	if m.cleanup {
+		return f.Status
+	}
 	if j := m.jobs[f.Path]; j != nil {
 		if j.status == "queued" || j.status == "running" || (j.status == "failed" && f.selectable()) {
 			return j.status
@@ -161,7 +166,7 @@ func (m *model) treeHeight() int {
 	}
 	return m.bodyHeight() - 1
 }
-func (m *model) treePage() int { return max(1, m.treeHeight()-5) }
+func (m *model) treePage() int { return max(1, m.treeHeight()-6) }
 func (m *model) queuePage() int {
 	if !m.wide() {
 		return max(1, m.bodyHeight()-7)
@@ -229,6 +234,16 @@ func (m *model) header(width int) []string {
 }
 
 func (m *model) treeLines(width int) []string {
+	encode, cleanup := m.text("mode.encode"), m.text("mode.cleanup")
+	if m.cleanup {
+		cleanup = m.skin.Accent.Render("[" + cleanup + "]")
+	} else {
+		encode = m.skin.Accent.Render("[" + encode + "]")
+	}
+	mode := "m  " + encode + "  " + cleanup
+	if !m.cleanup {
+		mode = columns(mode, "c  "+m.text("codec."+string(m.codec)), width)
+	}
 	filters := []string{m.text("filter.all"), m.text("filter.done"), m.text("filter.todo")}
 	for i, label := range filters {
 		label = fmt.Sprintf("%d %s", i+1, label)
@@ -238,7 +253,7 @@ func (m *model) treeLines(width int) []string {
 			filters[i] = m.skin.Secondary.Render(label)
 		}
 	}
-	lines := []string{strings.Join(filters, "   ")}
+	lines := []string{mode, strings.Join(filters, "   ")}
 	if m.searching {
 		lines = append(lines, m.search.View())
 	} else if m.query != "" {
@@ -254,7 +269,17 @@ func (m *model) treeLines(width int) []string {
 	for i := top; i < min(top+m.treePage(), len(m.rows)); i++ {
 		row := m.rows[i]
 		n := row.node
-		prefix := strings.Repeat("  ", min(row.depth, max(0, (width-19)/2))) + m.mark(m.availablePaths(n.pending)) + " "
+		mark := m.mark(m.availablePaths(n.pending))
+		if m.cleanup {
+			mark = "   "
+			if n.file != nil {
+				mark = "[ ]"
+				if m.cleanupSelected[n.path] {
+					mark = "[x]"
+				}
+			}
+		}
+		prefix := strings.Repeat("  ", min(row.depth, max(0, (width-19)/2))) + mark + " "
 		name := safe(filepath.Base(n.path))
 		var state string
 		if n.file == nil {
@@ -290,13 +315,15 @@ func (m *model) detailLines(width int) []string {
 			m.text("detail.source")+size(n.stats.input),
 			m.text("detail.encoded")+size(n.stats.matchedInput)+" → "+size(n.stats.output),
 			m.text("detail.storage")+m.savings(n.stats.matchedInput, n.stats.output),
-			"",
-			m.skin.Secondary.Render(m.text("detail.preset")+m.encoder+m.text("detail.default")),
 		)
 	}
 	f := n.file
-	lines = append(lines, m.dotState(m.recordingStatus(f)), m.skin.Secondary.Render(m.text("detail.encoder")+m.encoder+m.text("detail.default")))
-	if f.selectable() {
+	lines = append(lines, m.dotState(m.recordingStatus(f)))
+	if f.outputOnly {
+		lines = append(lines, m.text("detail.output")+size(f.OutputSize))
+		return append(lines, strings.Split(ansi.Hardwrap(safe(f.Path), max(1, width), true), "\n")...)
+	}
+	if !m.cleanup && f.selectable() {
 		if tool := m.encodeBlocker(f); tool != "" {
 			lines = append(lines, tone(m.text("status.dependencies_encode", tool), m.skin.Colors.Warning))
 		}
@@ -310,6 +337,12 @@ func (m *model) detailLines(width int) []string {
 	)
 	if f.Output != "" {
 		lines = append(lines, m.text("detail.output")+size(f.OutputSize), m.text("detail.storage")+m.savings(f.Size, f.OutputSize))
+	}
+	for _, output := range f.encoded {
+		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(output.path))))
+	}
+	if len(f.encoded) == 0 && f.Output != "" {
+		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(f.Output))))
 	}
 	switch {
 	case m.detail.err != nil:
@@ -327,9 +360,6 @@ func (m *model) detailLines(width int) []string {
 		}
 		lines = append(lines, m.text("detail.video")+m.skin.Muted.Render(m.text(label)))
 	}
-	if f.Output != "" {
-		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(f.Output))))
-	}
 	return lines
 }
 
@@ -342,7 +372,8 @@ func (m *model) helpLines() []string {
 		m.text("help.search"),
 		m.text("help.filter"),
 		m.text("help.enter"),
-		m.text("help.actions"),
+		m.text("help.mode"),
+		m.text("help.codec"),
 		m.text("help.scan"),
 		m.text("help.cache"),
 		m.text("help.history"),
@@ -427,9 +458,10 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 		return m.text("ui.quit"), []string{m.text("ui.stop_the_running_batch_and_quit"), m.text("confirm.hint")}, true
 	case m.confirm != nil:
 		hint := m.text("confirm.hint")
+		codec := m.text("detail.encoder") + m.confirm[0].videoCodec().Encoder()
 		if len(m.confirm) == 1 && m.confirm[0].result != "" {
 			request := m.confirm[0]
-			notes := []string{safe(filepath.Base(request.path)), m.text("confirm.replace")}
+			notes := []string{safe(filepath.Base(request.path)), codec, m.text("confirm.replace")}
 			if n := m.index[request.path]; n != nil && n.file != nil && n.file.NoXML {
 				notes = append(notes, m.text("confirm.redo_no_danmaku"))
 			}
@@ -445,13 +477,17 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 		if plain > 0 {
 			summary += m.text("confirm.no_danmaku", plain)
 		}
-		return m.text("ui.confirm_encode"), []string{summary, hint}, true
+		return m.text("ui.confirm_encode"), []string{summary, codec, hint}, true
 	case m.help:
 		all := m.helpLines()
 		return m.text("ui.keyboard_shortcuts"), all[m.logScroll:min(len(all), m.logScroll+m.modalPage()+2)], true
 	case m.action != nil:
 		title, lines := m.actionDialog(width)
 		return title, lines, true
+	case m.cleanupResults != nil:
+		all := m.cleanupResultLines(width)
+		start := min(m.logScroll, max(0, len(all)-m.modalPage()))
+		return m.text("actions.results"), all[start:min(len(all), start+m.modalPage())], true
 	case m.enteringRoot:
 		return m.text("picker.path_title"), []string{
 			m.rootInput.View(), m.text("picker.path_hint")}, true
@@ -502,8 +538,12 @@ func (m *model) modal(width int) (title string, lines []string, active bool) {
 }
 
 func (m *model) footer(width int) []string {
+	selected := m.selected
+	if m.cleanup {
+		selected = m.cleanupSelected
+	}
 	selectedSize := int64(0)
-	for path := range m.selected {
+	for path := range selected {
 		if n := m.index[path]; n != nil && n.file != nil {
 			selectedSize += n.file.Size
 		}
@@ -513,13 +553,9 @@ func (m *model) footer(width int) []string {
 	case m.deleting:
 		hint = m.text("footer.deleting")
 	case m.action != nil:
-		switch m.action.mode {
-		case actionPick:
-			hint = m.text("footer.delete_pick")
-		case actionConfirm:
+		hint = m.text("footer.delete_pick")
+		if m.action.confirm {
 			hint = m.text("footer.delete_confirm")
-		default:
-			hint = m.text("footer.actions")
 		}
 	case m.confirm != nil || m.exiting:
 		hint = m.text("footer.confirm")
@@ -532,7 +568,7 @@ func (m *model) footer(width int) []string {
 		if m.startup {
 			hint = m.text("footer.startup")
 		}
-	case m.logPath != "" || m.help || m.historyPath != "":
+	case m.logPath != "" || m.help || m.historyPath != "" || m.cleanupResults != nil:
 		hint = m.text("footer.scroll")
 	case m.focus == queuePanel:
 		hint = m.text("footer.queue")
@@ -547,8 +583,12 @@ func (m *model) footer(width int) []string {
 		}
 		last = columns(last, warning, width)
 	}
+	selection := m.text("footer.selected", len(selected), size(selectedSize))
+	if m.cleanup {
+		selection = m.text("footer.cleanup_selected", len(selected))
+	}
 	return []string{
-		m.skin.Body.Render(fit(columns(m.text("footer.selected", len(m.selected), size(selectedSize)), m.skin.Muted.Render(safe(m.text(m.status, m.statusArgs...))), width), width)),
+		m.skin.Body.Render(fit(columns(selection, m.skin.Muted.Render(safe(m.text(m.status, m.statusArgs...))), width), width)),
 		m.skin.Body.Render(fit(last, width)),
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"nabe/internal/config"
+	"nabe/internal/deps"
 	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -122,13 +123,16 @@ func (i *fileIndex) scan(ctx context.Context, c config.Settings, directory strin
 			return false, fmt.Errorf("probe output %s: %w", path, err)
 		}
 		video := info.video()
-		return video.Codec == "av1" || video.Codec == "h264", nil
+		return deps.VideoCodec(video.Codec).Encoder() != "", nil
 	}
 	if c.Tool("ffprobe") == "" {
 		validateOutput = nil
 	}
 	volume, err := walkRecordings(ctx, c, directory, old, rebuild, validateOutput, func(file store.File, r recording) {
-		files, recordings = append(files, file), append(recordings, r)
+		if !r.outputOnly {
+			files = append(files, file)
+		}
+		recordings = append(recordings, r)
 		if time.Since(last) >= 200*time.Millisecond {
 			send(scanMsg{count: len(files)})
 			last = time.Now()

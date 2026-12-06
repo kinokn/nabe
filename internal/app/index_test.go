@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,104 @@ import (
 	"nabe/internal/config"
 	"nabe/internal/store"
 )
+
+func TestPublishRequiresValidatedOutput(t *testing.T) {
+	for _, name := range []string{"new output", "invalid replacement", "approved replacement"} {
+		t.Run(name, func(t *testing.T) {
+			c, i := testIndex(t)
+			source := filepath.Join(c.Source, "房间", "clip.flv")
+			output := filepath.Join(c.Output, "房间", "clip.mp4")
+			testFile(t, source, "input", 48*time.Hour)
+			request := encodeRequest{path: source}
+			if name != "new output" {
+				testFile(t, output, "old output", 0)
+				info, err := regular(output)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.result, request.previous = output, info
+			}
+			testFile(t, c.Tool("ffmpeg"), `#!/bin/sh
+for output do :; done
+printf '%s' 'new output' > "$output"
+`, 0)
+			if err := os.Chmod(c.Tool("ffmpeg"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if name == "invalid replacement" {
+				// Inspect the original and prior output normally, but return the wrong
+				// dimensions for the staged replacement.
+				testFile(t, c.Tool("ffprobe"), `#!/bin/sh
+for path do :; done
+case "$path" in *.partial.mp4) width=1280 ;; *) width=1920 ;; esac
+printf '{"streams":[{"codec_type":"video","codec_name":"av1","width":%s,"height":1080}]}\n' "$width"
+`, 0)
+			}
+			destination, size, err := encodeRecording(context.Background(), c, i, request,
+				c.Layout().Temp(), io.Discard, make(chan taskUpdate, 16), nil, nil)
+			want := "new output"
+			if name == "invalid replacement" {
+				want = "old output"
+				if err == nil || !strings.Contains(err.Error(), "dimensions validation") || destination != "" || size != 0 {
+					t.Fatalf("invalid output reported as published: %q %d %v", destination, size, err)
+				}
+			} else if err != nil || destination != output || size != int64(len(want)) {
+				t.Fatalf("publication failed: %q %d %v", destination, size, err)
+			}
+			if actual, err := os.ReadFile(output); err != nil || string(actual) != want {
+				t.Fatalf("output contents = %q, %v; want %q", actual, err, want)
+			}
+			entries, err := os.ReadDir(filepath.Dir(output))
+			if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(output) {
+				t.Fatalf("publication left unexpected paths: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestIndexOpenRecoversTasksAfterBatchLockIsReleased(t *testing.T) {
+	ctx := context.Background()
+	c, i := testIndex(t)
+	db, err := i.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := scopeRoots(c)
+	ids, err := db.Queue(ctx, roots, []store.Task{{Path: "running.flv"}, {Path: "queued.flv"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartTask(ctx, ids[0], "attempt.log", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	assertReopenedStatuses := func(want map[string]string) {
+		t.Helper()
+		reopened := &fileIndex{settings: c}
+		recovered, err := reopened.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer recovered.Close()
+		tasks, err := recovered.Latest(ctx, roots, "")
+		if err != nil || len(tasks) != len(want) {
+			t.Fatalf("reopened tasks: %+v %v", tasks, err)
+		}
+		for _, task := range tasks {
+			if task.Status != want[task.Path] {
+				t.Errorf("%s: status = %q; want %q", task.Path, task.Status, want[task.Path])
+			}
+		}
+	}
+	func() {
+		lock, err := lockBatch(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		assertReopenedStatuses(map[string]string{"running.flv": "running", "queued.flv": "queued"})
+	}()
+	assertReopenedStatuses(map[string]string{"running.flv": "interrupted", "queued.flv": "interrupted"})
+}
 
 func testIndex(t *testing.T) (config.Settings, *fileIndex) {
 	t.Helper()

@@ -16,8 +16,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-const encoder = "av1_nvenc"
-
 const (
 	treePanel = iota
 	detailPanel
@@ -34,7 +32,11 @@ type job struct {
 }
 
 type model struct {
-	root, directory, encoder        string
+	root, directory                 string
+	codec                           deps.VideoCodec
+	cleanup                         bool
+	cleanupSelected                 map[string]bool
+	cleanupResults                  []deleteResult
 	rootOverride, language, version string
 	config, settings                config.Settings
 	skin                            theme.Styles
@@ -96,9 +98,10 @@ func newModel() *model {
 	search.Prompt = "/ "
 	search.Placeholder = i18n.Text("en", "search.placeholder")
 	search.CharLimit = 180
-	return &model{language: "en", version: "dev",
+	return &model{language: "en", version: "dev", codec: deps.AV1,
 		width: 100, height: 28, skin: theme.Default().Styles(), expanded: make(map[string]bool),
-		selected: make(map[string]bool), jobs: make(map[string]*job), search: search, spinner: spinner.New()}
+		selected: make(map[string]bool), cleanupSelected: make(map[string]bool),
+		jobs: make(map[string]*job), search: search, spinner: spinner.New()}
 }
 
 type mediaCheckMsg struct {
@@ -201,7 +204,7 @@ func (m *model) syncDetail() tea.Cmd {
 	n := m.current()
 	path := ""
 	var stamp store.Stamp
-	if m.persistence != nil && n != nil && n.file != nil && (m.wide() || m.focus == detailPanel) {
+	if m.persistence != nil && n != nil && n.file != nil && !n.file.outputOnly && (m.wide() || m.focus == detailPanel) {
 		path, stamp = n.path, n.file.fingerprint
 	}
 	if m.detail.path == path && m.detail.fingerprint == stamp && m.detail.online == m.scanReady {
@@ -232,6 +235,11 @@ func (m *model) applyTree(msg scanMsg) {
 		n := m.index[path]
 		if n == nil || n.file == nil || !n.file.selectable() {
 			delete(m.selected, path)
+		}
+	}
+	for path := range m.cleanupSelected {
+		if n := m.index[path]; n == nil || n.file == nil {
+			delete(m.cleanupSelected, path)
 		}
 	}
 	m.project(anchor)
@@ -449,7 +457,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.openBrowser(msg.path)
 	case targetsMsg:
-		if m.action != nil && m.action.mode == actionPick && m.action.file.Path == msg.path {
+		if m.action == msg.action {
 			m.action.loading, m.action.targets = false, msg.targets
 			if msg.err != nil {
 				m.notify("status.file_error", msg.err)
@@ -457,10 +465,18 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case deletedMsg:
 		m.deleting = false
+		count := 0
+		for _, result := range msg.results {
+			if result.removed {
+				count++
+			}
+		}
+		m.cleanupResults, m.logScroll = msg.results, 0
+		clear(m.cleanupSelected)
 		if msg.err != nil {
-			m.notify("status.delete_error", msg.count, msg.err)
+			m.notify("status.delete_error", count, msg.err)
 		} else {
-			m.notify("status.deleted", msg.count)
+			m.notify("status.deleted", count)
 		}
 		return m, m.refreshAfterBatch()
 	case spinner.TickMsg:
@@ -547,13 +563,22 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if key == "ctrl+c" || (key == "q" && !m.searching && !m.enteringRoot && (m.action == nil || m.action.mode != actionConfirm)) {
+	if key == "ctrl+c" || (key == "q" && !m.searching && !m.enteringRoot && (m.action == nil || !m.action.confirm)) {
 		if m.updates != nil {
 			m.exiting = true
 			return nil
 		}
 		m.cancelBackground()
 		return tea.Quit
+	}
+	if m.cleanupResults != nil {
+		if key == "esc" || key == "enter" {
+			m.cleanupResults = nil
+			return nil
+		}
+		count := len(m.cleanupResultLines(m.width))
+		m.logScroll = moveCursor(key, m.logScroll, max(1, count-m.modalPage()+1), m.modalPage())
+		return nil
 	}
 	if m.help || m.logPath != "" || m.historyPath != "" {
 		if key == "D" && m.dependencyManager != nil {
@@ -640,9 +665,19 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.browseKey(key)
 	}
 	switch key {
-	case "a":
-		if m.focus != queuePanel {
-			m.openActions()
+	case "m":
+		m.cleanup = !m.cleanup
+		m.focus = treePanel
+		return nil
+	case "c":
+		if !m.cleanup {
+			codecs := deps.VideoCodecs()
+			for i, codec := range codecs {
+				if codec == m.codec {
+					m.codec = codecs[(i+1)%len(codecs)]
+					break
+				}
+			}
 		}
 		return nil
 	case "tab":
@@ -691,10 +726,11 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.focus == queuePanel {
 		return m.queueKey(key)
 	}
-	if m.focus == treePanel {
+	if key == "enter" && m.cleanup {
+		return m.openCleanup()
+	}
+	if m.focus == treePanel || key == "enter" {
 		m.treeKey(key)
-	} else if key == "enter" {
-		m.openActions()
 	}
 	return nil
 }
@@ -787,6 +823,16 @@ func (m *model) treeKey(key string) {
 			m.project(n.path)
 		}
 	case " ":
+		if m.cleanup {
+			if n.file != nil {
+				if m.cleanupSelected[n.path] {
+					delete(m.cleanupSelected, n.path)
+				} else {
+					m.cleanupSelected[n.path] = true
+				}
+			}
+			return
+		}
 		paths := m.availablePaths(n.pending)
 		all := m.mark(paths) == "[x]"
 		for _, path := range paths {
@@ -800,13 +846,10 @@ func (m *model) treeKey(key string) {
 		ready := m.updates == nil && m.scanReady
 		if paths := m.batchSelection(); ready && len(paths) > 0 {
 			m.confirmEncoding(encodeRequests(paths))
-		} else if n.file == nil {
-			m.expanded[n.path] = !m.expanded[n.path]
-			m.project(n.path)
-		} else if paths := m.availablePaths(n.pending); ready && len(paths) > 0 {
+		} else if paths := m.availablePaths(n.pending); ready && n.file != nil && len(paths) > 0 {
 			m.confirmEncoding(encodeRequests(paths))
-		} else if ready {
-			m.openActions()
+		} else if ready && n.file != nil && n.file.canRedo() {
+			m.confirmEncoding([]encodeRequest{{path: n.path, result: n.file.Output, previous: n.file.outputInfo}})
 		}
 	default:
 		m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
@@ -852,11 +895,11 @@ func (m *model) queueKey(key string) tea.Cmd {
 			return readLog(task.log)
 		}
 	case "R":
-		if (task.status == "failed" || task.status == "interrupted") && m.updates == nil && m.scanReady {
+		if !m.cleanup && (task.status == "failed" || task.status == "interrupted") && m.updates == nil && m.scanReady {
 			n := m.index[path]
 			if task.restored && task.redo {
 				if n != nil && n.file != nil && n.file.canRedo() {
-					m.confirmEncoding([]encodeRequest{{path: path, result: n.file.Output, previous: n.file.outputInfo}})
+					m.confirmEncoding([]encodeRequest{{path: path, result: n.file.Output, previous: n.file.outputInfo, codec: task.request.codec}})
 				}
 			} else if n != nil && n.file != nil && (n.file.selectable() || (!task.restored && task.request.result != "")) {
 				m.confirmEncoding([]encodeRequest{task.request})

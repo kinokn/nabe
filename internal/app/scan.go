@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"nabe/internal/config"
+	"nabe/internal/deps"
 	"nabe/internal/store"
 	"os"
 	"path/filepath"
@@ -19,6 +20,22 @@ type recording struct {
 	NoXML, SharedXML, Recent bool
 	outputInfo               fs.FileInfo
 	fingerprint              store.Stamp
+	sourceInfo               fs.FileInfo
+	encoded                  []encodedFile
+	outputOnly               bool
+}
+
+type encodedFile struct {
+	path string
+	info fs.FileInfo
+}
+
+func legacyOutputs(source, final string) [3]string {
+	var paths [3]string
+	for i, codec := range deps.VideoCodecs() {
+		paths[i] = filepath.Join(filepath.Dir(final), filepath.Base(source)+"."+string(codec)+".mp4")
+	}
+	return paths
 }
 
 func (r recording) selectable() bool { return r.Status == "pending" || r.Status == "no-xml" }
@@ -147,6 +164,7 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 		}
 	}
 	cutoff := time.Now().Add(-c.MinimumAge)
+	listedOutputs := make(map[string]bool)
 	var scanFolder func(string) error
 	scanFolder = func(path string) error {
 		if err := ctx.Err(); err != nil {
@@ -206,6 +224,7 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 				f.XML = fingerprint(xml)
 			}
 			var out fs.FileInfo
+			var encoded []encodedFile
 			switch {
 			case counts[strings.ToLower(stem(entry.Name()))] > 1:
 				f.Flags = indexConflict
@@ -251,11 +270,35 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 									f.Flags = indexOutputValid
 								}
 							}
+							if !os.SameFile(info, out) {
+								encoded = append(encoded, encodedFile{path: final, info: out})
+							}
 						}
 					}
 				}
+				for _, legacy := range legacyOutputs(name, final) {
+					base := filepath.Base(legacy)
+					if names[strings.ToLower(base)] != base || counts[strings.ToLower(stem(base))] != 0 {
+						continue
+					}
+					legacyInfo, err := regular(legacy)
+					if errors.Is(err, errNonRegular) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					if !os.SameFile(info, legacyInfo) {
+						encoded = append(encoded, encodedFile{path: legacy, info: legacyInfo})
+					}
+				}
 			}
-			observe(f, indexedRecording(c, f, out, cutoff))
+			r := indexedRecording(c, f, out, cutoff)
+			r.sourceInfo, r.encoded = info, encoded
+			for _, item := range encoded {
+				listedOutputs[item.path] = true
+			}
+			observe(f, r)
 		}
 		for _, dir := range dirs {
 			if err := scanFolder(dir); err != nil {
@@ -266,6 +309,11 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 	}
 	if err := scanFolder(directory); err != nil {
 		return "", err
+	}
+	if output != nil {
+		if err := walkUnmatchedOutputs(ctx, c, directory, listedOutputs, observe); err != nil {
+			return "", err
+		}
 	}
 	current, err := filesystems(c.Source, c.Output)
 	if err != nil {
@@ -289,6 +337,48 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 		return "", fmt.Errorf("output directory changed during scan: %s", c.Output)
 	}
 	return volume, ctx.Err()
+}
+
+func isOutputFile(path string) bool {
+	name := strings.ToLower(filepath.Base(path))
+	return strings.HasSuffix(name, ".mp4") && !strings.HasSuffix(name, ".partial.mp4")
+}
+
+func walkUnmatchedOutputs(ctx context.Context, c config.Settings, directory string, listed map[string]bool,
+	observe func(store.File, recording)) error {
+	sample, err := c.OutputPath(filepath.Join(directory, "sample.flv"))
+	if err != nil {
+		return nil // The source directory has no corresponding output path.
+	}
+	root := filepath.Dir(sample)
+	dir, err := scanOutputRoot(root)
+	if err != nil || dir == nil {
+		return err
+	}
+	if err := checkPath(root); err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() && path == filepath.Join(c.Output, config.RootNamespace) {
+			return filepath.SkipDir
+		}
+		if !entry.Type().IsRegular() || !isOutputFile(path) || listed[path] {
+			return nil
+		}
+		info, err := regular(path)
+		if err != nil {
+			return err
+		}
+		observe(store.File{}, recording{Path: path, Status: "output-only", OutputSize: info.Size(), outputOnly: true,
+			encoded: []encodedFile{{path: path, info: info}}})
+		return nil
+	})
 }
 
 func scanOutputRoot(path string) (fs.FileInfo, error) {

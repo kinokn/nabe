@@ -149,7 +149,7 @@ func run(args []string, build BuildInfo) error {
 	m.dependencyManager, m.dependencies = &manager, report
 	c.ResolvedTools = report.Paths()
 	m.config, m.settings = c, c
-	m.root, m.encoder, m.version = c.Source, encoder, build.Version
+	m.root, m.version = c.Source, build.Version
 	m.setLanguage(c.Language)
 	if *language != "" {
 		m.setLanguage(*language)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"nabe/internal/config"
+	"nabe/internal/deps"
 	"nabe/internal/store"
 	"os"
 	"os/exec"
@@ -22,6 +23,14 @@ type encodeRequest struct {
 	path     string
 	result   string // Existing canonical output approved for replacement, if any.
 	previous fs.FileInfo
+	codec    deps.VideoCodec
+}
+
+func (r encodeRequest) videoCodec() deps.VideoCodec {
+	if r.codec == "" {
+		return deps.AV1
+	}
+	return r.codec
 }
 
 type mediaStream struct {
@@ -80,14 +89,23 @@ type encodingParameters struct {
 	FFmpeg                                        []string `json:",omitempty"`
 }
 
-func configuredParameters(c config.Settings) encodingParameters {
-	return encodingParameters{Encoder: encoder, PixelFormat: "yuv420p", FPSMode: "passthrough",
+func configuredParameters(c config.Settings, codec deps.VideoCodec) encodingParameters {
+	return encodingParameters{Encoder: codec.Encoder(), PixelFormat: "yuv420p", FPSMode: "passthrough",
 		Font: c.FontName, FontFile: c.FontFile, FontSize: c.FontSize, ReferenceHeight: c.ReferenceHeight,
 		Opacity: c.Opacity, DisplayArea: c.DisplayArea, ScrollArea: c.ScrollArea,
 		Outline: c.Outline, Shadow: c.Shadow, ScrollSeconds: c.ScrollSeconds}
 }
 
 func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, requests []encodeRequest, updates chan<- taskUpdate) (batchErr, cacheErr error) {
+	if len(requests) == 0 {
+		return nil, nil
+	}
+	codec := requests[0].videoCodec()
+	for _, request := range requests {
+		if request.videoCodec() != codec || codec.Encoder() == "" {
+			return errors.New("an encoding batch requires one supported video codec"), nil
+		}
+	}
 	lock, err := lockBatch(c)
 	if err != nil {
 		return err, nil
@@ -102,7 +120,7 @@ func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, reque
 			cacheErr = err
 		}
 	}
-	params := configuredParameters(c)
+	params := configuredParameters(c, codec)
 	if db != nil {
 		remember(db.Recover(historyCtx))
 		data, _ := json.Marshal(params)
@@ -146,12 +164,12 @@ func encodeBatch(ctx context.Context, c config.Settings, index *fileIndex, reque
 		return err, cacheErr
 	}
 	check := taskCommand(ctx, work, c.Tool("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
-		"-frames:v", "5", "-c:v", encoder, "-f", "null", "-")
+		"-frames:v", "5", "-c:v", codec.Encoder(), "-f", "null", "-")
 	check.Stdout, check.Stderr = log, log
 	err = check.Run()
 	log.Close()
 	if err != nil {
-		return fmt.Errorf("NVENC initialization failed: %w", err), cacheErr
+		return fmt.Errorf("%s NVENC initialization failed: %w", codec.Encoder(), err), cacheErr
 	}
 	failures := 0
 	for j, request := range requests {
@@ -272,7 +290,7 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	if previous != nil {
 		info, err := index.probe(ctx, c, final)
 		codec := info.video().Codec
-		if err != nil || os.SameFile(previous, input) || (codec != "av1" && codec != "h264") {
+		if err != nil || os.SameFile(previous, input) || deps.VideoCodec(codec).Encoder() == "" {
 			return "", 0, fmt.Errorf("inspect the existing output before continuing: %s", final)
 		}
 	}
@@ -331,7 +349,8 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "warning", "-nostats", "-stats_period", "1", "-progress", "pipe:1",
 		"-y", "-i", source, "-map", "0:v:0", "-map", "0:a?"}
 	args = append(args, filter...)
-	args = append(args, "-fps_mode", "passthrough", "-c:v", encoder, "-pix_fmt", "yuv420p")
+	codec := request.videoCodec()
+	args = append(args, "-fps_mode", "passthrough", "-c:v", codec.Encoder(), "-pix_fmt", "yuv420p")
 	audio := []string{"-c:a", "copy"}
 	for _, stream := range info.Streams {
 		if stream.Type == "audio" && stream.Codec != "aac" {
@@ -351,11 +370,11 @@ func encodeRecording(ctx context.Context, c config.Settings, index *fileIndex, r
 	if err != nil {
 		return "", 0, err
 	}
-	expected := mediaStream{Type: "video", Codec: "av1", Width: video.Width, Height: video.Height}
+	expected := mediaStream{Type: "video", Codec: string(codec), Width: video.Width, Height: video.Height}
 	actual := converted.video()
 	actual.FPS = ""
 	if actual != expected {
-		return "", 0, errors.New("encoded video failed AV1 or dimensions validation")
+		return "", 0, fmt.Errorf("encoded video failed %s codec or dimensions validation", codec)
 	}
 	out, err := regular(partial.Name())
 	if err != nil {

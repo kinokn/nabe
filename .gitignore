@@ -10,9 +10,9 @@
 /.aws/
 /.codex/
 
-/nabe.conf
-/nabe.local.conf
-/nabe.toml
+nabe.conf
+nabe.local.conf
+nabe.toml
 /conf/
 *.local.toml
 *.local.conf
@@ -20,7 +20,12 @@
 .env.*
 !.env.example
 .netrc
+.git-credentials
 .smbcredentials
+.smbcred
+*.credentials
+*.pem
+*.key
 /data/
 /input/
 /output/
@@ -47,6 +52,16 @@
 *.webm
 *.ts
 *.m4v
+*.avi
+*.mpeg
+*.mpg
+*.m2ts
+*.wav
+*.ttf
+*.otf
+*.ttc
+*.woff
+*.woff2
 *.xml
 *.ass
 

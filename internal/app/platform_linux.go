@@ -42,7 +42,7 @@ func renameNew(from, to string) error {
 
 func stageFont(source, dest string) error { return os.Symlink(source, dest) }
 
-type mount struct{ path, kind, key string }
+type mount struct{ path, kind, key, id string }
 
 func mounts() ([]mount, error) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
@@ -59,9 +59,18 @@ func mounts() ([]mount, error) {
 		}
 		path := unescape.Replace(fields[4])
 		// Device IDs can change on a normal unmount/remount.
-		result = append(result, mount{path, fs[0], fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1]})
+		result = append(result, mount{path, fs[0], fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1], fields[0] + " " + fields[2]})
 	}
 	return result, nil
+}
+
+func fileMount(path string) (string, error) {
+	entries, err := mounts()
+	if err != nil {
+		return "", err
+	}
+	m, err := enclosingMount(path, entries)
+	return m.id + " " + m.key, err
 }
 
 func enclosingMount(path string, entries []mount) (mount, error) {

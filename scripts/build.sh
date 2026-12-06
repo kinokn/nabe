@@ -22,9 +22,17 @@ case "${1:-build}" in
         fi
         "$go_tool" version
         git rev-parse --verify HEAD >/dev/null
-        if [[ "$1" == validate-release && -n $(git status --porcelain --untracked-files=all) ]]; then
-            printf 'Release requires a clean Git worktree. Use make preview for a local build.\n' >&2
-            exit 1
+        if [[ "$1" == validate-release ]]; then
+            status=$(git status --porcelain --untracked-files=all)
+            if [[ -n "$status" ]]; then
+                printf 'Release requires a clean Git worktree. Use make preview for a local build.\n' >&2
+                exit 1
+            fi
+            if ! tag_commit=$(git rev-parse --verify "refs/tags/v$version^{commit}" 2>/dev/null) ||
+                [[ "$tag_commit" != "$(git rev-parse HEAD)" ]]; then
+                printf 'Release requires Git tag v%s at HEAD.\n' "$version" >&2
+                exit 1
+            fi
         fi
         for tool in tar gzip sha256sum flock; do command -v "$tool" >/dev/null; done
         exit

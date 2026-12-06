@@ -8,9 +8,11 @@
 | `internal/deps`、`internal/app/setup.go` | 清单、发现及兼容性验证、安装事务与依赖向导 |
 | `internal/app/scan.go`、`index.go` | 源录像、XML 与输出匹配，挂载指纹、缓存协调和按需元数据 |
 | `internal/app/transcode.go`、`history.go` | 批次和任务、ffprobe、DanmakuFactory、FFmpeg、进度与历史 |
-| `internal/app/actions.go` | 录像、XML 和成片的显式删除，以及重新压制 |
+| `internal/app/actions.go`、`cleanup.go` | 生成并确认删除计划，复核挂载和文件身份后删除所选文件 |
 | `internal/store` | SQLite 索引、事务和任务记录 |
 | `internal/config`、`internal/theme`、`internal/i18n` | 路径与设置、配色、英中消息 |
+
+`internal/app` 负责流程编排，调用 `config` 解析路径、`store` 读写 SQLite、`deps` 管理外部工具。索引与处理流程通过子进程调用媒体工具，向 Bubble Tea 模型发送结果。
 
 ## 扫描与缓存
 
@@ -23,7 +25,7 @@ SQLite 使用 `PRAGMA user_version` 表示 schema 版本。当前版本为 1。�
 ## 转码任务
 
 1. 界面收集选择并确认操作，应用运行目录内的批次锁防止并行批次和删除操作冲突。
-2. 任务入库并用 FFmpeg 试编码数帧验证本机 AV1 NVENC。批次及任务分别写入 `logs/job.*/`。
+2. 任务入库并用 FFmpeg 试编码数帧验证所选 NVENC 编码器。批次及任务分别写入 `logs/job.*/`。
 3. 对每个任务复核录像、XML 和目标路径，用 ffprobe 获取视频参数。有匹配 XML 时由 DanmakuFactory 生成 ASS，FFmpeg 通过 libass 压制。临时 ASS 和字体链接在 `tmp/job.*/`。
 4. 成片先写到目标目录中的临时文件，验证编码格式和分辨率，核对源录像、XML 和目标未变化之后才发布。重编任务验证后再替换旧成片。
 5. 保存用时、参数、成片大小、状态和错误。取消会中断处理中的外部命令。下一次打开数据库时可将遗留活动任务标为中断。

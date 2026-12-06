@@ -5,7 +5,8 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo"
 mode=${1:-}
 bin_files=(ffmpeg ffprobe DanmakuFactory)
-docs=(LICENSE README.md THIRD_PARTY_NOTICES.md VERSION BUILD-INFO docs/distribution.md)
+user_docs=(docs/distribution.md docs/usage.md)
+docs=(LICENSE README.md THIRD_PARTY_NOTICES.md VERSION BUILD-INFO "${user_docs[@]}")
 notices=(README.md Go-dependencies.txt FFmpeg-GPL-3.0.txt DanmakuFactory-MIT.txt dependencies.lock)
 dirs=(bin conf data docs fonts logs tmp licenses)
 
@@ -18,7 +19,7 @@ assert_disposable() {
             case "$relative" in
                 bin|conf|data|docs|fonts|logs|tmp|licenses)
                     [[ -d "$file" && ! -L "$file" ]] && continue ;;
-                nabe|LICENSE|README.md|THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|docs/distribution.md|licenses/README.md|licenses/Nabe.txt|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|licenses/DanmakuFactory-MIT.txt|licenses/dependencies.lock)
+                nabe|LICENSE|README.md|THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|docs/distribution.md|docs/usage.md|licenses/README.md|licenses/Nabe.txt|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|licenses/DanmakuFactory-MIT.txt|licenses/dependencies.lock)
                     [[ -f "$file" && ! -L "$file" ]] && continue ;;
             esac
             printf 'Package contains runtime files or unexpected paths. Preserve them before replacing %s.\n' "$root" >&2
@@ -48,8 +49,9 @@ if [[ "${GOOS:-linux}/${GOARCH:-amd64}" != linux/amd64 || $(uname -sm) != 'Linux
     exit 1
 fi
 
-mkdir -p -- build
-work=$(mktemp -d "$repo/build/package.XXXXXXXX")
+scratch=${TMPDIR:-$repo/.tmp/tooling}
+mkdir -p -- build "$scratch"
+work=$(mktemp -d "$scratch/package.XXXXXXXX")
 publish=
 trap 'rm -rf -- "$work"; if [[ -n "$publish" ]]; then rm -rf -- "$publish"; fi' EXIT
 epoch=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}
@@ -67,7 +69,7 @@ stage() {
     fi
     install -m 0644 -- configs/nabe.example.toml "$root/conf/"
     install -m 0644 -- LICENSE README.md THIRD_PARTY_NOTICES.md "$root/"
-    install -m 0644 -- docs/distribution.md "$root/docs/"
+    install -m 0644 -- "${user_docs[@]}" "$root/docs/"
     for notice in "${notices[@]}"; do
         [[ "$notice" == dependencies.lock ]] && continue
         install -m 0644 -- "licenses/$notice" "$root/licenses/"
@@ -92,7 +94,18 @@ stage() {
 }
 
 smoke() {
-    local root=$1 bundle=$2 file sample="$work/isolated/nabe"
+    local root=$1 bundle=$2 file actual expected sample="$work/isolated/nabe"
+    local paths=(nabe "${docs[@]}" conf/nabe.example.toml "${notices[@]/#/licenses/}" "${dirs[@]}")
+    if [[ "$bundle" == offline ]]; then
+        paths+=("${bin_files[@]/#/bin/}")
+    fi
+    actual=$(find "$root" -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+    expected=$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort)
+    if [[ "$actual" != "$expected" ]]; then
+        printf 'Unexpected portable package contents.\n' >&2
+        diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
+        exit 1
+    fi
     [[ -f "$root/nabe" && ! -L "$root/nabe" && -x "$root/nabe" ]]
     for file in "${docs[@]}" conf/nabe.example.toml "${notices[@]/#/licenses/}"; do
         [[ -f "$root/$file" && ! -L "$root/$file" ]]
@@ -100,16 +113,11 @@ smoke() {
     for file in "${dirs[@]}"; do
         [[ -d "$root/$file" && ! -L "$root/$file" ]]
     done
-    for file in data fonts logs tmp; do
-        [[ -z $(ls -A -- "$root/$file") ]]
-    done
-    [[ ! -e "$root/conf/nabe.toml" && $(cat "$root/VERSION") == "${VERSION:-dev}" ]]
+    [[ $(cat "$root/VERSION") == "${VERSION:-dev}" ]]
     if [[ "$bundle" == offline ]]; then
         for file in "${bin_files[@]}"; do
             [[ -f "$root/bin/$file" && ! -L "$root/bin/$file" && -x "$root/bin/$file" ]]
         done
-    else
-        [[ -z $(ls -A -- "$root/bin") ]]
     fi
     mkdir -p -- "$work/isolated" "$work/other-cwd"
     cp -a --reflink=auto -- "$root" "$sample"
@@ -139,7 +147,15 @@ archive_stage() {
     local output=$1
     tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - nabe |
         gzip -n > "$output"
-    tar -tzf "$output" >/dev/null
+}
+
+smoke_archive() {
+    local archive=$1 bundle=$2 extracted="$work/extracted"
+    mkdir -- "$extracted"
+    tar --extract --gzip --file "$archive" --directory "$extracted" --no-same-owner
+    [[ $(find "$extracted" -mindepth 1 -maxdepth 1 -printf '%P\n') == nabe ]]
+    [[ -d "$extracted/nabe" && ! -L "$extracted/nabe" ]]
+    smoke "$extracted/nabe" "$bundle"
 }
 
 case "$mode" in
@@ -147,9 +163,9 @@ case "$mode" in
         stage "$work/nabe"
         if [[ "$mode" == offline ]]; then
             destination=build/offline
-            smoke "$work/nabe" offline
             archive="nabe-v${VERSION:-dev}-linux-amd64-personal-offline.tar.gz"
             archive_stage "$work/$archive"
+            smoke_archive "$work/$archive" offline
         else
             destination=build/package
         fi
@@ -172,8 +188,8 @@ case "$mode" in
         ;;
     release|preview)
         stage "$work/nabe"
-        smoke "$work/nabe" lightweight
-        archive="nabe-v$VERSION-linux-amd64.tar.gz"
+        # Use an asset name that GitHub can upload without renaming it.
+        archive="nabe-v${VERSION/+/_}-linux-amd64.tar.gz"
         destination=dist
         if [[ "$mode" == preview ]]; then
             archive="nabe-v$VERSION-linux-amd64-preview.tar.gz"
@@ -185,9 +201,16 @@ case "$mode" in
         mkdir -p -- "$destination"
         publish=$(mktemp -d "$repo/$destination/.release.XXXXXXXX")
         archive_stage "$publish/$archive"
+        smoke_archive "$publish/$archive" lightweight
+        (cd -- "$publish" && sha256sum -- "$archive" > "$archive.sha256" && sha256sum --check "$archive.sha256")
         (
             cd -- "$destination"
             flock -x 9
+            if [[ "$mode" == release && ( -e "$archive" || -L "$archive" ||
+                                          -e "$archive.sha256" || -L "$archive.sha256" ) ]]; then
+                printf 'Release artifacts already exist for v%s.\n' "$VERSION" >&2
+                exit 1
+            fi
             shopt -s nullglob
             # Preserve checksums only for other verified archives from this packaging mode.
             {
@@ -196,11 +219,15 @@ case "$mode" in
                         cat -- "$existing.sha256"
                     fi
                 done
-                (cd -- "$publish" && sha256sum -- "$archive")
+                cat -- "$publish/$archive.sha256"
             } | LC_ALL=C sort -k2 > "$publish/SHA256SUMS"
-            (cd -- "$publish" && sha256sum -- "$archive") > "$publish/$archive.sha256"
-            mv -fT -- "$publish/$archive" "$archive"
-            mv -fT -- "$publish/$archive.sha256" "$archive.sha256"
+            if [[ "$mode" == release ]]; then
+                ln -T -- "$publish/$archive" "$archive"
+                ln -T -- "$publish/$archive.sha256" "$archive.sha256"
+            else
+                mv -fT -- "$publish/$archive" "$archive"
+                mv -fT -- "$publish/$archive.sha256" "$archive.sha256"
+            fi
             mv -fT -- "$publish/SHA256SUMS" SHA256SUMS
         ) 9>"$destination/.release.lock"
         printf 'Archive written to %s/%s\n' "$destination" "$archive"

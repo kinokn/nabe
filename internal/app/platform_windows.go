@@ -106,6 +106,8 @@ func filesystems(paths ...string) (string, error) {
 	return strings.Join(keys, "\n"), nil
 }
 
+func fileMount(path string) (string, error) { return filesystems(path) }
+
 func localDatabase(path string) error {
 	volume, err := volumeRoot(path)
 	if err != nil {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"nabe/internal/deps"
 	"nabe/internal/store"
 )
 
@@ -36,8 +38,16 @@ func (m *model) restoreJobs(tasks []store.Task) {
 		if m.jobs[path] != nil {
 			continue
 		}
+		var params encodingParameters
+		if json.Unmarshal([]byte(task.Parameters), &params) != nil {
+			params.Encoder = task.Parameters
+		}
+		codec := deps.VideoCodec(strings.TrimSuffix(params.Encoder, "_nvenc"))
+		if codec.Encoder() == "" {
+			codec = ""
+		}
 		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log, restored: true, redo: task.Redo,
-			request: encodeRequest{path: path}, outputSize: task.OutputSize}
+			request: encodeRequest{path: path, codec: codec}, outputSize: task.OutputSize}
 		m.jobOrder = append(m.jobOrder, path)
 	}
 }
@@ -48,7 +58,7 @@ func (m *model) showHistory() tea.Cmd {
 		if len(m.jobOrder) > 0 {
 			path = m.jobOrder[m.jobCursor]
 		}
-	} else if n := m.current(); n != nil && n.file != nil {
+	} else if n := m.current(); n != nil && n.file != nil && !n.file.outputOnly {
 		path = n.path
 	}
 	if path == "" || m.persistence == nil {

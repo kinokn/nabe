@@ -53,6 +53,12 @@ func makeTree(directory string, files []recording) (*node, map[string]*node) {
 	}
 	for i := range files {
 		f := &files[i]
+		if f.outputOnly {
+			n := &node{path: f.Path, file: f, parent: root}
+			index[f.Path] = n
+			root.children = append(root.children, n)
+			continue
+		}
 		if f.Path == directory || !config.Contains(directory, f.Path) {
 			continue
 		}
@@ -86,7 +92,8 @@ func compactDate(value string) string {
 }
 
 func matches(file *recording, filter int, terms []string) bool {
-	if (filter == 1 && file.Status != "done") || (filter == 2 && file.Status == "done") {
+	done := file.Status == "done" || file.outputOnly
+	if (filter == 1 && !done) || (filter == 2 && done) {
 		return false
 	}
 	path := strings.ToLower(file.Path)

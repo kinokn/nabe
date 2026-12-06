@@ -212,7 +212,6 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 			args     []string
 			expected string
 		}{
-			{[]string{"-hide_banner", "-h", "encoder=av1_nvenc"}, "Encoder av1_nvenc"},
 			{[]string{"-hide_banner", "-h", "encoder=aac"}, "Encoder aac"},
 			{[]string{"-hide_banner", "-h", "filter=ass"}, "Filter ass"},
 			{[]string{"-hide_banner", "-h", "filter=color"}, "Filter color"},
@@ -223,6 +222,18 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 			if err != nil || !strings.Contains(out, check.expected) {
 				return status, fmt.Errorf("required capability unavailable: %s", check.expected)
 			}
+		}
+		available := false
+		for _, codec := range VideoCodecs() {
+			encoder := codec.Encoder()
+			out, err := command(ctx, work, path, nil, "-hide_banner", "-h", "encoder="+encoder)
+			if err == nil && strings.Contains(out, "Encoder "+encoder+" ") {
+				available = true
+				break
+			}
+		}
+		if !available {
+			return status, errors.New("no supported NVENC video encoder found")
 		}
 		if _, err := command(ctx, work, path, hevcFLV, "-nostdin", "-v", "error", "-xerror", "-f", "flv", "-i", "pipe:0",
 			"-frames:v", "1", "-fps_mode", "passthrough", "-f", "null", "-"); err != nil {
@@ -273,9 +284,9 @@ func checkDanmaku(ctx context.Context, work, path string) error {
 	return nil
 }
 
-func Hardware(ctx context.Context, work, path string) error {
+func Hardware(ctx context.Context, work, path string, codec VideoCodec) error {
 	_, err := command(ctx, work, path, nil, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
-		"-frames:v", "5", "-c:v", "av1_nvenc", "-f", "null", "-")
+		"-frames:v", "5", "-c:v", codec.Encoder(), "-f", "null", "-")
 	return err
 }
 

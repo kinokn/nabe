@@ -16,6 +16,9 @@ at `licenses/dependencies.lock`. The DanmakuFactory asset-ID URL identifies the
 specific upload. The upstream browser download is a fallback for API limits
 and must pass the same pinned hash.
 
+The Nabe executable embeds a synthetic single-frame HEVC/FLV fixture used to
+test decoder compatibility. See `internal/deps/hevc-flv.bin` in the source tree.
+
 `make package-offline` is for personal use. Public distribution of an FFmpeg
 bundle requires the exact corresponding source for the supplied build,
 including applicable patches, build and installation scripts, and covered

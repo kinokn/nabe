@@ -73,11 +73,13 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 	}
 	printDependencies(report)
 	if doctor {
-		if report[deps.FFmpeg].Ready {
-			err := deps.Hardware(ctx, manager.Temp, report[deps.FFmpeg].Path)
-			fmt.Println("AV1 NVENC runtime", environmentStatus(err))
-		} else {
-			fmt.Println("AV1 NVENC runtime unavailable (compatible FFmpeg required)")
+		for _, codec := range deps.VideoCodecs() {
+			if report[deps.FFmpeg].Ready {
+				err := deps.Hardware(ctx, manager.Temp, report[deps.FFmpeg].Path, codec)
+				fmt.Println(codec.Encoder(), environmentStatus(err))
+			} else {
+				fmt.Println(codec.Encoder(), "unavailable (compatible FFmpeg required)")
+			}
 		}
 	}
 	return errors.Join(checkErr, missingDependencies(report))
@@ -120,6 +122,11 @@ func installDependencies(ctx context.Context, c config.Settings, manager deps.Ma
 func (m *model) confirmEncoding(requests []encodeRequest) bool {
 	if !m.canEncode(requests) {
 		return false
+	}
+	for i := range requests {
+		if requests[i].codec == "" {
+			requests[i].codec = m.codec
+		}
 	}
 	m.confirm = requests
 	return true
