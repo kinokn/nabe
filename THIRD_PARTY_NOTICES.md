@@ -1,7 +1,6 @@
 # Nabe third-party notices
 
 Nabe's application code is offered under the MIT terms in [LICENSE](LICENSE).
-The copyright attribution field awaits confirmation by the project owner.
 
 ## External media tools
 
