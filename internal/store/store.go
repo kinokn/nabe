@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -53,17 +52,6 @@ type Snapshot struct {
 	Inventory
 }
 
-const unmatchedSchema = `
-CREATE TABLE unmatched (
-	root_id INTEGER NOT NULL REFERENCES roots(id),
-	path TEXT NOT NULL,
-	kind INTEGER NOT NULL,
-	size INTEGER NOT NULL,
-	mtime INTEGER NOT NULL,
-	PRIMARY KEY(root_id, path, kind)
-) WITHOUT ROWID;
-`
-
 const schema = `
 CREATE TABLE roots (
 	id INTEGER PRIMARY KEY,
@@ -84,6 +72,14 @@ CREATE TABLE files (
 	out_mtime INTEGER NOT NULL,
 	flags INTEGER NOT NULL,
 	PRIMARY KEY(root_id, path)
+) WITHOUT ROWID;
+CREATE TABLE unmatched (
+	root_id INTEGER NOT NULL REFERENCES roots(id),
+	path TEXT NOT NULL,
+	kind INTEGER NOT NULL,
+	size INTEGER NOT NULL,
+	mtime INTEGER NOT NULL,
+	PRIMARY KEY(root_id, path, kind)
 ) WITHOUT ROWID;
 CREATE TABLE metadata (
 	root_id INTEGER NOT NULL,
@@ -115,7 +111,7 @@ CREATE TABLE tasks (
 CREATE INDEX tasks_by_file ON tasks(root_id, path, id DESC);
 `
 
-func databaseURI(path, query string) (string, error) {
+func databaseURI(path string) (string, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -125,12 +121,12 @@ func databaseURI(path, query string) (string, error) {
 	if !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
-	uri := url.URL{Scheme: "file", Path: name, RawQuery: query}
+	uri := url.URL{Scheme: "file", Path: name, RawQuery: "_pragma=busy_timeout(4000)&_pragma=foreign_keys(1)&_txlock=immediate"}
 	return uri.String(), nil
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
-	uri, err := databaseURI(path, "_pragma=busy_timeout(4000)&_pragma=foreign_keys(1)&_txlock=immediate")
+	uri, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
@@ -145,19 +141,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		switch version {
-		case schemaVersion:
+		if version == schemaVersion {
 			return nil
-		case 0:
-			if _, err := tx.ExecContext(ctx, schema); err != nil {
-				return err
-			}
-		case 1:
-			// Keep v1 fingerprints, metadata and task history in place.
-		default:
-			return fmt.Errorf("unsupported SQLite schema version %d (supported: %d)", version, schemaVersion)
 		}
-		if _, err := tx.ExecContext(ctx, unmatchedSchema); err != nil {
+		if version != 0 {
+			return fmt.Errorf("unsupported SQLite schema version %d (expected %d). Configure a new database_file", version, schemaVersion)
+		}
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
@@ -167,38 +157,6 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-// Copy snapshots a legacy database, including committed WAL contents, without
-// overwriting a destination database.
-func Copy(ctx context.Context, source, destination string) error {
-	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	uri, err := databaseURI(source, "mode=ro&_pragma=busy_timeout(4000)")
-	if err != nil {
-		return err
-	}
-	db, err := sql.Open("sqlite", uri)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	file, err := os.CreateTemp(filepath.Dir(destination), ".nabe-db-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", file.Name()); err != nil {
-		return err
-	}
-	if err := os.Link(file.Name(), destination); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

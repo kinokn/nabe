@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"slices"
 	"sort"
 	"time"
 
@@ -93,29 +92,23 @@ func availableTargets(c config.Settings, r recording.Recording) ([]deleteTarget,
 			}
 		}
 	}
-	outputs := r.OtherOutputs
-	if r.Output.Present() && r.Output.Info != nil {
-		outputs = append([]recording.File{r.Output.File}, outputs...)
-	}
-	if len(outputs) == 0 {
+	output := r.Output
+	if !output.Present() || output.Info == nil {
 		return list, nil
 	}
 	expected, err := c.OutputPath(r.Path)
 	if err != nil {
 		return nil, err
 	}
-	legacy := scanner.LegacyOutputs(r.Path, expected)
-	for _, output := range outputs {
-		if output.Path != expected && !slices.Contains(legacy[:], output.Path) {
-			return nil, fmt.Errorf("invalid output path: %s", output.Path)
-		}
-		if err := filesystem.Unchanged(output.Path, output.Info); err != nil {
+	if output.Path != expected {
+		return nil, fmt.Errorf("invalid output path: %s", output.Path)
+	}
+	if err := filesystem.Unchanged(output.Path, output.Info); err != nil {
+		return nil, err
+	}
+	if !os.SameFile(output.Info, video) {
+		if err := add(deleteOutput, output.Path, output.Info); err != nil {
 			return nil, err
-		}
-		if !os.SameFile(output.Info, video) {
-			if err := add(deleteOutput, output.Path, output.Info); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return list, nil

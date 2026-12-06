@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"math"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"time"
 
 	"nabe/configs"
@@ -39,13 +37,6 @@ func defaults() map[string]any {
 }
 
 func Load(base, path string) (Settings, error) {
-	if filepath.Ext(path) == ".conf" {
-		values, err := readLegacy(path)
-		if err != nil {
-			return Settings{}, err
-		}
-		return settings(base, path, values)
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Settings{}, err
@@ -83,52 +74,6 @@ func Load(base, path string) (Settings, error) {
 		values[key] = value
 	}
 	return settings(base, path, resolveValues(Layout(base), values))
-}
-
-func readLegacy(path string) (map[string]string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	base := filepath.Dir(path)
-	values := resolveValues(Layout(base), defaults())
-	values["base"] = base
-	delete(values, "source_dir")
-	delete(values, "output_dir")
-	delete(values, "database_file")
-	values["font_name"] = ""
-	scan := bufio.NewScanner(file)
-	for line := 1; scan.Scan(); line++ {
-		raw := strings.TrimSpace(scan.Text())
-		if raw == "" || strings.HasPrefix(raw, "#") {
-			continue
-		}
-		key, val, ok := strings.Cut(raw, "=")
-		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
-		if !ok || key == "" {
-			return nil, fmt.Errorf("%s:%d: expected key=value", path, line)
-		}
-		switch {
-		case strings.HasPrefix(val, "'") && strings.HasSuffix(val, "'") && len(val) >= 2:
-			val = val[1 : len(val)-1]
-		case strings.HasPrefix(val, "\"") && strings.HasSuffix(val, "\"") && len(val) >= 2:
-			val = os.Expand(val[1:len(val)-1], func(name string) string { return values[name] })
-		case strings.ContainsAny(val, "\"'"):
-			return nil, fmt.Errorf("%s:%d: enclose the entire value in quotes", path, line)
-		default:
-			val = os.Expand(val, func(name string) string { return values[name] })
-		}
-		values[key] = val
-	}
-	if err := scan.Err(); err != nil {
-		return nil, err
-	}
-
-	for _, key := range pathKeys {
-		values[key] = Layout(base).Path(values[key])
-	}
-	return values, nil
 }
 
 var pathKeys = []string{"source_dir", "output_dir", "scan_dir", "tool_dir", "font_file", "theme_file", "database_file",
@@ -174,9 +119,6 @@ func settings(base, path string, values map[string]string) (Settings, error) {
 	c.DatabaseFile = values["database_file"]
 	if c.DatabaseFile == "" {
 		c.DatabaseFile = c.Layout().Database()
-		if filepath.Ext(path) == ".conf" {
-			c.DatabaseFile = filepath.Join(c.Tools, "nabe.sqlite3")
-		}
 	}
 	c.Language, c.ThemeFile = values["language"], values["theme_file"]
 	if c.Language != "en" && c.Language != "zh" {
@@ -259,46 +201,4 @@ func (c Settings) Scope(path string) (Settings, string, error) {
 		c.Source, c.Initial, c.Output, c.external = mapping.Source, mapping.Source, mapping.Output, mapping.External
 	}
 	return c, directory, err
-}
-
-// LegacyTOML preserves legacy path semantics before writing application-relative TOML.
-func LegacyTOML(base, path string) ([]byte, string, error) {
-	values, err := readLegacy(path)
-	if err != nil {
-		return nil, "", err
-	}
-	if _, err := settings(base, path, values); err != nil {
-		return nil, "", err
-	}
-	legacyDatabase := ""
-	layout := Layout(base)
-	if values["tool_dir"] == Layout(filepath.Dir(path)).Tools() {
-		if values["database_file"] == "" {
-			legacyDatabase = filepath.Join(values["tool_dir"], "nabe.sqlite3")
-		}
-		values["tool_dir"] = "bin"
-	} else if values["database_file"] == "" {
-		values["database_file"] = filepath.Join(values["tool_dir"], "nabe.sqlite3")
-	}
-	if values["database_file"] == "" || values["database_file"] == layout.Database() {
-		values["database_file"] = "data/nabe.db"
-	}
-	result := defaults()
-	for key, kind := range result {
-		switch kind.(type) {
-		case string:
-			result[key] = values[key]
-		case int64:
-			result[key], err = strconv.ParseInt(values[key], 10, 64)
-		case bool:
-			result[key], err = strconv.ParseBool(values[key])
-		case float64:
-			result[key], err = strconv.ParseFloat(values[key], 64)
-		}
-		if err != nil {
-			return nil, "", fmt.Errorf("convert %s from %s: %w", key, path, err)
-		}
-	}
-	data, err := toml.Marshal(result)
-	return data, legacyDatabase, err
 }

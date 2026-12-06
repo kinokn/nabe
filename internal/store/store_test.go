@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -46,20 +46,6 @@ func TestSchemaAndAtomicReconciliation(t *testing.T) {
 		t.Fatalf("failed transactions altered metadata: %q %v", data, err)
 	}
 	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("PRAGMA user_version=999"); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if _, err := Open(ctx, name); err == nil {
-		t.Fatal("accepted a newer schema")
-	}
-	if _, err := os.Stat(name); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -107,87 +93,41 @@ func TestTaskRecoveryAndRebuildKeepsHistory(t *testing.T) {
 	}
 }
 
-func TestCopyPreservesCommittedWAL(t *testing.T) {
-	dir := t.TempDir()
-	source, destination := filepath.Join(dir, "old.db"), filepath.Join(dir, "new.db")
-	ctx := context.Background()
-	old, err := Open(ctx, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	if _, err := old.db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		t.Fatal(err)
-	}
-	roots := Roots{"/source", "/output"}
-	if _, err := old.Queue(ctx, roots, []Task{{Path: "first.flv", Parameters: "{}"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := Copy(ctx, source, destination); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Queue(ctx, roots, []Task{{Path: "second.flv", Parameters: "{}"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := Copy(ctx, source, destination); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := Open(ctx, destination)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-	tasks, err := snapshot.Latest(ctx, roots, "")
-	if err != nil || len(tasks) != 1 || tasks[0].Path != "first.flv" {
-		t.Fatalf("copied task history: %+v, %v", tasks, err)
-	}
-}
-
-func TestOpenMigratesVersionOne(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "v1.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ExecContext(ctx, schema+`
-		PRAGMA user_version=1;
-		INSERT INTO roots(id, source, output, volume, revision) VALUES (1, '/source', '/output', 'nas', 4);
-		INSERT INTO files VALUES (1, 'room/clip.flv', 10, 20, 0, 0, 3, 40, 4);
-		INSERT INTO metadata VALUES (1, 'room/clip.flv', '{"cached":true}');
-		INSERT INTO tasks(id, root_id, path, status, redo, parameters, queued_at)
-		VALUES (1, 1, 'room/clip.flv', 'done', 0, 'av1_nvenc', 1000);`)
-	closeErr := db.Close()
-	if err != nil || closeErr != nil {
-		t.Fatalf("create v1 fixture: %v, %v", err, closeErr)
-	}
-	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	roots := Roots{Source: "/source", Output: "/output"}
-	before, err := s.Load(ctx, roots, "room")
-	file := before.Files["room/clip.flv"]
-	if err != nil || before.Revision != 4 || before.Volume != "nas" || file.Flags != 4 || file.Out.Size != 3 {
-		t.Fatalf("migration lost the original snapshot: %+v, %v", before, err)
-	}
-	history, err := s.History(ctx, roots, file.Path)
-	if err != nil || len(history) != 1 || history[0].Status != "done" || history[0].Parameters != "av1_nvenc" {
-		t.Fatalf("migration lost task history: %+v, %v", history, err)
-	}
-	key := UnmatchedKey{Path: "room/lone.mp4", Kind: UnmatchedOutput}
-	stamp := filesystem.Stamp{Size: 5, MTime: 60}
-	if err := s.Reconcile(ctx, roots, "room", "nas", before,
-		Inventory{Files: before.Files, Unmatched: map[UnmatchedKey]filesystem.Stamp{key: stamp}}, false); err != nil {
-		t.Fatal(err)
-	}
-	after, err := s.Load(ctx, roots, "room")
-	if err != nil || after.Revision != 5 || after.Unmatched[key] != stamp {
-		t.Fatalf("new inventory was not saved: %+v, %v", after, err)
-	}
-	data, err := s.Metadata(ctx, roots, file.Path, file.Input)
-	if err != nil || string(data) != `{"cached":true}` {
-		t.Fatalf("migration lost cached media details: %s, %v", data, err)
+func TestOpenRejectsOtherSchemasWithoutMutatingDatabase(t *testing.T) {
+	for _, version := range []int{1, 999} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(t.TempDir(), "other.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, fmt.Sprintf(`
+				PRAGMA user_version=%d;
+				CREATE TABLE marker (value TEXT);
+				INSERT INTO marker VALUES ('original');
+			`, version)); err != nil {
+				t.Fatal(err)
+			}
+			if s, err := Open(ctx, path); err == nil {
+				s.Close()
+				t.Fatal("opened an unsupported database schema")
+			}
+			var savedVersion, tableCount int
+			var value string
+			if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&savedVersion); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&tableCount); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, "SELECT value FROM marker").Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			if savedVersion != version || tableCount != 1 || value != "original" {
+				t.Fatalf("schema guard changed database: version %d, tables %d, marker %q", savedVersion, tableCount, value)
+			}
+		})
 	}
 }

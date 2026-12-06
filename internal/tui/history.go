@@ -41,12 +41,12 @@ func (m *model) restoreJobs(tasks []store.Task) {
 			continue
 		}
 		var params encodingParameters
-		if json.Unmarshal([]byte(task.Parameters), &params) != nil {
-			params.Encoder = task.Parameters
-		}
-		codec := deps.VideoCodec(strings.TrimSuffix(params.Encoder, "_nvenc"))
-		if codec.Encoder() == "" {
-			codec = ""
+		var codec deps.VideoCodec
+		if json.Unmarshal([]byte(task.Parameters), &params) == nil {
+			value := deps.VideoCodec(strings.TrimSuffix(params.Encoder, "_nvenc"))
+			if value.Encoder() != "" {
+				codec = value
+			}
 		}
 		m.jobs[path] = &job{path: path, status: task.Status, log: task.Log, restored: true, redo: task.Redo,
 			request: encodeRequest{path: path, codec: codec}, outputSize: task.OutputSize}

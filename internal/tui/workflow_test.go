@@ -153,8 +153,8 @@ func TestPublishDoesNotOverwriteUnexpectedOutput(t *testing.T) {
 
 func TestConfigLanguageAndRootChoice(t *testing.T) {
 	c := testWorkspace(t)
-	conf := filepath.Join(c.Base, "nabe.conf")
-	testFile(t, conf, "source_dir='$base/source'\noutput_dir=output\n", 0)
+	conf := filepath.Join(c.Base, "nabe.toml")
+	testFile(t, conf, "source_dir = '$base/source'\noutput_dir = 'output'\n", 0)
 	got, err := config.Load(c.Base, conf)
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestConfigLanguageAndRootChoice(t *testing.T) {
 	if got.Language != "en" || got.Initial != got.Source || !strings.HasSuffix(got.Source, "/$base/source") {
 		t.Fatalf("unexpected defaults or literal path: %+v", got)
 	}
-	testFile(t, conf, "source_dir=\"$base/source\"\nscan_dir=\"$source_dir/日文\"\noutput_dir=output\nlanguage=zh\n", 0)
+	testFile(t, conf, "source_dir = 'source'\nscan_dir = 'source/日文'\noutput_dir = 'output'\nlanguage = 'zh'\n", 0)
 	got, err = config.Load(c.Base, conf)
 	if err != nil || got.Language != "zh" || got.Initial != filepath.Join(c.Source, "日文") {
 		t.Fatalf("unexpected config: %+v %v", got, err)

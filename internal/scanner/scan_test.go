@@ -47,7 +47,7 @@ func testFile(t *testing.T, path, contents string, age time.Duration) {
 	}
 }
 
-func TestNativeScanNoXMLAndIgnoreLegacyOutput(t *testing.T) {
+func TestUnmatchedOutputDoesNotCompleteRecording(t *testing.T) {
 	c := testWorkspace(t)
 	dir := filepath.Join(c.Source, "房间")
 	good, recent, conflict := filepath.Join(dir, "record.flv"), filepath.Join(dir, "new.mp4"), filepath.Join(dir, "same.flv")
@@ -55,7 +55,8 @@ func TestNativeScanNoXMLAndIgnoreLegacyOutput(t *testing.T) {
 	testFile(t, recent, "still writing", 0)
 	testFile(t, conflict, "input", 48*time.Hour)
 	testFile(t, filesystem.Stem(conflict)+".MP4", "input", 48*time.Hour)
-	testFile(t, filepath.Join(c.Output, "房间", "record.flv.av1.mp4"), "legacy ignored", 0)
+	unmatched := filepath.Join(c.Output, "房间", "record.flv.av1.mp4")
+	testFile(t, unmatched, "unmatched output", 0)
 	walk, _, err := walkRecordings(context.Background(), c, c.Source, store.Snapshot{}, false,
 		func(context.Context, string) (bool, error) { t.Fatal("unexpected output probe"); return false, nil }, nil)
 	if err != nil {
@@ -63,8 +64,11 @@ func TestNativeScanNoXMLAndIgnoreLegacyOutput(t *testing.T) {
 	}
 	files := byPath(walk.records)
 	if r := files[good]; !r.Selectable() || r.Danmaku.State != recording.DanmakuMissing ||
-		r.Output.Present() || len(r.OtherOutputs) != 1 {
-		t.Fatalf("expected selectable recording with its legacy output: %+v", r)
+		r.Output.Present() {
+		t.Fatalf("expected selectable recording without a companion: %+v", r)
+	}
+	if r := files[unmatched]; !r.OutputOnly() || r.Output.Verification != recording.Unverified {
+		t.Fatalf("expected separately indexed unmatched output: %+v", r)
 	}
 	if r := files[recent]; !r.Recent || r.Selectable() {
 		t.Fatalf("recent source must wait: %+v", r)

@@ -25,8 +25,8 @@ import (
 var hevcFLV []byte
 
 type Manager struct {
-	Base, Bin, Temp, Legacy, SearchFile string
-	Explicit                            map[string]string
+	Base, Bin, Temp, ToolDir, SearchFile string
+	Explicit                             map[string]string
 }
 
 type Status struct {
@@ -110,8 +110,8 @@ func (m Manager) Check(ctx context.Context) (Report, error) {
 			if explicit := m.Explicit[name]; explicit != "" {
 				candidates = append(candidates, explicit)
 			}
-			if m.Legacy != "" && filepath.Clean(m.Legacy) != filepath.Clean(m.Bin) {
-				candidates = append(candidates, filepath.Join(m.Legacy, Executable(name)))
+			if m.ToolDir != "" && filepath.Clean(m.ToolDir) != filepath.Clean(m.Bin) {
+				candidates = append(candidates, filepath.Join(m.ToolDir, Executable(name)))
 			}
 			if folder := active[name]; folder != "" {
 				candidates = append(candidates, filepath.Join(m.Bin, folder, Executable(name)))

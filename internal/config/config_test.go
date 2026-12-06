@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"nabe/internal/filesystem"
@@ -34,42 +33,26 @@ func TestDefaultAndCustomConfigPaths(t *testing.T) {
 	}
 }
 
-func TestLegacyImportPreservesSettings(t *testing.T) {
-	old := Layout(t.TempDir())
-	path := old.Path("nabe.conf")
-	legacy := `source_dir='录制'
-scan_dir="$source_dir/直播间"
-output_dir='output'
-tool_dir="$base/bin"
-font_file='assets/my font.ttf'
-font_name='My Font'
-scroll_seconds=8.5
-`
-	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
-	}
+func TestExplicitConfigUsesApplicationPaths(t *testing.T) {
 	layout := Layout(t.TempDir())
-	if _, err := layout.Prepare(); err != nil {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	data := `source_dir = '录制'
+scan_dir = '录制/直播间'
+output_dir = 'output'
+tool_dir = 'tools'
+font_file = 'assets/my font.ttf'
+font_name = 'My Font'
+scroll_seconds = 8.5
+database_file = 'data/custom.db'
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	data, db, err := LegacyTOML(string(layout), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if db != filepath.Join(old.Tools(), "nabe.sqlite3") {
-		t.Fatal(db)
-	}
-	if err := CreateFile(layout.Config(), data); err != nil {
-		t.Fatal(err)
-	}
-	c, err := Load(string(layout), layout.Config())
-	if err != nil || c.Initial != old.Path("录制/直播间") || c.Output != old.Path("output") ||
-		c.FontFile != old.Path("assets/my font.ttf") || c.FontName != "My Font" || c.ScrollSeconds != "8.5" ||
-		c.Tools != layout.Tools() || c.DatabaseFile != layout.Database() {
-		t.Fatalf("migrated settings: %+v, %v", c, err)
-	}
-	if strings.Contains(string(data), "$source_dir") {
-		t.Fatal("legacy interpolation was not resolved")
+	c, err := Load(string(layout), path)
+	if err != nil || c.Initial != layout.Path("录制/直播间") || c.Output != layout.Path("output") ||
+		c.FontFile != layout.Path("assets/my font.ttf") || c.FontName != "My Font" || c.ScrollSeconds != "8.5" ||
+		c.Tools != layout.Path("tools") || c.DatabaseFile != layout.Path("data/custom.db") {
+		t.Fatalf("explicit configuration: %+v, %v", c, err)
 	}
 }
 

@@ -35,10 +35,6 @@ func (l Layout) Prepare() ([]string, error) {
 }
 
 func CreateDefault(path string) error {
-	return CreateFile(path, []byte(configs.Example))
-}
-
-func CreateFile(path string, data []byte) error {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -47,7 +43,7 @@ func CreateFile(path string, data []byte) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, writeErr := file.Write(data)
+	_, writeErr := file.WriteString(configs.Example)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}

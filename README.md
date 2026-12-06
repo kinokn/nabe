@@ -32,7 +32,7 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 | `./nabe --check` | 初始化并检查运行目录、配置、依赖、数据库及录像和输出路径。 |
 | `./nabe doctor` | 检查依赖并试编码，验证 GPU 和驱动的 NVENC 能力。 |
 
-程序依次检查配置中的单工具路径、旧版 `tool_dir`、应用 `bin/`、向导保存的搜索目录及系统 PATH，可使用通过兼容性检查的其他版本。缺少 ffprobe 时仍可浏览已保存的索引和任务记录，成片验证、媒体探测和压制需要 ffprobe。缺少 DanmakuFactory 时仍可压制无弹幕录像。
+程序依次检查配置中的单工具路径、`tool_dir`、应用 `bin/`、向导保存的搜索目录及系统 PATH，可使用通过兼容性检查的其他版本。缺少 ffprobe 时仍可浏览已保存的索引和任务记录，成片验证、媒体探测和压制需要 ffprobe。缺少 DanmakuFactory 时仍可压制无弹幕录像。
 
 ## 配置和操作
 
@@ -48,6 +48,6 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 退出 Nabe，备份 `conf/`、`data/`、`fonts/`、`logs/` 和已安装的 `bin/`，在独立目录解包新版本后迁移这些本地文件。复核配置中的绝对路径。历史记录中的日志仍按原先保存的绝对路径查找。
 
-按 `B` 可重建当前范围的扫描缓存并保留任务历史。重置 SQLite 会同时清空缓存和历史。旧版配置可用 `./nabe --import-config /path/to/old/nabe.conf` 导入，或用 `./nabe --config /path/to/old/nabe.conf` 直接读取。
+按 `B` 可重建当前范围的扫描缓存并保留任务历史。配置使用 TOML。若程序报数据库结构不匹配，可将 `database_file` 指向新路径，从空索引开始。
 
 [Nabe 许可证](LICENSE) · [第三方声明和许可证](licenses/THIRD_PARTY_NOTICES.md)

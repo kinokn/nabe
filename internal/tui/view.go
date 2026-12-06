@@ -368,9 +368,6 @@ func (m *model) detailLines(width int) []string {
 	if f.Output.Present() {
 		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(f.Output.Path))))
 	}
-	for _, output := range f.OtherOutputs {
-		lines = append(lines, m.skin.Muted.Render(m.text("detail.output_name")+safe(filepath.Base(output.Path))))
-	}
 	switch {
 	case m.detail.err != nil:
 		lines = append(lines, m.text("detail.video")+m.skin.Muted.Render(m.text("detail.unavailable")))

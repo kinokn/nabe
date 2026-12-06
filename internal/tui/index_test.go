@@ -329,7 +329,7 @@ func TestScanFailurePreservesCacheAndHistoryDoesNotMarkDone(t *testing.T) {
 	if live.err != nil {
 		t.Fatal(live.err)
 	}
-	ids, err := i.Store().Queue(ctx, scanner.Roots(c), []store.Task{{Path: "a.flv", Parameters: "av1_nvenc"}})
+	ids, err := i.Store().Queue(ctx, scanner.Roots(c), []store.Task{{Path: "a.flv", Parameters: `{"Encoder":"av1_nvenc"}`}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestScanFailurePreservesCacheAndHistoryDoesNotMarkDone(t *testing.T) {
 	m.config, m.scanTarget, m.persistence = c, c.Source, i
 	m.restoreJobs(cached.history)
 	m.applyTree(cached)
-	if m.jobs[a] == nil || m.jobs[a].status != "done" || m.recordingStatus(m.index[a].file) == "done" {
+	if m.jobs[a] == nil || m.jobs[a].status != "done" || string(m.jobs[a].request.codec) != "av1" || m.recordingStatus(m.index[a].file) == "done" {
 		t.Fatal("queue history did not remain distinct from recording state")
 	}
 	m.project(a)

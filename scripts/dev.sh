@@ -21,12 +21,4 @@ trap 'rm -f -- "$binary"' EXIT
 install -m 0755 -- build/bin/nabe "$binary"
 mv -fT -- "$binary" .dev/nabe
 
-if [[ ! -e .dev/conf/nabe.toml && ! -L .dev/conf/nabe.toml ]]; then
-    for legacy in nabe.local.conf nabe.conf; do
-        if [[ -f "$legacy" ]]; then
-            .dev/nabe --import-config "$legacy"
-            break
-        fi
-    done
-fi
 exec .dev/nabe "$@"

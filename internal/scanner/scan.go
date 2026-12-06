@@ -11,19 +11,18 @@ import (
 	"time"
 
 	"nabe/internal/config"
-	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/recording"
 	"nabe/internal/store"
 )
 
-// Keep the first five flags stable for existing index rows.
+// These bits are stored in SQLite.
 const (
 	indexConflict = 1 << iota
 	indexBlocked
 	indexOutputValid
 	indexOutputInvalid
-	indexOutputUnverified
+	_
 	indexXMLPresent
 	indexXMLConflict
 	indexOutputPresent
@@ -31,14 +30,6 @@ const (
 
 func Roots(c config.Settings) store.Roots {
 	return store.Roots{Source: c.Source, Output: c.Output}
-}
-
-func LegacyOutputs(source, final string) [3]string {
-	var paths [3]string
-	for i, codec := range deps.VideoCodecs() {
-		paths[i] = filepath.Join(filepath.Dir(final), filepath.Base(source)+"."+string(codec)+".mp4")
-	}
-	return paths
 }
 
 func IsSource(c config.Settings, path string) bool {
@@ -87,7 +78,7 @@ func indexedRecording(c config.Settings, f store.File, cutoff time.Time) recordi
 	if f.Flags&indexXMLConflict != 0 || (r.Conflict && r.Danmaku.Present()) {
 		r.Danmaku.State = recording.DanmakuConflict
 	}
-	if f.Out != (filesystem.Stamp{}) || f.Flags&(indexOutputPresent|indexOutputValid|indexOutputInvalid|indexOutputUnverified) != 0 {
+	if f.Flags&indexOutputPresent != 0 {
 		if out, err := c.OutputPath(path); err == nil {
 			r.Output.File = recording.File{Path: out, Stamp: f.Out}
 		}
@@ -203,7 +194,7 @@ func walkRecordings(ctx context.Context, c config.Settings, directory string, ol
 
 func hadOutputs(old store.Snapshot) bool {
 	for _, f := range old.Files {
-		if f.Out != (filesystem.Stamp{}) || f.Flags&indexOutputPresent != 0 {
+		if f.Flags&indexOutputPresent != 0 {
 			return true
 		}
 	}
@@ -322,7 +313,6 @@ func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlName
 		f.Flags |= indexBlocked
 	}
 	var out fs.FileInfo
-	var legacy []recording.File
 	if f.Flags&(indexConflict|indexBlocked) == 0 {
 		final, err := w.config.OutputPath(path)
 		if err != nil {
@@ -332,28 +322,9 @@ func (w *walk) scanSource(ctx context.Context, path string, outputNames, xmlName
 		if err != nil {
 			return err
 		}
-		if !w.config.Paths().InPlace() {
-			for _, candidate := range LegacyOutputs(path, final) {
-				base := filepath.Base(candidate)
-				if outputNames[strings.ToLower(base)] != base || counts[foldedStem(base)] != 0 {
-					continue
-				}
-				legacyInfo, err := filesystem.Regular(candidate)
-				if errors.Is(err, filesystem.ErrNonRegular) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				w.claimed[candidate] = true
-				if !os.SameFile(info, legacyInfo) {
-					legacy = append(legacy, recording.File{Path: candidate, Stamp: filesystem.Fingerprint(legacyInfo), Info: legacyInfo})
-				}
-			}
-		}
 	}
 	r := indexedRecording(w.config, f, w.cutoff)
-	r.Source.Info, r.Danmaku.Info, r.Output.Info, r.OtherOutputs = info, xml, out, legacy
+	r.Source.Info, r.Danmaku.Info, r.Output.Info = info, xml, out
 	w.files.Files[f.Path] = f
 	w.records = append(w.records, r)
 	if w.progress != nil {
@@ -389,9 +360,7 @@ func (w *walk) matchOutput(ctx context.Context, f *store.File, path string, name
 		f.Flags |= indexBlocked
 	case (!w.rebuild || w.probe == nil) && before.Out == f.Out && before.Flags&(indexOutputValid|indexOutputInvalid) != 0:
 		f.Flags |= before.Flags & (indexOutputValid | indexOutputInvalid)
-	case w.probe == nil:
-		f.Flags |= indexOutputUnverified
-	default:
+	case w.probe != nil:
 		if err := filesystem.CheckPath(path); err != nil {
 			return nil, err
 		}

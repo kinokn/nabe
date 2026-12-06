@@ -9,13 +9,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/scanner"
-	"nabe/internal/store"
 	"nabe/internal/theme"
 	"nabe/internal/tui"
 )
@@ -47,7 +45,6 @@ func run(args []string, build BuildInfo) error {
 	language := flags.String("lang", "", "interface language (en or zh)")
 	showVersion := flags.Bool("version", false, "print version, commit and build platform")
 	check := flags.Bool("check", false, "initialize and check the runtime without opening the TUI")
-	importPath := flags.String("import-config", "", "import legacy .conf settings into conf/nabe.toml and exit")
 	download := flags.Bool("download", false, "setup: download and install missing dependencies")
 	rescan := flags.Bool("rescan", false, "setup: run only the local dependency check")
 	manual := flags.Bool("manual", false, "setup: print checksums and manual installation commands")
@@ -72,7 +69,7 @@ func run(args []string, build BuildInfo) error {
 	}
 	if flags.NArg() != 0 || (*language != "" && *language != "en" && *language != "zh") ||
 		setupOptions > 1 || (setupOptions > 0 && command != "setup") ||
-		(command != "" && (*check || *importPath != "")) {
+		(command != "" && *check) {
 		return errors.New("invalid arguments (see --help)")
 	}
 	if *showVersion {
@@ -97,14 +94,6 @@ func run(args []string, build BuildInfo) error {
 			return fmt.Errorf("runtime directory %s: %w", dir, err)
 		}
 	}
-	if *importPath != "" {
-		path, err := filepath.Abs(*importPath)
-		if err != nil {
-			return err
-		}
-		return importLegacy(layout, path)
-	}
-
 	path := layout.Path(*configPath)
 	if path == "" {
 		path = layout.Config()
@@ -117,7 +106,7 @@ func run(args []string, build BuildInfo) error {
 		return fmt.Errorf("load config %s: %w", path, err)
 	}
 	manager := deps.Manager{
-		Base: base, Bin: layout.Tools(), Temp: layout.Temp(), Legacy: c.Tools, Explicit: c.ExplicitTools,
+		Base: base, Bin: layout.Tools(), Temp: layout.Temp(), ToolDir: c.Tools, Explicit: c.ExplicitTools,
 		SearchFile: layout.Path("conf/dependency-paths.toml"),
 	}
 	if *manual {
@@ -202,29 +191,4 @@ func applicationRoot(override string) (string, error) {
 		return "", err
 	}
 	return filepath.Dir(executable), nil
-}
-
-func importLegacy(layout config.Layout, path string) error {
-	if _, err := os.Lstat(layout.Config()); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	data, legacyDatabase, err := config.LegacyTOML(string(layout), path)
-	if err != nil {
-		return err
-	}
-	if legacyDatabase != "" {
-		if _, err := os.Stat(legacyDatabase); err == nil {
-			if err := filesystem.CheckLocalDatabase(layout.Database()); err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := store.Copy(ctx, legacyDatabase, layout.Database()); err != nil {
-				return fmt.Errorf("copy legacy database %s: %w", legacyDatabase, err)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return config.CreateFile(layout.Config(), data)
 }

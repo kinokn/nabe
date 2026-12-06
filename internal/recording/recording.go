@@ -47,14 +47,13 @@ type Danmaku struct {
 // Recording represents a source and its companions, or an unmatched output or XML.
 // Batch task status and history are independent of these observations.
 type Recording struct {
-	Path         string
-	Source       File
-	Danmaku      Danmaku
-	Output       Output
-	OtherOutputs []File
-	Recent       bool
-	Conflict     bool
-	Blocked      bool
+	Path     string
+	Source   File
+	Danmaku  Danmaku
+	Output   Output
+	Recent   bool
+	Conflict bool
+	Blocked  bool
 }
 
 func (r Recording) OutputOnly() bool  { return !r.Source.Present() && r.Output.Present() }

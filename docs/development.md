@@ -27,6 +27,4 @@ Golden 比较去除 ANSI 序列及行尾空格后的可见文本。仅在有意�
 bash scripts/docker.sh env NABE_UPDATE_GOLDEN=1 go test ./internal/tui -run '^TestViewGolden$' -count=1
 ```
 
-如果需要迁移旧开发环境，`make dev` 优先使用已有的 `.dev/conf/nabe.toml`，首次初始化时才查找 `nabe.local.conf` 或旧版 `nabe.conf`。旧配置中的相对路径按原配置位置解析，默认的 `bin/nabe.sqlite3` 可快照到 `.dev/data/nabe.db`，已有目标库优先保留。
-
 [架构](architecture.md) · [开发约束](../AGENTS.md) · [后续计划](refactor-plan.md)
