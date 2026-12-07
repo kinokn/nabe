@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"nabe/internal/config"
-	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/scanner"
 
@@ -15,25 +14,21 @@ import (
 )
 
 const (
-	setSource = iota
-	setOutput
-	setCodec
-	setDanmaku
+	setWorkingDir = iota
 	setLanguage
 	setDependencies
 	setSave
 )
 
 type settingsDialog struct {
-	draft               config.Settings
-	cursor, top         int
-	directories, saving bool
-	err                 error
+	draft       config.Settings
+	cursor, top int
+	saving      bool
+	err         error
 }
 
 type directoryPicker struct {
 	path             string
-	output           bool
 	dirs             []string
 	cursor, top      int
 	editing, loading bool
@@ -50,27 +45,19 @@ func (m *model) openSettings() {
 	m.settings = &settingsDialog{draft: m.config}
 }
 
-func (m *model) openPicker(output bool) tea.Cmd {
-	if m.fileBusy() {
-		m.settings.err = fmt.Errorf("%s", m.text("settings.directories_busy"))
-		return nil
-	}
-	draft := m.settings.draft
-	path := draft.Source
-	if output && draft.Output != "" {
-		path = draft.Output
-	}
+func (m *model) openPicker() tea.Cmd {
+	path := m.settings.draft.WorkingDir
 	if path == "" {
-		path = draft.Base
+		path = m.settings.draft.Base
 	}
-	m.picker = &directoryPicker{output: output}
+	m.picker = &directoryPicker{}
 	return m.browseTo(path)
 }
 
 func (m *model) browseTo(path string) tea.Cmd {
 	p := m.picker
 	p.path, p.dirs, p.cursor, p.top, p.err, p.loading = path, nil, 0, 0, nil, true
-	return readFolders(path)
+	return readFolders(p, path)
 }
 
 func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
@@ -121,23 +108,11 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 		switch kind {
 		case pickerFolder:
 			return m.browseTo(path)
-		case pickerUse, pickerAlongside:
-			// Right only navigates. Enter confirms the explicitly labeled entry.
-			if key != "enter" {
+		case pickerUse:
+			if key != "enter" || p.err != nil || p.loading {
 				return nil
 			}
-			if kind == pickerUse && (p.err != nil || p.loading) {
-				return nil
-			}
-			draft := &m.settings.draft
-			if p.output {
-				draft.Output = path
-			} else {
-				if draft.Output == draft.Source {
-					draft.Output = ""
-				}
-				draft.Source = path
-			}
+			m.settings.draft.WorkingDir = path
 			m.settings.err = nil
 			m.picker = nil
 		}
@@ -154,16 +129,12 @@ type pickerEntry struct {
 
 const (
 	pickerUse = iota
-	pickerAlongside
 	pickerFolder
 )
 
 func (m *model) pickerEntries() []pickerEntry {
 	p := m.picker
 	entries := []pickerEntry{{pickerUse, m.text("picker.use"), p.path}}
-	if p.output {
-		entries = append(entries, pickerEntry{pickerAlongside, m.text("paths.alongside"), ""})
-	}
 	if parent := filepath.Dir(p.path); parent != p.path {
 		entries = append(entries, pickerEntry{pickerFolder, m.text("picker.parent"), parent})
 	}
@@ -173,12 +144,7 @@ func (m *model) pickerEntries() []pickerEntry {
 	return entries
 }
 
-func (m *model) settingsRows() []int {
-	if m.settings.directories {
-		return []int{setSource, setOutput, setSave}
-	}
-	return []int{setSource, setOutput, setCodec, setDanmaku, setLanguage, setDependencies, setSave}
-}
+var settingsRows = []int{setWorkingDir, setLanguage, setDependencies, setSave}
 
 func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	s, key := m.settings, msg.String()
@@ -187,11 +153,7 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	if key == "esc" || key == "q" || key == "ctrl+c" {
 		m.settings = nil
-		if m.config.Source == "" || key == "ctrl+c" {
-			if m.fileBusy() {
-				m.exiting = true
-				return nil
-			}
+		if m.config.WorkingDir == "" || key == "ctrl+c" {
 			return tea.Quit
 		}
 		return nil
@@ -199,29 +161,11 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	switch key {
 	case "enter", " ", "left", "right", "h", "l":
 		change := key == "enter" || key == " "
-		switch m.settingsRows()[s.cursor] {
-		case setSource:
+		switch settingsRows[s.cursor] {
+		case setWorkingDir:
 			if change {
-				return m.openPicker(false)
+				return m.openPicker()
 			}
-		case setOutput:
-			if change {
-				return m.openPicker(true)
-			}
-		case setCodec:
-			codecs := deps.VideoCodecs()
-			step := 1
-			if key == "left" || key == "h" {
-				step = len(codecs) - 1
-			}
-			for i, codec := range codecs {
-				if codec == s.draft.Codec {
-					s.draft.Codec = codecs[(i+step)%len(codecs)]
-					break
-				}
-			}
-		case setDanmaku:
-			s.draft.Danmaku = !s.draft.Danmaku
 		case setLanguage:
 			if s.draft.Language == "en" {
 				s.draft.Language = "zh"
@@ -242,7 +186,7 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 			}
 		}
 	default:
-		s.cursor = moveCursor(key, s.cursor, len(m.settingsRows()), m.settingsPage())
+		s.cursor = moveCursor(key, s.cursor, len(settingsRows), m.settingsPage())
 	}
 	return nil
 }
@@ -250,28 +194,21 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 func (m *model) saveSettings() tea.Cmd {
 	s := m.settings
 	before, next := m.config, s.draft
-	if next.Source == "" {
-		s.err = fmt.Errorf("%s", m.text("settings.source_required"))
+	if next.WorkingDir == "" {
+		s.err = fmt.Errorf("%s", m.text("settings.working_dir_required"))
 		return nil
 	}
-	if next.Output == "" {
-		next.Output = next.Source
-	}
-	rootsChanged := before.Source != next.Source || before.Output != next.Output
-	if rootsChanged && m.fileBusy() {
-		s.err = fmt.Errorf("%s", m.text("settings.directories_busy"))
-		return nil
-	}
+	directoryChanged := before.WorkingDir != next.WorkingDir
 	s.saving, s.err = true, nil
 	path := m.configPath
 	return func() tea.Msg {
-		if rootsChanged {
+		if directoryChanged {
 			lock, err := filesystem.LockBatch(before.Layout().Temp())
 			if err != nil {
 				return settingsSaved{err: err}
 			}
 			defer lock.Close()
-			if err := scanner.CheckMedia(next); err != nil {
+			if err := scanner.CheckDirectory(next.WorkingDir); err != nil {
 				return settingsSaved{err: err}
 			}
 		}
@@ -285,30 +222,24 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		m.settings.saving, m.settings.err = false, msg.err
 		return nil
 	}
-	oldRoots := m.roots()
-	msg.next.ResolvedTools = m.config.ResolvedTools
-	languageChanged := msg.next.Language != m.config.Language
-	m.config, m.settings = msg.next, nil
-	if languageChanged {
+	directoryChanged := m.config.WorkingDir != msg.next.WorkingDir
+	if msg.next.Language != m.config.Language {
 		m.setLanguage(msg.next.Language)
 	}
+	m.config, m.settings = msg.next, nil
 	m.notify("status.settings_saved")
-	if oldRoots == m.roots() {
-		m.pruneSelections()
+	if !directoryChanged {
 		return nil
 	}
-	m.records, m.tree, m.index, m.rows = nil, nil, nil, nil
-	m.cursor, m.top, m.detailScroll = 0, 0, 0
+	clear(m.files)
 	clear(m.expanded)
 	clear(m.searchCollapsed)
-	clear(m.selected)
-	clear(m.redoSelected)
-	clear(m.cleanupSelected)
-	clear(m.jobs)
-	m.jobOrder, m.jobCursor, m.jobTop = nil, 0, 0
+	m.cursor, m.top, m.detailScroll = 0, 0, 0
+	m.details = false
+	m.query = ""
 	m.search.SetValue("")
-	m.query, m.filter = "", 0
-	return m.refreshAfterOperation()
+	m.rescan = false
+	return m.initMain()
 }
 
 func (m *model) pickerPage() int   { return max(1, m.modalPage()-2) }
@@ -316,19 +247,13 @@ func (m *model) settingsPage() int { return max(1, m.modalPage()-2) }
 
 func (m *model) settingsLines(width int) []string {
 	s := m.settings
-	rows := m.settingsRows()
+	rows := settingsRows
 	top := windowTop(s.top, s.cursor, m.settingsPage())
 	var lines []string
 	for i := top; i < min(len(rows), top+m.settingsPage()); i++ {
 		switch rows[i] {
-		case setSource:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("paths.source"), safe(s.draft.Source), width-2)))
-		case setOutput:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("paths.output"), m.outputLabel(s.draft), width-2)))
-		case setCodec:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.codec"), m.text("codec."+string(s.draft.Codec)), width-2)))
-		case setDanmaku:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.danmaku"), m.danmakuLabel(s.draft), width-2)))
+		case setWorkingDir:
+			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("paths.working_dir"), safe(s.draft.WorkingDir), width-2)))
 		case setLanguage:
 			language := "English"
 			if s.draft.Language == "zh" {
@@ -371,18 +296,4 @@ func (m *model) pickerLines(width int) []string {
 		lines = append(lines, m.text("picker.hint"))
 	}
 	return lines
-}
-
-func (m *model) outputLabel(c config.Settings) string {
-	if c.Output == "" || c.Paths().InPlace() {
-		return m.text("paths.alongside")
-	}
-	return safe(c.Output)
-}
-
-func (m *model) danmakuLabel(c config.Settings) string {
-	if c.Danmaku {
-		return m.text("settings.on")
-	}
-	return m.text("settings.off")
 }

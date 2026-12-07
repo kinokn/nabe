@@ -2,9 +2,11 @@ package filesystem
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -38,61 +40,76 @@ func LockBatch(dir string) (*os.File, error) {
 	return file, nil
 }
 
-func PublishNew(from, to string) error {
-	source, err := windows.UTF16PtrFromString(from)
+func Fingerprint(path string, entry fs.FileInfo) (Stamp, error) {
+	handle, err := openPath(path, windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return Stamp{}, err
+	}
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return Stamp{}, err
+	}
+	size := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+	mtime := info.LastWriteTime.Nanoseconds()
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+		size != entry.Size() || mtime != entry.ModTime().UnixNano() {
+		return Stamp{}, fmt.Errorf("file changed while reading its attributes: %s", path)
+	}
+	var basic struct {
+		Created, Accessed, Written, Changed int64
+		Attributes, Padding                 uint32
+	}
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return Stamp{}, err
+	}
+	return Stamp{
+		Size: size, MTime: mtime, ChangeTime: basic.Changed,
+		Identity: fmt.Sprintf("%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow),
+	}, nil
+}
+
+func InspectMounts(path string) (Mounts, error) {
+	handle, err := openPath(path, windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return Mounts{}, err
+	}
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return Mounts{}, err
+	}
+	return Mounts{Stable: fmt.Sprintf("%s:%d", strings.ToLower(filepath.VolumeName(path)), info.VolumeSerialNumber)}, nil
+}
+
+func openPath(path string, access uint32) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateFile(name, access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+}
+
+func DirectoryAccess(path string, readOnly bool) error {
+	access := uint32(windows.FILE_LIST_DIRECTORY | windows.FILE_READ_ATTRIBUTES)
+	if !readOnly {
+		access |= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA
+	}
+	handle, err := openPath(path, access)
 	if err != nil {
 		return err
 	}
-	dest, err := windows.UTF16PtrFromString(to)
-	if err != nil {
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return err
 	}
-	return windows.MoveFile(source, dest)
-}
-
-func InspectMounts(paths ...string) (Mounts, error) {
-	var keys []string
-	for _, path := range paths {
-		key, err := FileMount(path)
-		if err != nil {
-			return Mounts{}, err
-		}
-		keys = append(keys, key)
-	}
-	return Mounts{Stable: strings.Join(keys, "\n")}, nil
-}
-
-func FileMount(path string) (string, error) {
-	for {
-		name, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			return "", err
-		}
-		handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
-			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-			nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-		if err == nil {
-			defer windows.CloseHandle(handle)
-			var info windows.ByHandleFileInformation
-			if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("%s:%d", strings.ToLower(filepath.VolumeName(path)), info.VolumeSerialNumber), nil
-		}
-		if !os.IsNotExist(err) || filepath.Dir(path) == path {
-			return "", err
-		}
-		path = filepath.Dir(path)
-	}
-}
-
-func DirectoryAccess(path string, _ bool) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("not a directory: %s", path)
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("not a regular directory: %s", path)
 	}
 	return nil
 }

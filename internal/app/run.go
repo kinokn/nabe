@@ -111,10 +111,10 @@ func run(args []string, build BuildInfo) error {
 	if *manual {
 		return printManual(manager)
 	}
-	backgroundCheck := command == "" && !*check && c.Source != ""
+	backgroundCheck := command == "" && !*check
 	var report deps.Report
 	var reportErr error
-	if !backgroundCheck {
+	if command != "" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		report, reportErr = manager.Check(ctx)
 		interrupted := ctx.Err()
@@ -130,7 +130,6 @@ func run(args []string, build BuildInfo) error {
 	}
 
 	palette, themeErr := theme.Load(c.ThemeFile)
-	c.ResolvedTools = report.Paths()
 	opts := tui.Options{
 		Settings: c, Styles: palette.Styles(), Manager: &manager, Dependencies: report, DependencyErr: reportErr,
 		Language: *language, Version: build.Version, ConfigPath: path, BackgroundDependencyCheck: backgroundCheck,
@@ -139,9 +138,10 @@ func run(args []string, build BuildInfo) error {
 		opts.SetupOnly = true
 		return tui.Run(opts)
 	}
-	if *check && (report.Missing() > 0 || reportErr != nil) {
-		printDependencies(report)
-		return errors.Join(missingDependencies(report), reportErr)
+	if *check {
+		if err := errors.Join(scanner.CheckDirectory(c.WorkingDir), themeErr); err != nil {
+			return err
+		}
 	}
 
 	db, err := openStore(context.Background(), c)
@@ -149,25 +149,13 @@ func run(args []string, build BuildInfo) error {
 		return fmt.Errorf("open SQLite database %s: %w", c.DatabaseFile, err)
 	}
 	defer db.Close()
-	opts.Store, opts.Index = db, scanner.NewIndex(db)
-	var fontErr error
-	if c.FontFile != "" {
-		font, err := os.Open(c.FontFile)
-		if err == nil {
-			font.Close()
-		} else {
-			fontErr = fmt.Errorf("danmaku font %s: %w", c.FontFile, err)
-		}
-	}
 	if *check {
-		if err := errors.Join(scanner.CheckMedia(c), themeErr, fontErr); err != nil {
-			return err
-		}
 		fmt.Printf("Runtime ready. Config %s, SQLite %s\n", path, c.DatabaseFile)
 		return nil
 	}
 
-	opts.ThemeErr, opts.FontErr = themeErr, fontErr
+	opts.Index = scanner.NewIndex(db)
+	opts.ThemeErr = themeErr
 	return tui.Run(opts)
 }
 

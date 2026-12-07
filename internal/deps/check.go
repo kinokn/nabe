@@ -3,8 +3,6 @@ package deps
 import (
 	"bytes"
 	"context"
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,11 +16,6 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 )
-
-// One synthetic 64×64 HEVC frame in a legacy Codec ID 12 FLV video tag.
-//
-//go:embed hevc-flv.bin
-var hevcFLV []byte
 
 type Manager struct {
 	Base, Bin, Temp, ToolDir, SearchFile string
@@ -45,16 +38,6 @@ func (r Report) Missing() int {
 		}
 	}
 	return count
-}
-
-func (r Report) Paths() map[string]string {
-	result := make(map[string]string)
-	for name, status := range r {
-		if status.Ready {
-			result[name] = status.Path
-		}
-	}
-	return result
 }
 
 type searchConfig struct {
@@ -202,12 +185,6 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 	if status.Version == "" {
 		return status, errors.New("unrecognized version output")
 	}
-	if name == FFmpeg || name == FFprobe {
-		out, err := command(ctx, work, path, nil, "-hide_banner", "-h", "demuxer=mov")
-		if err != nil || !strings.Contains(out, "Demuxer mov,mp4") {
-			return status, errors.New("MP4 input demuxer unavailable")
-		}
-	}
 	switch name {
 	case FFmpeg:
 		checks := []struct {
@@ -236,24 +213,6 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 		}
 		if !available {
 			return status, errors.New("no supported NVENC video encoder found")
-		}
-		if _, err := command(ctx, work, path, hevcFLV, "-nostdin", "-v", "error", "-xerror", "-f", "flv", "-i", "pipe:0",
-			"-frames:v", "1", "-fps_mode", "passthrough", "-f", "null", "-"); err != nil {
-			return status, fmt.Errorf("legacy HEVC FLV decode failed: %w", err)
-		}
-	case FFprobe:
-		out, err := command(ctx, work, path, hevcFLV, "-v", "error", "-f", "flv", "-show_entries",
-			"stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration", "-of", "json", "pipe:0")
-		// Require the legacy HEVC stream and dimensions used by the media workflow.
-		var streams struct {
-			Streams []struct {
-				Codec         string `json:"codec_name"`
-				Width, Height int
-			}
-		}
-		if err != nil || json.Unmarshal([]byte(out), &streams) != nil || len(streams.Streams) != 1 ||
-			streams.Streams[0].Codec != "hevc" || streams.Streams[0].Width != 64 || streams.Streams[0].Height != 64 {
-			return status, errors.New("legacy HEVC FLV metadata check failed")
 		}
 	case Danmaku:
 		if err := checkDanmaku(ctx, work, path); err != nil {

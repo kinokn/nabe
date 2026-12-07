@@ -3,224 +3,434 @@ package scanner
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
-	"nabe/internal/recording"
+	"nabe/internal/fileindex"
 	"nabe/internal/store"
-	"nabe/internal/testfixture"
 )
 
-func TestRefreshInPlaceKeepsUnmatchedFilesInCache(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("fixture uses a shell probe")
+const probeJSON = `{"streams":[
+	{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30000/1001"},
+	{"index":1,"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"channel_layout":"stereo","bit_rate":"128000"}],
+	"format":{"format_name":"matroska,webm","duration":"3.5","bit_rate":"512000"}}`
+
+type fixture struct {
+	root, dbPath, tool, log string
+	db                      *store.Store
+	index                   *Index
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	base := t.TempDir()
+	f := &fixture{
+		root: filepath.Join(base, "work"), dbPath: filepath.Join(base, "index.db"),
+		tool: filepath.Join(base, "ffprobe"), log: filepath.Join(base, "probes"),
 	}
-	ctx := context.Background()
-	c := testfixture.Workspace(t)
-	c.Output = c.Source
-	probe := filepath.Join(c.Base, "ffprobe")
-	c.ResolvedTools = map[string]string{"ffprobe": probe}
-	testfixture.File(t, probe, `#!/bin/sh
-for path do :; done
-case "$path" in
-    */broken.nabe.mp4)
-        printf '%s\n' 'moov atom not found' >&2
-        exit 1
-        ;;
-esac
-printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"av1"}]}'
-`, 0)
-	if err := os.Chmod(probe, 0700); err != nil {
+	if err := os.Mkdir(f.root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	room := filepath.Join(c.Source, "room")
-	source := filepath.Join(room, "clip.mp4")
-	if output, err := c.OutputPath(source); err != nil || output != filepath.Join(room, "clip.nabe.mp4") {
-		t.Fatalf("in-place output = %q, %v", output, err)
+	f.open(t)
+	t.Cleanup(func() { f.db.Close() })
+	f.fakeProbe(t, "")
+	return f
+}
+
+func (f *fixture) open(t *testing.T) {
+	t.Helper()
+	var err error
+	f.db, err = store.Open(t.Context(), f.dbPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	mainOutput := filepath.Join(room, "clip.nabe.mp4")
-	copyOutput := filepath.Join(room, "clip.nabe (1).mp4")
-	orphanXML := filepath.Join(room, "orphan.xml")
-	sibling := filepath.Join(c.Source, "another", "old.nabe.mp4")
-	for path, content := range map[string]string{
-		source: "input", mainOutput: "encoded", copyOutput: "copy", orphanXML: "comments", sibling: "old output",
-		filepath.Join(room, "clip.xml"): "comments", filepath.Join(room, "empty.flv"): "source",
-		filepath.Join(room, "empty.xml"): "", filepath.Join(room, "broken.flv"): "source",
-		filepath.Join(room, "broken.nabe.mp4"): "broken output", filepath.Join(room, ".nabe.stage.partial.mp4"): "partial",
-	} {
-		testfixture.File(t, path, content, 48*time.Hour)
-	}
-	index, db := testIndex(t, c)
-	roots := store.Roots{Source: c.Source, Output: c.Output}
-	var liveCount int
-	full, err := index.Refresh(ctx, c, Options{Observed: func(recording.Recording) { liveCount++ }})
-	if err != nil || full.CacheErr != nil || liveCount != 6 {
-		t.Fatalf("full scan: count %d, %v, %v", liveCount, full.CacheErr, err)
-	}
-	files := byPath(full.Recordings)
-	clip := files[source]
-	if !clip.Source.Present() || clip.Source.Info == nil || clip.Danmaku.State != recording.DanmakuPresent ||
-		clip.Output.Verification != recording.Verified || clip.Output.Path != mainOutput || !clip.CanRedo() {
-		t.Fatalf("incorrect in-place recording: %+v", clip)
-	}
-	empty := files[filepath.Join(room, "empty.flv")]
-	broken := files[filepath.Join(room, "broken.flv")]
-	if empty.Danmaku.State != recording.DanmakuEmpty || !empty.Danmaku.Present() || !empty.Selectable() {
-		t.Fatalf("empty XML must be distinguishable from missing XML: %+v", empty)
-	}
-	if !broken.Output.Present() || broken.Output.Verification != recording.Invalid || broken.Selectable() || broken.CanRedo() {
-		t.Fatalf("invalid output must remain indexed and block encoding: %+v", broken)
-	}
-	if !files[copyOutput].OutputOnly() || files[copyOutput].Output.Verification != recording.Unverified ||
-		!files[orphanXML].DanmakuOnly() || !files[sibling].OutputOnly() {
-		t.Fatalf("unmatched files were lost: %+v", files)
-	}
-	for _, path := range []string{source, orphanXML} {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var cached Cached
-	result, err := index.Refresh(ctx, c, Options{Cached: func(snapshot Cached) { cached = snapshot }})
-	if err != nil || result.CacheErr != nil || cached.CacheErr != nil {
-		t.Fatalf("refresh: %v, %v, %v", result.CacheErr, cached.CacheErr, err)
-	}
-	before, after := byPath(cached.Recordings), byPath(result.Recordings)
-	if before[source].Source.Info != nil || before[source].Output.Verification != recording.Verified ||
-		!before[copyOutput].OutputOnly() || !before[orphanXML].DanmakuOnly() || !before[sibling].OutputOnly() ||
-		after[source].Path != "" || after[orphanXML].Path != "" || !after[mainOutput].OutputOnly() ||
-		!after[filepath.Join(room, "clip.xml")].DanmakuOnly() {
-		t.Fatalf("unexpected refresh result: cached %+v, live %+v", before, after)
-	}
-	snapshot, err := db.Load(ctx, roots)
-	key := store.UnmatchedKey{Path: "another/old.nabe.mp4", Kind: store.UnmatchedOutput}
-	if _, ok := snapshot.Unmatched[key]; err != nil || !ok {
-		t.Fatalf("sibling output disappeared from the index: %+v, %v", snapshot, err)
+	f.index = NewIndex(f.db)
+}
+
+func (f *fixture) fakeProbe(t *testing.T, override string) {
+	t.Helper()
+	script := "#!/bin/sh\nfor arg do path=$arg; done\n" +
+		"printf '%s\\n' \"$path\" >> " + shellQuote(f.log) + "\n" + override + "\n" +
+		"case \"$path\" in */broken.*) echo 'Invalid data found when processing input' >&2; exit 1;; esac\n" +
+		"printf '%s' " + shellQuote(probeJSON) + "\n"
+	if err := os.WriteFile(f.tool, []byte(script), 0700); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestRefreshPreservesConflictsAndOutputOnlyWhenOutputIsOffline(t *testing.T) {
-	ctx := context.Background()
-	c := testfixture.Workspace(t)
-	c.ResolvedTools = map[string]string{}
-	source := filepath.Join(c.Source, "clip.flv")
-	other := filepath.Join(c.Source, "clip.mp4")
-	xml := filepath.Join(c.Source, "clip.xml")
-	out := filepath.Join(c.Output, "clip.mp4")
-	caseXML := filepath.Join(c.Source, "mismatch.XML")
-	mismatch := filepath.Join(c.Source, "mismatch.flv")
-	for _, path := range []string{source, other, xml, out, caseXML, mismatch} {
-		testfixture.File(t, path, "data", 48*time.Hour)
-	}
-	index, db := testIndex(t, c)
-	roots := store.Roots{Source: c.Source, Output: c.Output}
-	result, err := index.Refresh(ctx, c, Options{})
-	if err != nil || result.CacheErr != nil {
-		t.Fatalf("scan failed: %+v, %v", result, err)
-	}
-	files := byPath(result.Recordings)
-	for _, path := range []string{source, other} {
-		if r := files[path]; !r.Conflict || r.Selectable() || r.Danmaku.State != recording.DanmakuConflict || r.Danmaku.Path != xml {
-			t.Fatalf("shared XML should remain visible with the conflicting videos: %+v", r)
-		}
-	}
-	if r := files[mismatch]; r.Selectable() || r.Danmaku.State != recording.DanmakuConflict || !files[caseXML].DanmakuOnly() {
-		t.Fatalf("case mismatch should stay visible and blocked: %+v", r)
-	}
-	if !files[out].OutputOnly() {
-		t.Fatalf("an ambiguous output must stay visible: %+v", files[out])
-	}
-	if err := os.Rename(c.Output, c.Output+".offline"); err != nil {
-		t.Fatal(err)
-	}
-	var cached Cached
-	_, err = index.Refresh(ctx, c, Options{Cached: func(snapshot Cached) { cached = snapshot }})
-	if err == nil || !byPath(cached.Recordings)[out].OutputOnly() {
-		t.Fatalf("an offline output root must retain its cached files: %+v, %v", cached, err)
-	}
-	snapshot, err := db.Load(ctx, roots)
-	if err != nil || len(snapshot.Files) != 3 || len(snapshot.Unmatched) != 3 {
-		t.Fatalf("failed refresh replaced the saved inventory: %+v, %v", snapshot, err)
-	}
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func TestRefreshRejectsStaleRevisionAndCancellation(t *testing.T) {
-	ctx := context.Background()
-	c := testfixture.Workspace(t)
-	c.ResolvedTools = map[string]string{}
-	source := filepath.Join(c.Source, "first.flv")
-	testfixture.File(t, source, "source", 48*time.Hour)
-	index, db := testIndex(t, c)
-	roots := store.Roots{Source: c.Source, Output: c.Output}
-	other, _ := testIndex(t, c)
-	_, err := index.Refresh(ctx, c, Options{Cached: func(Cached) {
-		result, err := other.Refresh(ctx, c, Options{})
-		if err != nil || result.CacheErr != nil {
-			t.Fatalf("concurrent refresh failed: %+v, %v", result, err)
+func (f *fixture) write(t *testing.T, key, content string) string {
+	t.Helper()
+	path := filepath.Join(f.root, filepath.FromSlash(key))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (f *fixture) refresh(t *testing.T, tool string, updates Updates) map[string]fileindex.File {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	files, err := f.index.Refresh(ctx, f.root, tool, updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func (f *fixture) snapshot(t *testing.T) store.Snapshot {
+	t.Helper()
+	snapshot, err := f.db.Load(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func (f *fixture) calls(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(f.log)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
+}
+
+func TestRecursiveFileDiscoveryAndCacheRebuild(t *testing.T) {
+	f := newFixture(t)
+	keys := []string{"clip.MP4", "clip.mkv", "clip.xml", "clip.nabe.mp4", "nested/take.flv",
+		"nested/deep/take.MOV", "nested/a.avi", "nested/b.webm", "nested/c.ts", "nested/d.m4v", "nested/empty.xml"}
+	for _, key := range keys {
+		f.write(t, key, "")
+	}
+	f.write(t, "nested/ignore.txt", "ignore")
+	if err := os.Symlink(filepath.Join(f.root, "clip.MP4"), filepath.Join(f.root, "alias.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "outside.mp4"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(f.root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	old := f.refresh(t, "", Updates{
+		Cached: func(snapshot store.Snapshot) {
+			if len(snapshot.Files) != 0 {
+				t.Errorf("new index had cached files: %v", snapshot.Files)
+			}
+		},
+	})
+	if len(old) != len(keys) {
+		t.Fatalf("files = %v", old)
+	}
+	for _, key := range keys {
+		kind, status := fileindex.Video, fileindex.Pending
+		if strings.HasSuffix(key, ".xml") {
+			kind, status = fileindex.XML, ""
+		}
+		if file := old[key]; file.Kind != kind || file.ProbeStatus != status || file.RelativePath != key ||
+			file.Path != filepath.Join(f.root, filepath.FromSlash(key)) || file.Stamp.Identity == "" || file.Stamp.Size != 0 {
+			t.Errorf("%s: %+v", key, file)
+		}
+	}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t)
+	f.refresh(t, "", Updates{Cached: func(snapshot store.Snapshot) {
+		if !reflect.DeepEqual(snapshot.Files, old) {
+			t.Errorf("cache mismatch: %+v", snapshot.Files)
 		}
 	}})
-	if !errors.Is(err, store.ErrScanChanged) {
-		t.Fatalf("stale refresh should fail, got %v", err)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	second := filepath.Join(c.Source, "second.flv")
-	testfixture.File(t, second, "another source", 48*time.Hour)
-	_, err = index.Refresh(ctx, c, Options{Observed: func(recording.Recording) { cancel() }})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled refresh should stop, got %v", err)
+	if err := os.Remove(f.dbPath); err != nil {
+		t.Fatal(err)
 	}
-	snapshot, err := db.Load(context.Background(), roots)
-	if err != nil || len(snapshot.Files) != 1 || snapshot.Files["first.flv"].Path != "first.flv" {
-		t.Fatalf("cancelled refresh changed the index: %+v, %v", snapshot, err)
+	f.open(t)
+	if files := f.refresh(t, "", Updates{}); !reflect.DeepEqual(files, old) {
+		t.Errorf("recreated index differs: %v", files)
 	}
 }
 
-func TestSourceMediaReusesMetadataUntilFingerprintChanges(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("fixture uses a shell probe")
+func TestDiscoveryAndProbeUpdatesAreIndependentAndIncremental(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "a-gated.mp4", "video")
+	f.write(t, "b-fast.mp4", "video")
+	f.write(t, "c.xml", "<xml/>")
+	gate := filepath.Join(t.TempDir(), "allow")
+	f.fakeProbe(t, "case \"$path\" in */a-gated.mp4) while [ ! -e "+shellQuote(gate)+" ]; do sleep 0.02; done;; esac")
+	discovered := make(map[string]bool)
+	probed := 0
+	files := f.refresh(t, f.tool, Updates{
+		Discovered: func(file fileindex.File) {
+			discovered[file.RelativePath] = true
+			if file.Media != nil || file.Kind == fileindex.Video && file.ProbeStatus != fileindex.Pending {
+				t.Errorf("premature metadata: %+v", file)
+			}
+			if calls := f.calls(t); len(calls) != 0 {
+				t.Errorf("probe blocked the walk: %v", calls)
+			}
+		},
+		Probed: func(file fileindex.File) {
+			probed++
+			if len(discovered) != 3 || file.ProbeStatus != fileindex.Ready || file.Media == nil {
+				t.Errorf("probe before discovery or without metadata: %+v", file)
+			}
+			if probed == 1 {
+				snapshot := f.snapshot(t)
+				if file.RelativePath != "b-fast.mp4" || snapshot.Files["b-fast.mp4"].ProbeStatus != fileindex.Ready ||
+					snapshot.Files["a-gated.mp4"].ProbeStatus != fileindex.Pending {
+					t.Errorf("first probe was not applied independently: %+v", snapshot.Files)
+				}
+				if err := os.WriteFile(gate, nil, 0600); err != nil {
+					t.Error(err)
+				}
+			}
+		},
+	})
+	if probed != 2 {
+		t.Fatalf("got %d probe updates", probed)
 	}
-	ctx := context.Background()
-	c := testfixture.Workspace(t)
-	source := filepath.Join(c.Source, "room", "clip.flv")
-	probe := c.Layout().Path("bin/ffprobe")
-	c.ResolvedTools = map[string]string{"ffprobe": probe}
-	testfixture.File(t, source, "original", 48*time.Hour)
-	testfixture.File(t, probe, `#!/bin/sh
-printf '%s\n' '{"streams":[{"codec_type":"video","codec_name":"h264","width":1280,"height":720}],"format":{"duration":"15"}}'
-`, 0)
-	if err := os.Chmod(probe, 0700); err != nil {
+	info := files["a-gated.mp4"].Media
+	video := info.Video()
+	if info.Format.Name != "matroska,webm" || info.Format.Bitrate != "512000" || info.Duration() != 3.5 ||
+		video.Codec != "h264" || video.Width != 1920 || video.Height != 1080 || video.FPS != "30000/1001" ||
+		len(info.Streams) != 2 || info.Streams[1].Type != "audio" || info.Streams[1].Codec != "aac" ||
+		info.Streams[1].SampleRate != "48000" || info.Streams[1].Channels != 2 {
+		t.Fatalf("incomplete A/V metadata: %+v", info)
+	}
+	calls := len(f.calls(t))
+	f.refresh(t, f.tool, Updates{Probed: func(file fileindex.File) { t.Errorf("re-probed unchanged file %s", file.Path) }})
+	if got := len(f.calls(t)); got != calls {
+		t.Fatalf("ffprobe ran %d extra times", got-calls)
+	}
+}
+
+func TestChangedFilesInvalidateMetadataAndDeletedFilesArePruned(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "modify.mp4", "old")
+	replaced := f.write(t, "replace.mp4", "old")
+	f.write(t, "delete.mp4", "old")
+	f.write(t, "keep.mp4", "keep")
+	old := f.refresh(t, f.tool, Updates{})
+	info, err := os.Stat(replaced)
+	if err != nil {
 		t.Fatal(err)
 	}
-	index, _ := testIndex(t, c)
-	live, err := index.Refresh(ctx, c, Options{})
-	if err != nil || len(live.Recordings) != 1 {
-		t.Fatalf("initial scan: %+v %v", live, err)
+	newPath := f.write(t, "replacement", "new")
+	if err := os.Chtimes(newPath, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
 	}
-	media, err := index.SourceMedia(ctx, c, live.Recordings[0].Source, true)
-	if err != nil || media.Video().Width != 1280 {
-		t.Fatalf("initial metadata: %+v %v", media, err)
+	if err := os.Rename(newPath, replaced); err != nil {
+		t.Fatal(err)
 	}
-	c.ResolvedTools = nil
-	var cached Cached
-	_, err = index.Refresh(ctx, c, Options{Cached: func(msg Cached) { cached = msg }})
-	if err != nil || len(cached.Recordings) != 1 {
-		t.Fatalf("warm scan: %+v %v", cached, err)
+	f.write(t, "modify.mp4", "modified")
+	f.write(t, "new.mov", "new")
+	if err := os.Remove(old["delete.mp4"].Path); err != nil {
+		t.Fatal(err)
 	}
-	media, err = index.SourceMedia(ctx, c, cached.Recordings[0].Source, false)
-	if err != nil || media.Video().Width != 1280 {
-		t.Fatalf("offline metadata: %+v %v", media, err)
+	probed := make(map[string]bool)
+	files := f.refresh(t, f.tool, Updates{Probed: func(file fileindex.File) { probed[file.RelativePath] = true }})
+	if !reflect.DeepEqual(probed, map[string]bool{"modify.mp4": true, "replace.mp4": true, "new.mov": true}) {
+		t.Fatalf("probed %v", probed)
 	}
-	testfixture.File(t, source, "modified", 72*time.Hour)
-	live, err = index.Refresh(ctx, c, Options{})
-	if err != nil || len(live.Recordings) != 1 {
-		t.Fatalf("changed source: %+v %v", live, err)
+	before, after := old["replace.mp4"].Stamp, files["replace.mp4"].Stamp
+	if before.Size != after.Size || before.MTime != after.MTime || before.Identity == after.Identity {
+		t.Fatalf("replacement fixture: old %+v, new %+v", before, after)
 	}
-	media, err = index.SourceMedia(ctx, c, live.Recordings[0].Source, false)
-	if err != nil || media.Video().Width != 0 {
-		t.Fatalf("changed source reused stale metadata: %+v %v", media, err)
+	if len(files) != 4 || !reflect.DeepEqual(files, f.snapshot(t).Files) {
+		t.Fatalf("reconciled files: %+v", files)
+	}
+	if _, exists := files["delete.mp4"]; exists {
+		t.Fatal("deleted file is still indexed")
+	}
+}
+
+func TestMissingProbeAndInvalidVideo(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "broken.mp4", "garbage")
+	f.write(t, "good.mp4", "video")
+	f.write(t, "audio-only.mp4", "audio")
+	f.write(t, "clip.xml", "xml")
+	f.fakeProbe(t, `case "$path" in */audio-only.mp4) printf '%s' '{"streams":[{"codec_type":"audio"}],"format":{"format_name":"mp4"}}'; exit 0;; esac`)
+	files := f.refresh(t, filepath.Join(f.root, "no-ffprobe"), Updates{})
+	if calls := f.calls(t); len(calls) != 0 || len(files) != 4 || files["good.mp4"].ProbeStatus != fileindex.Pending {
+		t.Fatalf("scan without ffprobe: %v, %+v", calls, files)
+	}
+
+	files = f.refresh(t, f.tool, Updates{})
+	if files["good.mp4"].ProbeStatus != fileindex.Ready || files["clip.xml"].ProbeStatus != "" {
+		t.Fatalf("unrelated files were affected: %+v", files)
+	}
+	for _, key := range []string{"broken.mp4", "audio-only.mp4"} {
+		if file := files[key]; file.ProbeStatus != fileindex.Failed || file.ProbeError == "" || file.Media != nil {
+			t.Errorf("%s: %+v", key, file)
+		}
+	}
+	if cached := f.snapshot(t).Files; !reflect.DeepEqual(cached, files) {
+		t.Fatalf("probe status was not persisted: %+v", cached)
+	}
+	if cached := f.refresh(t, "", Updates{}); !reflect.DeepEqual(cached, files) {
+		t.Fatal("missing ffprobe changed the cached probe states")
+	}
+}
+
+func TestAbortedScansKeepUnobservedCache(t *testing.T) {
+	t.Run("cancel during discovery", func(t *testing.T) {
+		f := newFixture(t)
+		stale := f.write(t, "stale.xml", "stale")
+		live := f.write(t, "live.xml", "live")
+		old := f.refresh(t, "", Updates{})
+		if err := os.Remove(stale); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, err := f.index.Refresh(ctx, f.root, "", Updates{Discovered: func(file fileindex.File) {
+			if file.Path == live {
+				cancel()
+			}
+		}})
+		if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+			t.Fatalf("cancelled discovery did not preserve the cache: %v", err)
+		}
+	})
+
+	t.Run("cancel during probes", func(t *testing.T) {
+		f := newFixture(t)
+		stale := f.write(t, "stale.xml", "stale")
+		f.refresh(t, "", Updates{})
+		if err := os.Remove(stale); err != nil {
+			t.Fatal(err)
+		}
+		f.write(t, "a-fast.mp4", "fast")
+		f.write(t, "b-slow.mp4", "slow")
+		f.fakeProbe(t, `case "$path" in */b-slow.mp4) exec sleep 30;; esac`)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := f.index.Refresh(ctx, f.root, f.tool, Updates{Probed: func(file fileindex.File) {
+			if file.RelativePath == "a-fast.mp4" {
+				cancel()
+			}
+		}})
+		files := f.snapshot(t).Files
+		if !errors.Is(err, context.Canceled) || files["stale.xml"].Kind != fileindex.XML ||
+			files["a-fast.mp4"].ProbeStatus != fileindex.Ready || files["b-slow.mp4"].ProbeStatus != fileindex.Pending {
+			t.Fatalf("cancelled probe cache: %+v, %v", files, err)
+		}
+	})
+
+	t.Run("missing working directory", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "cached.mp4", "video")
+		old := f.refresh(t, f.tool, Updates{})
+		if err := os.Rename(f.root, f.root+"-away"); err != nil {
+			t.Fatal(err)
+		}
+		loaded := false
+		_, err := f.index.Refresh(t.Context(), f.root, "", Updates{Cached: func(snapshot store.Snapshot) {
+			loaded = reflect.DeepEqual(snapshot.Files, old)
+		}})
+		if !errors.Is(err, fs.ErrNotExist) || !loaded || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+			t.Fatalf("unavailable directory did not preserve the cache: %v", err)
+		}
+	})
+
+	t.Run("directory read error", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "a-trigger.xml", "trigger")
+		blocked := f.write(t, "z-blocked/cached.mp4", "video")
+		old := f.refresh(t, f.tool, Updates{})
+		dir := filepath.Dir(blocked)
+		_, err := f.index.Refresh(t.Context(), f.root, "", Updates{Discovered: func(file fileindex.File) {
+			if file.RelativePath == "a-trigger.xml" {
+				// WalkDir already has a DirEntry for z-blocked, whose read
+				// must fail when the path disappears.
+				if err := os.Rename(dir, dir+"-away"); err != nil {
+					t.Error(err)
+				}
+			}
+		}})
+		if err == nil || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+			t.Fatalf("directory I/O error did not preserve the cache: %v", err)
+		}
+	})
+
+	t.Run("working directory mount mismatch", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(t, "cached.xml", "cached")
+		f.refresh(t, "", Updates{})
+		old := f.snapshot(t)
+		other := filepath.Join(t.TempDir(), "other")
+		if err := os.Mkdir(other, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.SaveDiscovery(t.Context(), other, "different volume", store.Snapshot{}, old.Files); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.index.Refresh(t.Context(), other, "", Updates{}); !errors.Is(err, ErrVolumeChanged) {
+			t.Fatalf("mounted filesystem mismatch accepted: %v", err)
+		}
+		snapshot, err := f.db.Load(t.Context(), other)
+		if err != nil || len(snapshot.Files) != 1 {
+			t.Fatalf("volume mismatch removed cached files: %+v, %v", snapshot, err)
+		}
+	})
+}
+
+func TestProbeRejectsFileChangedDuringRead(t *testing.T) {
+	f := newFixture(t)
+	stale := f.write(t, "stale.xml", "cached")
+	f.refresh(t, "", Updates{})
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "changed.mp4", "video")
+	f.fakeProbe(t, `printf '%s' '_changed_' >> "$path"`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := f.index.Refresh(ctx, f.root, f.tool, Updates{}); err == nil || !strings.Contains(err.Error(), "media file changed") {
+		t.Fatalf("accepted probe of a changed file: %v", err)
+	}
+	files := f.snapshot(t).Files
+	if files["changed.mp4"].ProbeStatus != fileindex.Pending || files["stale.xml"].Kind != fileindex.XML {
+		t.Fatalf("file change during the probe corrupted the cache: %+v", files)
+	}
+}
+
+func TestSQLiteJournalInsideWorkingDirectoryDoesNotInterruptScan(t *testing.T) {
+	f := newFixture(t)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.dbPath = filepath.Join(f.root, "index.db")
+	f.open(t)
+	stale := f.write(t, "stale.xml", "xml")
+	f.write(t, "clip.webm", "video")
+	f.refresh(t, f.tool, Updates{})
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	files := f.refresh(t, f.tool, Updates{})
+	if len(files) != 1 || files["clip.webm"].ProbeStatus != fileindex.Ready {
+		t.Fatalf("unexpected files: %+v", files)
 	}
 }

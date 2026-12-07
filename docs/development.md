@@ -25,16 +25,12 @@ docker compose exec dev make help
 
 | 测试 | 负责验证 |
 | --- | --- |
-| 单元 | 配置、路径边界、翻译键、主题和模型状态。 |
-| 集成 | 使用临时目录、SQLite 和替身工具验证扫描、缓存、成片发布、删除、任务恢复和依赖完整性。独立扫描入口可用 `docker compose exec dev go test ./internal/scanner` 验证。 |
-| TUI | 验证按键、选择、布局边界和固定尺寸、语言下的 Golden 文本。 |
+| 单元 | 配置、路径边界、翻译键、主题和 SQLite 写入保护。 |
+| 集成 | 使用临时目录、SQLite 和替身工具验证发现、探测、缓存复用、中断保护、重建和依赖完整性。独立扫描入口可用 `docker compose exec dev go test ./internal/scanner` 验证。 |
+| TUI | 验证工作目录选择与保存、文件浏览、宽窄布局及旧操作禁用。 |
 | 发行包 | 从最终归档解包，核对内容并执行独立环境的冒烟测试。 |
-| 实机 | 在适用环境验证实际 GPU、弹幕、终端和文件系统故障恢复，见 [发行与分发](distribution.md)。 |
+| 实机 | 在适用环境验证实际媒体、终端和文件系统故障恢复。见 [发行与分发](distribution.md)。 |
 
-Golden 比较去除 ANSI 序列及行尾空格后的可见文本。仅在有意改变界面时更新并审查 `internal/tui/testdata/golden/` 的差异。
+GitHub Actions 的 Linux 检查使用 `make preview VERSION=0.0.0-ci`，覆盖完整检查、构建和归档冒烟测试，随后交叉构建 Windows amd64。
 
-```sh
-docker compose exec dev env NABE_UPDATE_GOLDEN=1 go test ./internal/tui -run '^TestViewGolden$' -count=1
-```
-
-[架构](architecture.md) · [开发约束](../AGENTS.md) · [后续计划](refactor-plan.md)
+[架构](architecture.md) · [开发约束](../AGENTS.md) · [v0.2.0 Roadmap](roadmap.md)

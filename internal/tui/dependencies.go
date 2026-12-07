@@ -33,15 +33,19 @@ func (m *model) onDependenciesChecked(msg dependenciesChecked) tea.Cmd {
 	if msg.err != nil {
 		m.notify("status.dependencies_check", msg.err)
 	}
-	paths := msg.report.Paths()
-	probeChanged := m.config.Tool(deps.FFprobe) != paths[deps.FFprobe]
-	m.dependencies, m.config.ResolvedTools = msg.report, paths
+	probeChanged := m.updateDependencies(msg.report)
 	if !probeChanged {
 		return nil
 	}
 	if m.scan != nil {
-		m.verifyOutputs = true
+		m.rescan = true
 		return nil
 	}
-	return m.startScan(false)
+	return m.startScan()
+}
+
+func (m *model) updateDependencies(report deps.Report) bool {
+	before, after := m.dependencies[deps.FFprobe], report[deps.FFprobe]
+	m.dependencies = report
+	return after.Ready && (before.Ready != after.Ready || before.Path != after.Path)
 }

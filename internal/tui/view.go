@@ -3,11 +3,13 @@ package tui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"nabe/internal/recording"
+	"nabe/internal/deps"
+	"nabe/internal/fileindex"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -44,67 +46,6 @@ func columns(left, right string, width int) string {
 
 func tone(label string, color lipgloss.Color) string {
 	return lipgloss.NewStyle().Foreground(color).Render(label)
-}
-
-func (m *model) dotState(status string) string {
-	switch status {
-	case "done":
-		return tone(m.text("task.done"), m.skin.Colors.Success)
-	case "ready":
-		return tone(m.text("task.ready"), m.skin.Colors.Pending)
-	case "recent":
-		return tone(m.text("task.recent"), m.skin.Colors.Muted)
-	case "danmaku-only":
-		return tone(m.text("task.danmaku_only"), m.skin.Colors.Muted)
-	case "output-only":
-		return tone(m.text("task.output_only"), m.skin.Colors.Muted)
-	case "loading":
-		return tone(m.text("detail.loading"), m.skin.Colors.Muted)
-	case "unavailable":
-		return tone(m.text("detail.unavailable"), m.skin.Colors.Warning)
-	case "conflict":
-		return tone(m.text("task.conflict"), m.skin.Colors.Error)
-	case "running":
-		return tone(m.text("task.encoding"), m.skin.Colors.Focus)
-	case "queued":
-		return tone(m.text("task.queued"), m.skin.Colors.Pending)
-	case "interrupted":
-		return tone(m.text("task.interrupted"), m.skin.Colors.Error)
-	case "failed":
-		return tone(m.text("task.failed"), m.skin.Colors.Error)
-	case "skipped":
-		return tone(m.text("task.skipped"), m.skin.Colors.Muted)
-	default:
-		return "–"
-	}
-}
-
-func (m *model) recordingStatus(r *recording.Recording) string {
-	if !m.cleanup {
-		if j := m.jobs[r.Path]; j != nil && (j.status == "queued" || j.status == "running" ||
-			j.status == "failed" && m.canEncode(r, false)) {
-			return j.status
-		}
-	}
-	switch {
-	case r.Source.Info == nil && r.Danmaku.Info == nil && r.Output.Info == nil:
-		if m.scanErr != nil {
-			return "unavailable"
-		}
-		return "loading"
-	case r.OutputOnly():
-		return "output-only"
-	case r.DanmakuOnly():
-		return "danmaku-only"
-	case r.Conflict || r.Blocked || (m.config.Danmaku && r.Danmaku.State == recording.DanmakuConflict):
-		return "conflict"
-	case r.Output.Verification == recording.Verified:
-		return "done"
-	case r.Recent || (m.config.Danmaku && r.Danmaku.Recent):
-		return "recent"
-	default:
-		return "ready"
-	}
 }
 
 func (m *model) panel(title string, lines []string, width, height int, focused bool) string {
@@ -168,138 +109,141 @@ func (m *model) detailWidth() int {
 	return m.width - 4
 }
 
+func (m *model) treeHeight() int { return max(5, m.height-4) }
+func (m *model) treePage() int   { return m.treeHeight() - 3 }
+func (m *model) modalPage() int  { return m.treePage() }
+
+func windowTop(top, cursor, count int) int {
+	return max(0, min(cursor, max(top, cursor-count+1)))
+}
+
+func tail(value string, width int) string {
+	if ansi.StringWidth(value) <= width {
+		return value
+	}
+	return ansi.TruncateLeft(value, ansi.StringWidth(value)-width+1, "…")
+}
+
+func wrap(value string, width int) []string {
+	return strings.Split(ansi.Hardwrap(value, max(1, width), true), "\n")
+}
+
+func (m *model) menuLine(selected bool, value string) string {
+	if selected {
+		return m.skin.Selected.Render("› " + value)
+	}
+	return "  " + value
+}
+
+func (m *model) probeLabel(f *fileindex.File) string {
+	if f.Kind == fileindex.XML {
+		return "XML"
+	}
+	return m.text("probe." + string(f.ProbeStatus))
+}
+
+func (m *model) treeLines(width int) []string {
+	if len(m.rows) == 0 {
+		return []string{m.text("ui.no_files")}
+	}
+	var lines []string
+	for i := m.top; i < min(len(m.rows), m.top+m.treePage()); i++ {
+		r := m.rows[i]
+		prefix := strings.Repeat("  ", min(r.depth, width/4))
+		name := m.currentName(r.node.path)
+		label := ""
+		if r.node.file == nil {
+			open := m.expanded[r.node.path]
+			if m.query != "" {
+				open = !m.searchCollapsed[r.node.path]
+			}
+			marker := "▸ "
+			if open {
+				marker = "▾ "
+			}
+			name = marker + name
+		} else {
+			label = m.probeLabel(r.node.file)
+		}
+		line := columns(prefix+name, m.skin.Muted.Render(label), width-2)
+		lines = append(lines, m.menuLine(i == m.cursor, line))
+	}
+	return lines
+}
+
+func (m *model) detailLines(width int) []string {
+	n := m.current()
+	if n == nil {
+		return nil
+	}
+	lines := wrap(safe(n.path), width)
+	f := n.file
+	if f == nil {
+		return lines
+	}
+	lines = append(lines, "", columns(m.text("detail.size"), FormatSize(f.Stamp.Size), width),
+		columns(m.text("detail.modified"), time.Unix(0, f.Stamp.MTime).Local().Format("2006-01-02 15:04:05"), width))
+	if f.ProbeError != "" {
+		return append(lines, wrap(safe(f.ProbeError), width)...)
+	}
+	if f.Media == nil {
+		return lines
+	}
+	info, video := f.Media, f.Media.Video()
+	rate := video.FPS
+	if numerator, denominator, ok := strings.Cut(rate, "/"); ok {
+		n, nErr := strconv.ParseFloat(numerator, 64)
+		d, dErr := strconv.ParseFloat(denominator, 64)
+		if nErr == nil && dErr == nil && n > 0 && d > 0 {
+			rate = fmt.Sprintf("%.3g fps", n/d)
+		}
+	}
+	lines = append(lines, "", columns(m.text("detail.container"), info.Format.Name, width),
+		columns(m.text("detail.video"), fmt.Sprintf("%s %d×%d", video.Codec, video.Width, video.Height), width),
+		columns(m.text("detail.fps"), rate, width),
+		columns(m.text("detail.duration"), clock(info.Duration()), width))
+	if bps, err := strconv.ParseFloat(info.Format.Bitrate, 64); err == nil {
+		lines = append(lines, columns(m.text("detail.bitrate"), fmt.Sprintf("%.0f kb/s", bps/1000), width))
+	}
+	for _, stream := range info.Streams {
+		if stream.Type == "audio" {
+			description := stream.Codec
+			if stream.Channels > 0 {
+				description += fmt.Sprintf(" · %d ch", stream.Channels)
+			}
+			if stream.SampleRate != "" {
+				description += " · " + stream.SampleRate + " Hz"
+			}
+			lines = append(lines, columns(m.text("detail.audio"), description, width))
+		}
+	}
+	return lines
+}
+
 func (m *model) detailView(width int) string {
+	lines := m.detailLines(width - 4)
+	top := min(m.detailScroll, max(0, len(lines)-m.treePage()))
 	status := ""
-	if n := m.current(); n != nil && n.record != nil {
-		status = m.dotState(m.recordingStatus(n.record))
+	if n := m.current(); n != nil && n.file != nil {
+		status = m.probeLabel(n.file)
 	}
-	height := m.treeHeight()
-	lines := pageLines(m.detailLines(width-4), m.detailScroll, height-3)
-	return m.panelWithStatus(m.text("panel.details"), status, lines, width, height, m.focus == detailPanel)
+	return m.panelWithStatus(m.text("panel.details"), status, lines[top:], width, m.treeHeight(), m.details)
 }
 
-func (m *model) queueHeight() int {
-	if len(m.jobOrder) == 0 {
-		return 5
-	}
-	return min(9, max(7, m.height/3))
-}
-
-func (m *model) bodyHeight() int { return max(5, m.height-5) }
-
-func (m *model) treeHeight() int {
-	if m.wide() {
-		return m.bodyHeight() - m.queueHeight()
-	}
-	return m.bodyHeight() - 2
-}
-
-func (m *model) treePage() int { return max(1, m.treeHeight()-4) }
-
-func (m *model) queuePage() int {
-	height := m.treeHeight()
-	if m.wide() {
-		height = m.queueHeight()
-	}
-	return max(1, height-6)
-}
-
-func (m *model) modal(width int) (title string, lines []string, active bool) {
+func (m *model) modal(width int) (string, []string) {
 	switch {
-	case m.exiting:
-		return m.text("ui.quit"), wrap(m.text("ui.stop_the_running_batch_and_quit"), width), true
-	case m.canceling:
-		return m.text("ui.cancel_batch"), wrap(m.text("ui.stop_the_running_batch"), width), true
-	case m.confirm != nil:
-		return m.text("ui.confirm_encode"), pageLines(m.encodingLines(width), m.confirmScroll, m.modalPage()), true
-	case m.action != nil:
-		return m.text("actions.confirm_permanent_deletion"), m.actionDialog(width), true
 	case m.picker != nil:
-		key := "picker.source_title"
-		if m.picker.output {
-			key = "picker.output_title"
-		}
-		return m.text(key), m.pickerLines(width), true
+		return m.text("picker.title"), m.pickerLines(width)
 	case m.settings != nil:
-		key := "settings.title"
-		if m.settings.directories {
-			key = "settings.directories"
-		}
-		return m.text(key), m.settingsLines(width), true
-	}
-	switch {
+		return m.text("settings.title"), m.settingsLines(width)
 	case m.help:
-		title = m.text("ui.keyboard_shortcuts")
-	case m.cleanupResults != nil:
-		title = m.text("actions.results")
-	case m.historyPath != "":
-		title = m.text("ui.history")
-	case m.logPath != "":
-		title = m.text("ui.task_log_last_128_kib")
-	default:
-		return "", nil, false
-	}
-	return title, pageLines(m.overlayLines(width), m.logScroll, m.modalPage()), true
-}
-
-func (m *model) selectionSummary() string {
-	var size int64
-	if !m.cleanup {
-		for path := range m.selected {
-			if r, ok := m.records[path]; ok {
-				size += r.Source.Stamp.Size
-			}
+		var lines []string
+		for _, key := range []string{"move", "tree", "search", "scan", "settings", "quit"} {
+			lines = append(lines, wrap(m.text("help."+key), width)...)
 		}
-		return m.text("footer.selected", len(m.selected), FormatSize(size))
+		return m.text("ui.keyboard_shortcuts"), lines
 	}
-	counted := make(map[string]bool, len(m.cleanupSelected))
-	for _, n := range m.index {
-		for _, file := range n.children {
-			if m.cleanupSelected[file.path] && !counted[file.path] {
-				size += file.file.Stamp.Size
-				counted[file.path] = true
-			}
-		}
-	}
-	return m.text("footer.cleanup_selected", len(m.cleanupSelected), FormatSize(size))
-}
-
-func (m *model) footer(width int) []string {
-	hint := "footer.tree"
-	switch {
-	case m.deleting:
-		hint = "footer.deleting"
-	case m.action != nil:
-		hint = "footer.delete_confirm"
-	case m.confirm != nil || m.exiting || m.canceling:
-		hint = "footer.confirm"
-	case m.searching:
-		hint = "footer.search"
-	case m.picker != nil:
-		hint = "footer.picker"
-	case m.settings != nil:
-		hint = "footer.settings"
-	case m.logPath != "" || m.help || m.historyPath != "" || m.cleanupResults != nil:
-		hint = "footer.scroll"
-	case m.focus == queuePanel:
-		hint = "footer.queue"
-	case m.focus == detailPanel:
-		hint = "footer.details"
-	}
-	last := m.text(hint)
-	if m.dependencyManager != nil && !m.checkingDependencies && m.dependencies.Missing() > 0 {
-		warning := m.text("footer.missing")
-		if width < 48 {
-			last = m.text("footer.help_short")
-		}
-		last = columns(last, tone(warning, m.skin.Colors.Warning), width)
-	}
-	summary := m.selectionSummary()
-	status := safe(m.text(m.status, m.statusArgs...))
-	if status != "" {
-		summary = columns(summary, clip(status, max(width/2, width-ansi.StringWidth(summary)-2)), width)
-	}
-	return []string{m.skin.Body.Render(fit(summary, width)), m.skin.Body.Render(fit(last, width))}
+	return "", nil
 }
 
 func (m *model) View() string {
@@ -310,44 +254,32 @@ func (m *model) View() string {
 	if width < 24 || m.height < 12 {
 		return clip(m.text("ui.nabe_window_too_small"), width)
 	}
-	lines := m.header(width)
-	if title, contents, active := m.modal(width - 4); active {
-		height := min(m.modalHeight(), len(contents)+3)
-		lines = append(lines, m.panel(title, contents, width, height, true))
-		for i := height; i < m.modalHeight(); i++ {
-			lines = append(lines, m.skin.Body.Render(fit("", width)))
-		}
-		if m.updates != nil {
-			progress := m.activeProgress(width)
-			if len(progress) == 1 {
-				progress = append(progress, m.batchSummary())
-			}
-			for _, line := range progress {
-				lines = append(lines, m.skin.Body.Render(fit(line, width)))
-			}
-		}
-	} else if m.wide() {
-		leftWidth, rightWidth := width*60/100, width-width*60/100
-		left := m.panel(m.text("panel.recordings"), m.treeLines(leftWidth-4), leftWidth, m.treeHeight(), m.focus == treePanel)
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, m.detailView(rightWidth)))
-		lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.queueHeight(), m.focus == queuePanel))
-	} else {
-		switch m.focus {
-		case treePanel:
-			lines = append(lines, m.panel(m.text("panel.recordings"), m.treeLines(width-4), width, m.treeHeight(), true))
-		case detailPanel:
-			lines = append(lines, m.detailView(width))
-		case queuePanel:
-			lines = append(lines, m.panel(m.text("panel.queue"), m.queueLines(width-4), width, m.treeHeight(), true))
-		}
-		progress := m.activeProgress(width)
-		if len(progress) == 1 {
-			progress = append(progress, m.batchSummary())
-		}
-		for _, line := range progress {
-			lines = append(lines, m.skin.Body.Render(fit(line, width)))
-		}
+	draw := func(line string) string { return m.skin.Body.Render(fit(line, width)) }
+	lines := []string{draw(columns(m.skin.Accent.Render("Nabe "+m.version), m.text("status.file_count", len(m.files)), width))}
+	title, contents := m.modal(width - 4)
+	switch {
+	case title != "":
+		lines = append(lines, m.panel(title, contents, width, m.treeHeight(), true))
+	case m.wide():
+		left := width * 60 / 100
+		tree := m.panel(m.text("panel.files"), m.treeLines(left-4), left, m.treeHeight(), !m.details)
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, tree, m.detailView(width-left)))
+	case m.details:
+		lines = append(lines, m.detailView(width))
+	default:
+		lines = append(lines, m.panel(m.text("panel.files"), m.treeLines(width-4), width, m.treeHeight(), true))
 	}
-	lines = append(lines, m.footer(width)...)
-	return strings.Join(lines, "\n")
+	status := m.status
+	if m.scan != nil {
+		status = m.text("status.scanning")
+	}
+	if status == "" && m.dependencyManager != nil && !m.checkingDependencies && !m.dependencies[deps.FFprobe].Ready {
+		status = m.text("status.probe_unavailable")
+	}
+	if m.searching {
+		status = m.search.View()
+	} else {
+		status = safe(status)
+	}
+	return strings.Join(append(lines, draw(status), draw(m.text("footer.keys")), draw(m.text("status.operations_disabled"))), "\n")
 }

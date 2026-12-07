@@ -135,11 +135,7 @@ smoke() {
         cd -- "$work/other-cwd"
         version=$(env -i PATH= "$sample/nabe" --version)
         [[ "$version" == "$build" && "$version" == "nabe ${VERSION:-dev} (commit "*", linux/amd64)" ]]
-        if [[ "$bundle" == offline ]]; then
-            printf 'source_dir = "input"\n' > "$sample/conf/nabe.toml"
-            env -i PATH= "$sample/nabe" --check
-            [[ -s "$sample/data/nabe.db" ]]
-        else
+        if [[ "$bundle" != offline ]]; then
             local report
             if report=$(env -i PATH= "$sample/nabe" setup --rescan 2>&1); then
                 printf 'An empty portable package unexpectedly found dependencies.\n' >&2
@@ -152,6 +148,9 @@ smoke() {
         if [[ "$bundle" != offline ]]; then
             cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
         fi
+        printf 'working_dir = "input"\n' > "$sample/conf/nabe.toml"
+        env -i PATH= "$sample/nabe" --check
+        [[ -s "$sample/data/nabe.db" ]]
     )
     printf 'Portable smoke test passed (%s).\n' "$bundle"
 }

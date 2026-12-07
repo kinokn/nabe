@@ -2,166 +2,214 @@ package scanner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
-	"time"
+	"os/exec"
+	"sync"
 
-	"nabe/internal/config"
-	"nabe/internal/deps"
-	"nabe/internal/encoder"
+	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
-	"nabe/internal/recording"
+	"nabe/internal/media"
 	"nabe/internal/store"
 )
 
+const probeConcurrency = 2
+
+var ErrVolumeChanged = errors.New("working directory filesystem changed")
+
 type Index struct {
-	db     *store.Store
-	probes chan struct{}
+	db    *store.Store
+	slots chan struct{}
 }
 
 func NewIndex(db *store.Store) *Index {
-	return &Index{db: db, probes: make(chan struct{}, 1)}
+	return &Index{db: db, slots: make(chan struct{}, probeConcurrency)}
 }
 
-type Result struct {
-	Recordings []recording.Recording
-	CacheErr   error
+// Updates are called serially. Cached is called before filesystem access,
+// Discovered during the walk and Probed whenever new metadata is saved.
+type Updates struct {
+	Cached     func(store.Snapshot)
+	Discovered func(fileindex.File)
+	Probed     func(fileindex.File)
 }
 
-type Cached struct {
-	Result
-	History []store.Task
-}
-
-type Options struct {
-	Rebuild  bool
-	Cached   func(Cached)
-	Observed func(recording.Recording)
-}
-
-// Refresh walks both configured roots. A failed walk keeps the previous snapshot.
-func (i *Index) Refresh(ctx context.Context, c config.Settings, options Options) (Result, error) {
+func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Updates) (map[string]fileindex.File, error) {
+	old, err := i.db.Load(ctx, directory)
+	if err != nil {
+		return nil, err
+	}
+	if updates.Cached != nil {
+		updates.Cached(old)
+	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	roots := store.Roots{Source: c.Source, Output: c.Output}
-	old, loadErr := i.db.Load(ctx, roots)
-	cacheErr := loadErr
-	if options.Cached != nil {
-		cached := Cached{Result: Result{CacheErr: cacheErr}}
-		if loadErr == nil {
-			cutoff := time.Now().Add(-c.MinimumAge())
-			for _, f := range old.Files {
-				cached.Recordings = append(cached.Recordings, indexedRecording(c, f, cutoff))
-			}
-			for key, stamp := range old.Unmatched {
-				cached.Recordings = append(cached.Recordings, unmatchedRecording(c, key, stamp, nil))
-			}
-			cached.History, cacheErr = i.db.Latest(ctx, roots)
-			cached.CacheErr = cacheErr
-		}
-		options.Cached(cached)
+	if err := CheckDirectory(directory); err != nil {
+		return nil, err
 	}
-	if loadErr != nil {
-		old = store.Snapshot{} // An incomplete read is not a write baseline.
+	root, err := os.Lstat(directory)
+	if err != nil {
+		return nil, err
+	}
+	if !root.IsDir() {
+		return nil, fmt.Errorf("not a directory: %s", directory)
+	}
+	mounts, err := filesystem.InspectMounts(directory)
+	if err != nil {
+		return nil, err
+	}
+	if old.Volume != "" && old.Volume != mounts.Stable {
+		return nil, ErrVolumeChanged
 	}
 
-	var validate outputProbe
-	if c.Tool("ffprobe") != "" {
-		validate = func(ctx context.Context, path string) (bool, error) {
-			info, err := i.probe(ctx, c, path)
-			if err != nil {
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				message := err.Error()
-				// Structural media errors can be cached. Operational errors abort reconciliation.
-				if strings.Contains(message, "Invalid data found when processing input") || strings.Contains(message, "moov atom not found") {
-					return false, nil
-				}
-				return false, fmt.Errorf("probe output %s: %w", path, err)
-			}
-			return deps.VideoCodec(info.Video().Codec).Encoder() != "", nil
+	w := walk{root: directory, start: root, mounts: mounts}
+	found := make(map[string]fileindex.File, len(old.Files))
+	if err := w.discover(ctx, func(f fileindex.File) {
+		if cached, ok := old.Files[f.RelativePath]; ok && cached.Kind == f.Kind && cached.Stamp == f.Stamp {
+			f = cached
 		}
+		found[f.RelativePath] = f
+		if updates.Discovered != nil {
+			updates.Discovered(f)
+		}
+	}); err != nil {
+		return nil, err
 	}
-	walk, volume, err := walkRecordings(ctx, c, old, options.Rebuild, validate, options.Observed)
+	if err := w.verify(ctx, found); err != nil {
+		return nil, err
+	}
+	// An empty first scan cannot establish that the intended filesystem is mounted.
+	if len(found) == 0 && old.Revision == 0 {
+		return found, nil
+	}
+	revision, err := i.db.SaveDiscovery(ctx, directory, mounts.Stable, old, found)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	// A first empty scan cannot establish that an empty mountpoint is the intended filesystem.
-	if loadErr == nil && (old.Volume != "" || len(walk.records) > 0) {
-		err := i.db.Reconcile(ctx, roots, volume, old, walk.files, options.Rebuild)
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
-		if errors.Is(err, store.ErrScanChanged) || errors.Is(err, store.ErrVolumeChanged) {
-			return Result{}, err
-		}
-		if err != nil {
-			cacheErr = err
+
+	// A missing executable leaves new files pending and keeps cached results.
+	if tool != "" {
+		tool, err = exec.LookPath(tool)
+		if err == nil {
+			if err := i.probeFiles(ctx, directory, tool, revision, found, updates.Probed); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return Result{Recordings: walk.records, CacheErr: cacheErr}, nil
+	if err := w.verify(ctx, found); err != nil {
+		return nil, err
+	}
+	// Keep unobserved entries if any phase is cancelled or the filesystem
+	// cannot be verified. Discovery and completed probe updates can be reused.
+	if err := i.db.Prune(ctx, directory, revision, old, found); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
-func (i *Index) probe(ctx context.Context, c config.Settings, path string) (encoder.Media, error) {
+type probeResult struct {
+	file fileindex.File
+	err  error
+}
+
+func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision int64,
+	found map[string]fileindex.File, publish func(fileindex.File)) error {
+	var pending []fileindex.File
+	for _, file := range found {
+		if file.Kind == fileindex.Video && file.Media == nil {
+			pending = append(pending, file)
+		}
+	}
+
+	if len(pending) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan probeResult)
+	var workers sync.WaitGroup
+	count := min(probeConcurrency, len(pending))
+	workers.Add(count)
+	for worker := range count {
+		go func() {
+			defer workers.Done()
+			for idx := worker; idx < len(pending) && ctx.Err() == nil; idx += count {
+				f, err := i.probeFile(ctx, tool, pending[idx])
+				select {
+				case results <- probeResult{f, err}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		workers.Wait()
+		close(results)
+	}()
+
+	var firstErr error
+	for r := range results {
+		if firstErr != nil || ctx.Err() != nil {
+			continue
+		}
+		if r.err != nil {
+			firstErr = r.err
+			cancel()
+			continue
+		}
+		if err := i.db.SaveProbe(ctx, directory, revision, r.file); err != nil {
+			firstErr = err
+			cancel()
+			continue
+		}
+		found[r.file.RelativePath] = r.file
+		if publish != nil {
+			publish(r.file)
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
+
+func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (fileindex.File, error) {
 	select {
-	case i.probes <- struct{}{}:
-		defer func() { <-i.probes }()
+	case i.slots <- struct{}{}:
+		defer func() { <-i.slots }()
 	case <-ctx.Done():
-		return encoder.Media{}, ctx.Err()
+		return f, ctx.Err()
 	}
-	return encoder.Probe(ctx, c.Tool("ffprobe"), path)
-}
-
-func (i *Index) SourceMedia(ctx context.Context, c config.Settings, source recording.File, online bool) (encoder.Media, error) {
-	var info encoder.Media
-	roots, path := store.Roots{Source: c.Source, Output: c.Output}, filesystem.RelativeKey(c.Source, source.Path)
-	data, err := i.db.Metadata(ctx, roots, path, source.Stamp)
-	if err == nil && len(data) != 0 && json.Unmarshal(data, &info) == nil {
-		return info, nil
+	check := func() error {
+		stamp, err := fileStamp(f.Path)
+		if err != nil {
+			return err
+		}
+		if stamp != f.Stamp {
+			return fmt.Errorf("media file changed during scan: %s", f.Path)
+		}
+		return nil
 	}
-	if !online || c.Tool("ffprobe") == "" {
-		return encoder.Media{}, nil
+	if err := check(); err != nil {
+		return f, err
 	}
-	info, err = i.fileMedia(ctx, c, source)
-	if err == nil {
-		data, _ := json.Marshal(info)
-		_ = i.db.SaveMetadata(ctx, roots, path, source.Stamp, data)
+	info, err := media.Probe(ctx, tool, f.Path)
+	if ctx.Err() != nil {
+		return f, ctx.Err()
 	}
-	return info, err
-}
-
-func (i *Index) OutputMedia(ctx context.Context, c config.Settings, output recording.File) (encoder.Media, error) {
-	if output.Info == nil || c.Tool("ffprobe") == "" {
-		return encoder.Media{}, nil
+	if change := check(); change != nil {
+		return f, change
 	}
-	if output.Path == c.Output || !filesystem.Contains(c.Output, output.Path) {
-		return encoder.Media{}, fmt.Errorf("output is outside the configured root: %s", output.Path)
-	}
-	return i.fileMedia(ctx, c, output)
-}
-
-func (i *Index) fileMedia(ctx context.Context, c config.Settings, file recording.File) (encoder.Media, error) {
-	if err := filesystem.CheckPath(file.Path); err != nil {
-		return encoder.Media{}, err
-	}
-	before, err := filesystem.Regular(file.Path)
+	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Ready, &info, ""
 	if err != nil {
-		return encoder.Media{}, err
+		f.ProbeStatus, f.Media, f.ProbeError = fileindex.Failed, nil, err.Error()
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && errors.Is(err, os.ErrNotExist) {
+			f.ProbeStatus, f.ProbeError = fileindex.Pending, ""
+		}
 	}
-	if filesystem.Fingerprint(before) != file.Stamp || (file.Info != nil && !os.SameFile(before, file.Info)) {
-		return encoder.Media{}, fmt.Errorf("media file changed: %s", file.Path)
-	}
-	info, err := i.probe(ctx, c, file.Path)
-	if err != nil {
-		return encoder.Media{}, err
-	}
-	if err := filesystem.Unchanged(file.Path, before); err != nil {
-		return encoder.Media{}, err
-	}
-	return info, nil
+	return f, nil
 }

@@ -19,8 +19,7 @@ import (
 type setupMode int
 
 const (
-	setupStartup setupMode = iota
-	setupSettings
+	setupSettings setupMode = iota
 	setupStandalone
 )
 
@@ -69,14 +68,8 @@ func (s *setupModel) goTo(page setupPage) {
 	s.err, s.message = nil, ""
 }
 
-func (m *model) setupBusy() bool { return m.fileBusy() }
-
 func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) tea.Cmd {
 	s := m.setup
-	if m.setupBusy() {
-		s.message = "setup.active_task"
-		return nil
-	}
 	manager, c := *m.dependencyManager, m.config
 	s.goTo(setupWork)
 	s.progress = deps.Progress{Stage: "scan"}
@@ -143,20 +136,11 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	if msg.report == nil || errors.Is(msg.err, context.Canceled) {
 		return nil
 	}
-	pathsByTool := msg.report.Paths()
-	probeChanged := m.config.Tool(deps.FFprobe) != pathsByTool[deps.FFprobe]
-	m.dependencies = msg.report
-	m.config.ResolvedTools = pathsByTool
-	m.resetDetails()
-	if s.mode == setupStartup && msg.report.Missing() == 0 {
-		return m.exitSetup()
+	if m.updateDependencies(msg.report) && m.config.WorkingDir != "" {
+		m.rescan = true
 	}
 	if msg.err == nil {
 		s.message = "setup.checked"
-	}
-	if probeChanged && m.config.Source != "" {
-		// Defer the refresh until setup closes so it cannot block another setup action.
-		m.refreshMedia = true
 	}
 	return nil
 }
@@ -167,14 +151,11 @@ func (m *model) exitSetup() tea.Cmd {
 	if mode == setupStandalone {
 		return tea.Quit
 	}
-	if mode == setupStartup {
-		return m.initMain()
+	if m.rescan {
+		m.rescan = false
+		return m.startScan()
 	}
-	if m.refreshMedia {
-		m.refreshMedia = false
-		return m.refreshAfterOperation()
-	}
-	return m.syncDetail()
+	return nil
 }
 
 func (m *model) editSetupPath(index int) tea.Cmd {
@@ -204,17 +185,12 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if key == "ctrl+c" || (key == "q" && s.page != setupEdit) {
-		if s.mode == setupStartup {
-			return tea.Quit
-		}
 		return m.exitSetup()
 	}
 	if key == "esc" {
 		switch s.page {
 		case setupHome:
-			if s.mode != setupStartup {
-				return m.exitSetup()
-			}
+			return m.exitSetup()
 		case setupEdit:
 			s.goTo(setupPaths)
 		default:
@@ -233,10 +209,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		} else if key == "enter" {
 			switch s.cursor {
 			case 0:
-				if m.setupBusy() {
-					s.message = "setup.active_task"
-					return nil
-				}
 				s.assets = deps.MissingAssets(m.dependencies)
 				if m.dependencies.Missing() == 0 && len(deps.Assets()) > 0 {
 					s.goTo(setupChoose)
@@ -266,10 +238,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 	case setupPaths:
 		switch key {
 		case "enter", "a", "delete":
-			if m.setupBusy() {
-				s.message = "setup.active_task"
-				return nil
-			}
 			switch key {
 			case "a":
 				return m.editSetupPath(len(s.paths))
@@ -342,11 +310,7 @@ func (m *model) setupContent(width int) []string {
 			lines = append(lines, columns(left, tone(m.text(label), color), min(width, 65)))
 		}
 		lines = append(lines, "")
-		last := "setup.back"
-		if s.mode == setupStartup {
-			last = "setup.skip"
-		}
-		for i, key := range []string{"setup.auto", "setup.paths", "setup.manual", last} {
+		for i, key := range []string{"setup.auto", "setup.paths", "setup.manual", "setup.back"} {
 			lines = append(lines, item(i, m.text(key)))
 		}
 	case setupPaths:
@@ -449,9 +413,6 @@ func (m *model) setupView() string {
 	noteLine := m.text(note)
 	if note == "setup.failed" {
 		noteLine += " " + safe(s.err.Error())
-	}
-	if s.message == "" && s.err == nil && m.setupBusy() {
-		noteLine = m.text("setup.active_task")
 	}
 	var notes []string
 	if noteLine != "" {

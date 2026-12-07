@@ -17,9 +17,6 @@ import (
 // Save updates the settings exposed in the TUI while preserving the rest of the
 // user's configuration, including comments, relative paths and advanced options.
 func Save(path string, before, next Settings) error {
-	if err := next.validate(); err != nil {
-		return err
-	}
 	if err := filesystem.CheckPath(path); err != nil {
 		return err
 	}
@@ -37,12 +34,9 @@ func Save(path string, before, next Settings) error {
 	}
 	fields := []struct {
 		key                   string
-		before, current, next any
+		before, current, next string
 	}{
-		{"source_dir", before.Source, current.Source, next.Source},
-		{"output_dir", outputSetting(before), outputSetting(current), outputSetting(next)},
-		{"codec", before.Codec, current.Codec, next.Codec},
-		{"danmaku", before.Danmaku, current.Danmaku, next.Danmaku},
+		{"working_dir", before.WorkingDir, current.WorkingDir, next.WorkingDir},
 		{"language", before.Language, current.Language, next.Language},
 	}
 	changes := make(map[string]string)
@@ -80,9 +74,6 @@ func Save(path string, before, next Settings) error {
 			continue
 		}
 		raw := node.Value().Raw
-		if node.Value().Kind == unstable.Bool {
-			raw = parser.Range(node.Value().Data)
-		}
 		updated.Write(data[offset:raw.Offset])
 		updated.WriteString(value)
 		offset = int(raw.Offset + raw.Length)
@@ -116,11 +107,4 @@ func Save(path string, before, next Settings) error {
 		return err
 	}
 	return os.Rename(staged.Name(), path)
-}
-
-func outputSetting(c Settings) string {
-	if c.Paths().InPlace() {
-		return ""
-	}
-	return c.Output
 }

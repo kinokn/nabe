@@ -12,7 +12,7 @@ func Contains(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// Resolve existing components and retain a missing tail for an output that has yet to be created.
+// Resolve existing components and retain any missing trailing components.
 func ResolvePath(path string) (string, error) {
 	path = filepath.Clean(path)
 	resolved, err := filepath.EvalSymlinks(path)

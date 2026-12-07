@@ -2,16 +2,13 @@ package tui
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"nabe/internal/config"
-	"nabe/internal/encoder"
+	"nabe/internal/deps"
+	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
-	"nabe/internal/recording"
 	"nabe/internal/scanner"
 	"nabe/internal/store"
 
@@ -19,18 +16,21 @@ import (
 )
 
 type foldersMsg struct {
-	path string
-	dirs []string
-	err  error
+	picker *directoryPicker
+	path   string
+	dirs   []string
+	err    error
 }
 
-func readFolders(path string) tea.Cmd {
+func readFolders(picker *directoryPicker, path string) tea.Cmd {
 	return func() tea.Msg {
+		result := foldersMsg{picker: picker, path: path}
 		if err := filesystem.CheckPath(path); err != nil {
-			return foldersMsg{path: path, err: err}
+			result.err = err
+			return result
 		}
 		entries, err := os.ReadDir(path)
-		result := foldersMsg{path: path, err: err}
+		result.err = err
 		for _, entry := range entries {
 			if entry.IsDir() {
 				result.dirs = append(result.dirs, filepath.Join(path, entry.Name()))
@@ -40,171 +40,126 @@ func readFolders(path string) tea.Cmd {
 	}
 }
 
+type scanSession struct {
+	cancel context.CancelFunc
+	events chan scanMsg
+}
+
 type scanMsg struct {
-	records       []recording.Recording
-	history       []store.Task
-	cached, done  bool
-	count         int
-	err, cacheErr error
+	session  *scanSession
+	snapshot map[string]fileindex.File
+	changes  []fileindex.File
+	done     bool
+	err      error
 }
 
-func scanDirectory(ctx context.Context, index *scanner.Index, c config.Settings, rebuild bool, results chan<- scanMsg) {
-	defer close(results)
-	send := func(msg scanMsg) {
-		select {
-		case results <- msg:
-		case <-ctx.Done():
-		}
+func (m *model) startScan() tea.Cmd {
+	if m.scanner == nil || m.config.WorkingDir == "" {
+		return nil
 	}
-	events := make(chan scanMsg, 64)
+	m.cancelScan()
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &scanSession{cancel: cancel, events: make(chan scanMsg, 4)}
+	previous := m.scanTail
+	done := make(chan struct{})
+	m.scan, m.scanTail = session, done
+	m.status = ""
+	index, root, probe := m.scanner, m.config.WorkingDir, m.dependencies[deps.FFprobe].Path
+	if !m.dependencies[deps.FFprobe].Ready {
+		probe = ""
+	}
 	go func() {
-		defer close(events)
-		publish := func(msg scanMsg) {
-			select {
-			case events <- msg:
-			case <-ctx.Done():
-			}
+		defer close(done)
+		defer close(session.events)
+		if previous != nil {
+			<-previous
 		}
-		result, err := index.Refresh(ctx, c, scanner.Options{
-			Rebuild: rebuild,
-			Cached: func(cached scanner.Cached) {
-				publish(scanMsg{cached: true, records: cached.Recordings, history: cached.History, cacheErr: cached.CacheErr})
-			},
-			Observed: func(r recording.Recording) {
-				publish(scanMsg{records: []recording.Recording{r}})
-			},
-		})
-		publish(scanMsg{done: true, records: result.Recordings, err: err, cacheErr: result.CacheErr})
-	}()
-
-	var pending []recording.Recording
-	var tick <-chan time.Time
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
+		if ctx.Err() == nil {
+			scanDirectory(ctx, index, root, probe, session.events)
 		}
 	}()
-	count := 0
-	for {
-		select {
-		case msg, ok := <-events:
-			if !ok {
-				return
-			}
-			switch {
-			case msg.cached:
-				send(msg)
-			case msg.done:
-				msg.count = count
-				send(msg)
-				return
-			default:
-				count++
-				pending = append(pending, msg.records...)
-				if count == 1 {
-					send(scanMsg{records: pending, count: count})
-					pending = nil
-				} else if tick == nil {
-					timer = time.NewTimer(120 * time.Millisecond)
-					tick = timer.C
-				}
-			}
-		case <-tick:
-			send(scanMsg{records: pending, count: count})
-			pending, tick = nil, nil
-		case <-ctx.Done():
-			// Let the walk finish before the TUI can start a replacement scan.
-			for range events {
-			}
-			return
-		}
-	}
-
+	return waitScan(session)
 }
 
-func readDetail(ctx context.Context, index *scanner.Index, c config.Settings, file recording.File, slot detailSlot, generation uint64) tea.Cmd {
-	return func() tea.Msg {
-		result := detailMsg{slot: slot, generation: generation}
-		online := file.Info != nil
-		if online {
-			select {
-			case <-time.After(180 * time.Millisecond):
-			case <-ctx.Done():
-				result.err = ctx.Err()
-				return result
-			}
-		}
-		if slot == sourceDetail {
-			result.info, result.err = index.SourceMedia(ctx, c, file, online)
-		} else {
-			result.info, result.err = index.OutputMedia(ctx, c, file)
-		}
-		return result
+func (m *model) cancelScan() {
+	if m.scan != nil {
+		m.scan.cancel()
+		m.scan = nil
 	}
 }
 
-func waitScan(source <-chan scanMsg) tea.Cmd {
+func waitScan(session *scanSession) tea.Cmd {
 	return func() tea.Msg {
-		msg, ok := <-source
+		msg, ok := <-session.events
 		if !ok {
-			return scanMsg{done: true, err: io.ErrUnexpectedEOF}
+			return nil
 		}
+		msg.session = session
 		return msg
 	}
 }
 
-type detailSlot int
-
-const (
-	sourceDetail detailSlot = iota
-	outputDetail
-	detailSlotCount
-)
-
-type detailMsg struct {
-	slot       detailSlot
-	info       encoder.Media
-	err        error
-	generation uint64
-}
-
-type taskUpdate struct {
-	encoder.Event
-	result *encoder.BatchResult
-}
-
-func waitTask(updates <-chan taskUpdate) tea.Cmd {
-	return func() tea.Msg { return <-updates }
-}
-
-type logMsg struct {
-	path  string
-	lines []string
-	err   error
-}
-
-func readLog(path string) tea.Cmd {
-	return func() tea.Msg {
-		result := logMsg{path: path}
-		file, err := os.Open(path)
-		if err != nil {
-			result.err = err
-			return result
+func scanDirectory(ctx context.Context, index *scanner.Index, directory, probe string, events chan<- scanMsg) {
+	raw := make(chan scanMsg, 64)
+	go func() {
+		defer close(raw)
+		publish := func(msg scanMsg) {
+			select {
+			case raw <- msg:
+			case <-ctx.Done():
+			}
 		}
-		defer file.Close()
-		info, err := file.Stat()
-		if err == nil {
-			_, err = file.Seek(max(0, info.Size()-128*1024), io.SeekStart)
+		update := func(file fileindex.File) { publish(scanMsg{changes: []fileindex.File{file}}) }
+		files, err := index.Refresh(ctx, directory, probe, scanner.Updates{
+			Cached:     func(cached store.Snapshot) { publish(scanMsg{snapshot: cached.Files}) },
+			Discovered: update,
+			Probed:     update,
+		})
+		publish(scanMsg{snapshot: files, done: true, err: err})
+	}()
+
+	send := func(msg scanMsg) {
+		select {
+		case events <- msg:
+		case <-ctx.Done():
 		}
-		var data []byte
-		if err == nil {
-			data, err = io.ReadAll(io.LimitReader(file, 128*1024))
+	}
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+	var pending []fileindex.File
+	first := true
+	for {
+		select {
+		case msg, ok := <-raw:
+			if !ok {
+				return
+			}
+			switch {
+			case msg.done:
+				// The successful snapshot includes every update. Preserve partial
+				// discoveries for display if the scan failed.
+				if msg.err != nil {
+					msg.changes = pending
+				}
+				send(msg)
+				return
+			case msg.snapshot != nil:
+				send(msg)
+			case first:
+				send(msg)
+				first = false
+			default:
+				pending = append(pending, msg.changes...)
+			}
+		case <-ticker.C:
+			if len(pending) > 0 {
+				send(scanMsg{changes: pending})
+				pending = nil
+			}
+		case <-ctx.Done():
+			for range raw {
+			}
+			return
 		}
-		result.err = err
-		if err == nil {
-			result.lines = strings.Split(strings.TrimSpace(string(data)), "\n")
-		}
-		return result
 	}
 }

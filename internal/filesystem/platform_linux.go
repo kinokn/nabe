@@ -1,12 +1,13 @@
 package filesystem
 
 import (
-	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,33 +31,17 @@ func LockBatch(dir string) (*os.File, error) {
 	return file, nil
 }
 
-func PublishNew(from, to string) error {
-	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
-	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
-		return err
-	}
-	// A hard link also creates the destination atomically without replacing it.
-	// The caller still owns and removes the staged name.
-	err = os.Link(from, to)
-	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.ENOSYS) {
-		return err
-	}
-	// DrvFS can reject both no-replace rename and hard links. Ask Windows
-	// to move the file with its native no-overwrite semantics on that mount.
-	entries, mountErr := mounts()
-	if mountErr != nil {
-		return errors.Join(err, mountErr)
-	}
-	m, mountErr := enclosingMount(filepath.Dir(to), entries)
-	if mountErr != nil || !m.drvFS {
-		return err
-	}
-	return moveOnDrvFS(from, to, m.id+" "+m.key)
+func Fingerprint(_ string, info fs.FileInfo) (Stamp, error) {
+	stat := info.Sys().(*syscall.Stat_t)
+	return Stamp{
+		Size: info.Size(), MTime: info.ModTime().UnixNano(),
+		ChangeTime: stat.Ctim.Sec*1e9 + stat.Ctim.Nsec,
+		Identity:   fmt.Sprintf("%x:%x", stat.Dev, stat.Ino),
+	}, nil
 }
 
 type mount struct {
 	path, key, id string
-	drvFS         bool
 }
 
 func mounts() ([]mount, error) {
@@ -79,22 +64,12 @@ func parseMounts(data string) []mount {
 		path := unescape.Replace(fields[4])
 		// Device IDs can change on a normal unmount/remount.
 		result = append(result, mount{
-			path:  path,
-			key:   fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
-			id:    fields[0] + " " + fields[2],
-			drvFS: fs[0] == "drvfs" || fs[0] == "9p" && strings.Contains(","+fs[2]+",", ",aname=drvfs;"),
+			path: path,
+			key:  fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
+			id:   fields[0] + " " + fields[2],
 		})
 	}
 	return result
-}
-
-func FileMount(path string) (string, error) {
-	entries, err := mounts()
-	if err != nil {
-		return "", err
-	}
-	m, err := enclosingMount(path, entries)
-	return m.id + " " + m.key, err
 }
 
 func enclosingMount(path string, entries []mount) (mount, error) {
@@ -110,26 +85,20 @@ func enclosingMount(path string, entries []mount) (mount, error) {
 	return nearest, nil
 }
 
-func InspectMounts(paths ...string) (Mounts, error) {
+func InspectMounts(path string) (Mounts, error) {
 	entries, err := mounts()
 	if err != nil {
 		return Mounts{}, err
 	}
-	var keys, sessions []string
-	add := func(m mount) {
-		keys = append(keys, m.key)
-		sessions = append(sessions, m.id+" "+m.key)
+	nearest, err := enclosingMount(path, entries)
+	if err != nil {
+		return Mounts{}, err
 	}
-	for _, path := range paths {
-		nearest, err := enclosingMount(path, entries)
-		if err != nil {
-			return Mounts{}, err
-		}
-		add(nearest)
-		for _, m := range entries {
-			if m.path != path && Contains(path, m.path) {
-				add(m)
-			}
+	keys, sessions := []string{nearest.key}, []string{nearest.id + " " + nearest.key}
+	for _, m := range entries {
+		if m.path != path && Contains(path, m.path) {
+			keys = append(keys, m.key)
+			sessions = append(sessions, m.id+" "+m.key)
 		}
 	}
 	sort.Strings(keys)
