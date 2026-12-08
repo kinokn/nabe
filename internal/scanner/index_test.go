@@ -396,23 +396,41 @@ func TestAbortedScansKeepUnobservedCache(t *testing.T) {
 	})
 }
 
-func TestProbeRejectsFileChangedDuringRead(t *testing.T) {
+func TestProbeDefersChangedVideoAndCompletesOtherFiles(t *testing.T) {
 	f := newFixture(t)
 	stale := f.write(t, "stale.xml", "cached")
-	f.refresh(t, "", Updates{})
+	f.write(t, "changed.mp4", "video")
+	f.fakeProbe(t, `echo 'Invalid data found when processing input' >&2; exit 1`)
+	before := f.refresh(t, f.tool, Updates{})["changed.mp4"]
+	if before.ProbeStatus != fileindex.Failed {
+		t.Fatalf("expected a cached failure before retry: %+v", before)
+	}
 	if err := os.Remove(stale); err != nil {
 		t.Fatal(err)
 	}
-	f.write(t, "changed.mp4", "video")
-	f.fakeProbe(t, `printf '%s' '_changed_' >> "$path"`)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if _, err := f.index.Refresh(ctx, f.root, f.tool, Updates{}); err == nil || !strings.Contains(err.Error(), "media file changed") {
-		t.Fatalf("accepted probe of a changed file: %v", err)
+	f.write(t, "stable.mp4", "video")
+	f.fakeProbe(t, `case "$path" in */changed.mp4) printf '%s' '_changed_' >> "$path";; esac`)
+	updates := make(map[string]fileindex.File)
+	files := f.refresh(t, f.tool, Updates{Probed: func(file fileindex.File) {
+		updates[file.RelativePath] = file
+	}})
+	changed := files["changed.mp4"]
+	if changed.ProbeStatus != fileindex.Pending || changed.Media != nil || changed.ProbeError != "" || changed.Stamp != before.Stamp {
+		t.Fatalf("changed video retained a stale probe result: %+v", changed)
 	}
-	files := f.snapshot(t).Files
-	if files["changed.mp4"].ProbeStatus != fileindex.Pending || files["stale.xml"].Kind != fileindex.XML {
-		t.Fatalf("file change during the probe corrupted the cache: %+v", files)
+	if files["stable.mp4"].ProbeStatus != fileindex.Ready || len(files) != 2 ||
+		!reflect.DeepEqual(files, updates) || !reflect.DeepEqual(files, f.snapshot(t).Files) {
+		t.Fatalf("scan did not finish and save both updates: files %+v, updates %+v", files, updates)
+	}
+
+	f.fakeProbe(t, "")
+	calls := len(f.calls(t))
+	retried := f.refresh(t, f.tool, Updates{})["changed.mp4"]
+	if retried.ProbeStatus != fileindex.Ready || retried.Media == nil || retried.Stamp.Size <= before.Stamp.Size {
+		t.Fatalf("next scan did not probe the changed file: %+v", retried)
+	}
+	if extra := f.calls(t)[calls:]; !reflect.DeepEqual(extra, []string{changed.Path}) {
+		t.Fatalf("unexpected repeat probes: %v", extra)
 	}
 }
 

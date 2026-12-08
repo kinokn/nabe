@@ -28,7 +28,7 @@ func NewIndex(db *store.Store) *Index {
 }
 
 // Updates are called serially. Cached is called before filesystem access,
-// Discovered during the walk and Probed whenever new metadata is saved.
+// Discovered during the walk and Probed whenever a probe status is saved.
 type Updates struct {
 	Cached     func(store.Snapshot)
 	Discovered func(fileindex.File)
@@ -183,25 +183,22 @@ func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (f
 	case <-ctx.Done():
 		return f, ctx.Err()
 	}
-	check := func() error {
+	matches := func() (bool, error) {
 		stamp, err := fileStamp(f.Path)
-		if err != nil {
-			return err
-		}
-		if stamp != f.Stamp {
-			return fmt.Errorf("media file changed during scan: %s", f.Path)
-		}
-		return nil
+		return stamp == f.Stamp, err
 	}
-	if err := check(); err != nil {
+	// Keep the discovery fingerprint when the version changes. The next walk
+	// will confirm the new attributes before a probe result can be saved.
+	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Pending, nil, ""
+	if same, err := matches(); err != nil || !same {
 		return f, err
 	}
 	info, err := media.Probe(ctx, tool, f.Path)
 	if ctx.Err() != nil {
 		return f, ctx.Err()
 	}
-	if change := check(); change != nil {
-		return f, change
+	if same, checkErr := matches(); checkErr != nil || !same {
+		return f, checkErr
 	}
 	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Ready, &info, ""
 	if err != nil {
