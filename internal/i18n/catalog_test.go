@@ -12,7 +12,7 @@ func TestCatalogsHaveMatchingKeys(t *testing.T) {
 			t.Errorf("missing translation for %q", key)
 		}
 	}
-	if got := Text("unavailable", "paths.working_dir"); got != "Working directory" {
+	if got := Text("unavailable", "paths.workspace"); got != "Workspace" {
 		t.Errorf("fallback is %q", got)
 	}
 	if got := Text("zh", "status.file_count", 2); got != "2 个文件" {

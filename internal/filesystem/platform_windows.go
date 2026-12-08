@@ -83,6 +83,10 @@ func InspectMounts(path string) (Mounts, error) {
 	return Mounts{Stable: fmt.Sprintf("%s:%d", strings.ToLower(filepath.VolumeName(path)), info.VolumeSerialNumber)}, nil
 }
 
+func mountedDirectoryLocations(paths []string) []directoryLocation {
+	return make([]directoryLocation, len(paths))
+}
+
 func openPath(path string, access uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {

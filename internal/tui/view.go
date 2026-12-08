@@ -143,6 +143,9 @@ func (m *model) probeLabel(f *fileindex.File) string {
 }
 
 func (m *model) treeLines(width int) []string {
+	if len(m.config.WorkingDirs) == 0 {
+		return append([]string{m.text("ui.empty_workspace")}, wrap(m.text("ui.add_first_directory"), width)...)
+	}
 	if len(m.rows) == 0 {
 		return []string{m.text("ui.no_files")}
 	}
@@ -150,9 +153,17 @@ func (m *model) treeLines(width int) []string {
 	for i := m.top; i < min(len(m.rows), m.top+m.treePage()); i++ {
 		r := m.rows[i]
 		prefix := strings.Repeat("  ", min(r.depth, width/4))
-		name := m.currentName(r.node.path)
+		name := safe(r.node.name)
 		label := ""
-		if r.node.file == nil {
+		switch {
+		case r.node.file == nil:
+			if r.node.path == "" {
+				name = m.text("paths.workspace")
+			} else if r.node.scanErr != nil {
+				label = m.text("status.directory_scan_failed")
+			} else if dir := m.directories[r.node.path]; dir != nil && dir.scan != nil {
+				label = m.text("status.directory_scanning")
+			}
 			open := m.expanded[r.node.path]
 			if m.query != "" {
 				open = !m.searchCollapsed[r.node.path]
@@ -162,7 +173,9 @@ func (m *model) treeLines(width int) []string {
 				marker = "▾ "
 			}
 			name = marker + name
-		} else {
+		case !r.node.file.Confirmed:
+			label = m.text("detail.unconfirmed")
+		default:
 			label = m.probeLabel(r.node.file)
 		}
 		line := columns(prefix+name, m.skin.Muted.Render(label), width-2)
@@ -176,10 +189,20 @@ func (m *model) detailLines(width int) []string {
 	if n == nil {
 		return nil
 	}
+	if n.path == "" {
+		return []string{m.text("paths.workspace")}
+	}
 	lines := wrap(safe(n.path), width)
 	f := n.file
 	if f == nil {
+		if n.scanErr != nil {
+			lines = append(lines, "", m.text("status.directory_scan_failed"))
+			lines = append(lines, wrap(safe(n.scanErr.Error()), width)...)
+		}
 		return lines
+	}
+	if !f.Confirmed {
+		lines = append(lines, m.text("detail.unconfirmed_hint"))
 	}
 	lines = append(lines, "", columns(m.text("detail.size"), FormatSize(f.Stamp.Size), width),
 		columns(m.text("detail.modified"), time.Unix(0, f.Stamp.MTime).Local().Format("2006-01-02 15:04:05"), width))
@@ -255,7 +278,11 @@ func (m *model) View() string {
 		return clip(m.text("ui.nabe_window_too_small"), width)
 	}
 	draw := func(line string) string { return m.skin.Body.Render(fit(line, width)) }
-	lines := []string{draw(columns(m.skin.Accent.Render("Nabe "+m.version), m.text("status.file_count", len(m.files)), width))}
+	totalFiles := 0
+	for _, dir := range m.directories {
+		totalFiles += len(dir.files)
+	}
+	lines := []string{draw(columns(m.skin.Accent.Render("Nabe "+m.version), m.text("status.file_count", totalFiles), width))}
 	title, contents := m.modal(width - 4)
 	switch {
 	case title != "":
@@ -270,7 +297,7 @@ func (m *model) View() string {
 		lines = append(lines, m.panel(m.text("panel.files"), m.treeLines(width-4), width, m.treeHeight(), true))
 	}
 	status := m.status
-	if m.scan != nil {
+	if m.scanning() {
 		status = m.text("status.scanning")
 	}
 	if status == "" && m.dependencyManager != nil && !m.checkingDependencies && !m.dependencies[deps.FFprobe].Ready {

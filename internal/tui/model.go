@@ -2,12 +2,10 @@ package tui
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
-	"nabe/internal/fileindex"
 	"nabe/internal/i18n"
 	"nabe/internal/scanner"
 	"nabe/internal/theme"
@@ -23,10 +21,8 @@ type model struct {
 	skin                      theme.Styles
 	width, height             int
 	scanner                   *scanner.Index
-	scan                      *scanSession
-	scanTail                  <-chan struct{}
-	rescan                    bool
-	files                     map[string]fileindex.File
+	directories               map[string]*directoryScan
+	scanTails                 map[string]<-chan struct{}
 	tree                      *node
 	rows                      []row
 	cursor, top, detailScroll int
@@ -49,8 +45,8 @@ func newModel() *model {
 	search.CharLimit = 180
 	return &model{
 		language: "en", version: "dev", width: 100, height: 28, skin: theme.Default().Styles(),
-		expanded: make(map[string]bool), searchCollapsed: make(map[string]bool), search: search,
-		files: make(map[string]fileindex.File),
+		expanded: map[string]bool{"": true}, searchCollapsed: make(map[string]bool), search: search,
+		directories: make(map[string]*directoryScan), scanTails: make(map[string]<-chan struct{}),
 	}
 }
 
@@ -58,17 +54,7 @@ func (m *model) Init() tea.Cmd {
 	if m.setup != nil {
 		return nil
 	}
-	return tea.Batch(m.initMain(), m.checkDependencies())
-}
-
-func (m *model) initMain() tea.Cmd {
-	if m.config.WorkingDir == "" {
-		m.openSettings()
-		return m.openPicker()
-	}
-	m.expanded[m.config.WorkingDir] = true
-	m.rebuildTree()
-	return m.startScan()
+	return tea.Batch(m.syncDirectories(), m.checkDependencies())
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -105,34 +91,6 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	m.top = windowTop(m.top, m.cursor, m.treePage())
 	return m, cmd
-}
-
-func (m *model) onScan(msg scanMsg) tea.Cmd {
-	if m.scan != msg.session {
-		return nil
-	}
-	if msg.snapshot != nil {
-		clear(m.files)
-		for key, f := range msg.snapshot {
-			m.files[key] = f
-		}
-	}
-	for _, f := range msg.changes {
-		m.files[f.RelativePath] = f
-	}
-	m.rebuildTree()
-	if !msg.done {
-		return waitScan(m.scan)
-	}
-	m.cancelScan()
-	if msg.err != nil {
-		m.notify("status.scan_failed", msg.err)
-	}
-	if m.rescan {
-		m.rescan = false
-		return m.startScan()
-	}
-	return nil
 }
 
 func (m *model) key(msg tea.KeyMsg) tea.Cmd {
@@ -176,14 +134,14 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 			m.setQuery("")
 		case m.details:
 			m.details = false
-		case m.scan != nil:
-			m.cancelScan()
-			m.rescan = false
+		case m.scanning():
+			m.cancelScans()
+			m.rebuildTree()
 			m.notify("status.scan_cancelled")
 		}
 	case "r":
-		m.rescan = false
-		return m.startScan()
+		m.status = ""
+		return m.refreshAll()
 	case "?":
 		m.help = true
 	case "/":
@@ -199,6 +157,10 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "1", "2", " ", "e", "delete":
 		m.notify("status.operations_disabled")
 	case "left", "h", "right", "l", "enter":
+		if key == "enter" && len(m.config.WorkingDirs) == 0 {
+			m.openSettings()
+			return m.openPicker()
+		}
 		m.treeKey(key)
 	default:
 		if m.details {
@@ -255,29 +217,40 @@ func (m *model) current() *node {
 	return nil
 }
 
-func (m *model) selectPath(path string) {
+func (m *model) selectPath(path string) bool {
 	for i, row := range m.rows {
 		if row.node.path == path {
 			if m.cursor != i {
 				m.detailScroll = 0
 			}
 			m.cursor = i
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func (m *model) rebuildTree() {
-	m.tree = makeTree(m.config.WorkingDir, m.files)
+	m.tree = makeTree(m.config.WorkingDirs, m.directories)
 	m.refreshRows()
 }
 
 func (m *model) refreshRows() {
 	current := m.current()
+	detailScroll := m.detailScroll
 	m.rows = treeRows(m.tree, m.expanded, m.searchCollapsed, m.query)
 	m.cursor = max(0, min(m.cursor, len(m.rows)-1))
 	if current != nil {
-		m.selectPath(current.path)
+		for candidate := current; candidate != nil; candidate = candidate.parent {
+			if m.selectPath(candidate.path) {
+				break
+			}
+		}
+		if selected := m.current(); selected != nil && selected.path == current.path {
+			m.detailScroll = detailScroll
+		} else {
+			m.detailScroll = 0
+		}
 	}
 }
 
@@ -301,13 +274,6 @@ func (m *model) notify(key string, args ...any) { m.status = m.text(key, args...
 func (m *model) setLanguage(language string) {
 	m.language = language
 	m.search.Placeholder = m.text("search.placeholder")
-}
-
-func (m *model) currentName(path string) string {
-	if path == m.config.WorkingDir {
-		return m.text("paths.working_dir")
-	}
-	return safe(filepath.Base(path))
 }
 
 func moveCursor(key string, cursor, count, page int) int {

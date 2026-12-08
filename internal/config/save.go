@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"nabe/internal/filesystem"
@@ -32,30 +33,29 @@ func Save(path string, before, next Settings) error {
 	if err != nil {
 		return err
 	}
-	fields := []struct {
-		key                   string
-		before, current, next string
-	}{
-		{"working_dir", before.WorkingDir, current.WorkingDir, next.WorkingDir},
-		{"language", before.Language, current.Language, next.Language},
+	changes := make(map[string]any)
+	if !slices.Equal(before.WorkingDirs, next.WorkingDirs) {
+		if !slices.Equal(before.WorkingDirs, current.WorkingDirs) && !slices.Equal(next.WorkingDirs, current.WorkingDirs) {
+			return fmt.Errorf("setting working_dirs changed on disk")
+		}
+		changes["working_dirs"] = append([]string{}, next.WorkingDirs...)
 	}
-	changes := make(map[string]string)
-	for _, field := range fields {
-		if field.before == field.next {
-			continue
+	if before.Language != next.Language {
+		if before.Language != current.Language && next.Language != current.Language {
+			return fmt.Errorf("setting language changed on disk")
 		}
-		if field.before != field.current && field.next != field.current {
-			return fmt.Errorf("setting %s changed on disk", field.key)
-		}
-		encoded, err := toml.Marshal(map[string]any{field.key: field.next})
-		if err != nil {
-			return err
-		}
-		_, value, _ := strings.Cut(strings.TrimSpace(string(encoded)), " = ")
-		changes[field.key] = value
+		changes["language"] = next.Language
 	}
 	if len(changes) == 0 {
 		return nil
+	}
+	encoded := make(map[string]string, len(changes))
+	for key, change := range changes {
+		data, err := toml.Marshal(map[string]any{key: change})
+		if err != nil {
+			return err
+		}
+		_, encoded[key], _ = strings.Cut(strings.TrimSpace(string(data)), " = ")
 	}
 	var parser unstable.Parser
 	parser.Reset(data)
@@ -68,16 +68,23 @@ func Save(path string, before, next Settings) error {
 		}
 		keys := node.Key()
 		keys.Next()
-		key := string(keys.Node().Data)
-		value, changed := changes[key]
+		keyNode := keys.Node()
+		key := string(keyNode.Data)
+		value, changed := encoded[key]
 		if !changed {
 			continue
 		}
 		raw := node.Value().Raw
+		if node.Value().Kind == unstable.Array {
+			raw, err = arrayRange(data, keyNode.Raw, node.Value())
+			if err != nil {
+				return err
+			}
+		}
 		updated.Write(data[offset:raw.Offset])
 		updated.WriteString(value)
 		offset = int(raw.Offset + raw.Length)
-		delete(changes, key)
+		delete(encoded, key)
 	}
 	if err := parser.Error(); err != nil {
 		return err
@@ -86,9 +93,9 @@ func Save(path string, before, next Settings) error {
 	if updated.Len() > 0 && updated.Bytes()[updated.Len()-1] != '\n' {
 		updated.WriteByte('\n')
 	}
-	for _, field := range fields {
-		if value, ok := changes[field.key]; ok {
-			fmt.Fprintf(&updated, "%s = %s\n", field.key, value)
+	for _, key := range []string{"working_dirs", "language"} {
+		if value, ok := encoded[key]; ok {
+			fmt.Fprintf(&updated, "%s = %s\n", key, value)
 		}
 	}
 	if _, err := decode(before.Base, path, updated.Bytes()); err != nil {
@@ -107,4 +114,38 @@ func Save(path string, before, next Settings) error {
 		return err
 	}
 	return os.Rename(staged.Name(), path)
+}
+
+// The TOML parser reports the string ranges inside an array but not the range
+// of the enclosing value. Use the last string to skip any brackets in paths.
+func arrayRange(data []byte, key unstable.Range, array *unstable.Node) (unstable.Range, error) {
+	afterKey := int(key.Offset + key.Length)
+	open := bytes.IndexByte(data[afterKey:], '[')
+	if open < 0 {
+		return unstable.Range{}, fmt.Errorf("cannot locate working_dirs array")
+	}
+	start := afterKey + open
+	end := start + 1
+	children := array.Children()
+	for children.Next() {
+		raw := children.Node().Raw
+		end = int(raw.Offset + raw.Length)
+	}
+	for end < len(data) {
+		switch data[end] {
+		case ']':
+			return unstable.Range{Offset: uint32(start), Length: uint32(end + 1 - start)}, nil
+		case '#':
+			line := bytes.IndexByte(data[end:], '\n')
+			if line < 0 {
+				return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
+			}
+			end += line
+		case ' ', '\t', '\r', '\n', ',':
+			end++
+		default:
+			return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
+		}
+	}
+	return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
 }

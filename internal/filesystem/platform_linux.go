@@ -41,7 +41,7 @@ func Fingerprint(_ string, info fs.FileInfo) (Stamp, error) {
 }
 
 type mount struct {
-	path, key, id string
+	path, key, id, device, root string
 }
 
 func mounts() ([]mount, error) {
@@ -64,12 +64,30 @@ func parseMounts(data string) []mount {
 		path := unescape.Replace(fields[4])
 		// Device IDs can change on a normal unmount/remount.
 		result = append(result, mount{
-			path: path,
-			key:  fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
-			id:   fields[0] + " " + fields[2],
+			path:   path,
+			key:    fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
+			id:     fields[0] + " " + fields[2],
+			device: fields[2],
+			root:   unescape.Replace(fields[3]),
 		})
 	}
 	return result
+}
+
+// A bind mount of a subtree can hide its physical ancestors from os.Stat.
+// Mountinfo places both paths in the same filesystem for comparison.
+func mountedDirectoryLocations(paths []string) []directoryLocation {
+	entries, _ := mounts()
+	locations := make([]directoryLocation, len(paths))
+	for i, path := range paths {
+		if m, err := enclosingMount(path, entries); err == nil {
+			relative, err := filepath.Rel(m.path, path)
+			if err == nil {
+				locations[i] = directoryLocation{device: m.device, path: filepath.Join(m.root, relative)}
+			}
+		}
+	}
+	return locations
 }
 
 func enclosingMount(path string, entries []mount) (mount, error) {

@@ -64,7 +64,9 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 		fmt.Println("Tools", manager.Bin)
 		fmt.Println("Search configuration", manager.SearchFile)
 		fmt.Println("Database", c.DatabaseFile)
-		fmt.Println("Working directory", environmentStatus(scanner.CheckDirectory(c.WorkingDir)))
+		for _, dir := range c.WorkingDirs {
+			fmt.Println("Working directory", dir, environmentStatus(scanner.CheckDirectory(dir)))
+		}
 	}
 	printDependencies(report)
 	if doctor {

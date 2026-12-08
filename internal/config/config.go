@@ -7,19 +7,20 @@ import (
 	"path/filepath"
 
 	"nabe/configs"
+	"nabe/internal/filesystem"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 type Settings struct {
-	WorkingDir         string `toml:"working_dir"`
-	Tools              string `toml:"tool_dir"`
-	FFmpegPath         string `toml:"ffmpeg_path"`
-	FFprobePath        string `toml:"ffprobe_path"`
-	DanmakuFactoryPath string `toml:"danmaku_factory_path"`
-	DatabaseFile       string `toml:"database_file"`
-	Language           string `toml:"language"`
-	ThemeFile          string `toml:"theme_file"`
+	WorkingDirs        []string `toml:"working_dirs"`
+	Tools              string   `toml:"tool_dir"`
+	FFmpegPath         string   `toml:"ffmpeg_path"`
+	FFprobePath        string   `toml:"ffprobe_path"`
+	DanmakuFactoryPath string   `toml:"danmaku_factory_path"`
+	DatabaseFile       string   `toml:"database_file"`
+	Language           string   `toml:"language"`
+	ThemeFile          string   `toml:"theme_file"`
 
 	Base string `toml:"-"`
 }
@@ -42,7 +43,20 @@ func decode(base, path string, data []byte) (Settings, error) {
 	}
 	c.Base = base
 	layout := c.Layout()
-	for _, value := range []*string{&c.WorkingDir, &c.Tools, &c.FFmpegPath, &c.FFprobePath,
+	for i, dir := range c.WorkingDirs {
+		if dir == "" {
+			return c, fmt.Errorf("%s: working_dirs contains an empty path", path)
+		}
+		absolute, err := filepath.Abs(layout.Path(dir))
+		if err != nil {
+			return c, err
+		}
+		c.WorkingDirs[i] = absolute
+	}
+	if err := filesystem.CheckDistinctDirectories(c.WorkingDirs); err != nil {
+		return c, fmt.Errorf("%s: working_dirs: %w", path, err)
+	}
+	for _, value := range []*string{&c.Tools, &c.FFmpegPath, &c.FFprobePath,
 		&c.DanmakuFactoryPath, &c.DatabaseFile, &c.ThemeFile} {
 		*value = layout.Path(*value)
 		if *value != "" {

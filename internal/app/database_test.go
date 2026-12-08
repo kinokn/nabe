@@ -15,7 +15,7 @@ func TestOpenStoreProtectsMediaPath(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	c := config.Settings{WorkingDir: root, DatabaseFile: path}
+	c := config.Settings{DatabaseFile: path}
 	if db, err := openStore(context.Background(), c); err == nil {
 		db.Close()
 		t.Fatal("opened media as SQLite")

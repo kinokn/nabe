@@ -28,9 +28,11 @@ func NewIndex(db *store.Store) *Index {
 }
 
 // Updates are called serially. Cached is called before filesystem access,
-// Discovered during the walk and Probed whenever a probe status is saved.
+// followed by Directory and Discovered during the walk, then Probed whenever
+// a probe status is saved. A failed scan can leave partial observations.
 type Updates struct {
 	Cached     func(store.Snapshot)
+	Directory  func(string)
 	Discovered func(fileindex.File)
 	Probed     func(fileindex.File)
 }
@@ -66,9 +68,9 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 
 	w := walk{root: directory, start: root, mounts: mounts}
 	found := make(map[string]fileindex.File, len(old.Files))
-	if err := w.discover(ctx, func(f fileindex.File) {
+	if err := w.discover(ctx, updates.Directory, func(f fileindex.File) {
 		if cached, ok := old.Files[f.RelativePath]; ok && cached.Kind == f.Kind && cached.Stamp == f.Stamp {
-			f = cached
+			f.ProbeStatus, f.Media, f.ProbeError = cached.ProbeStatus, cached.Media, cached.ProbeError
 		}
 		found[f.RelativePath] = f
 		if updates.Discovered != nil {
@@ -183,22 +185,24 @@ func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (f
 	case <-ctx.Done():
 		return f, ctx.Err()
 	}
-	matches := func() (bool, error) {
+	matches := func() bool {
 		stamp, err := fileStamp(f.Path)
-		return stamp == f.Stamp, err
+		return err == nil && stamp == f.Stamp
 	}
-	// Keep the discovery fingerprint when the version changes. The next walk
-	// will confirm the new attributes before a probe result can be saved.
+	// Keep the discovery fingerprint if the file changes or cannot be rechecked.
+	// The next walk can confirm the new attributes; other probes can continue.
 	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Pending, nil, ""
-	if same, err := matches(); err != nil || !same {
-		return f, err
+	if !matches() {
+		f.Confirmed = false
+		return f, nil
 	}
 	info, err := media.Probe(ctx, tool, f.Path)
 	if ctx.Err() != nil {
 		return f, ctx.Err()
 	}
-	if same, checkErr := matches(); checkErr != nil || !same {
-		return f, checkErr
+	if !matches() {
+		f.Confirmed = false
+		return f, nil
 	}
 	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Ready, &info, ""
 	if err != nil {

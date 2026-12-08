@@ -33,7 +33,7 @@ type walk struct {
 	dirs   map[string]*directoryState
 }
 
-func (w *walk) discover(ctx context.Context, observe func(fileindex.File)) error {
+func (w *walk) discover(ctx context.Context, folder func(string), observe func(fileindex.File)) error {
 	w.dirs = make(map[string]*directoryState)
 	return filepath.WalkDir(w.root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -59,6 +59,9 @@ func (w *walk) discover(ctx context.Context, observe func(fileindex.File)) error
 			w.dirs[path] = &directoryState{info: info}
 			if path != w.root {
 				w.dirs[filepath.Dir(path)].entries++
+				if folder != nil {
+					folder(path)
+				}
 			}
 			return nil
 		}
@@ -74,7 +77,10 @@ func (w *walk) discover(ctx context.Context, observe func(fileindex.File)) error
 		if err != nil {
 			return err
 		}
-		f := fileindex.File{Path: path, RelativePath: filepath.ToSlash(relative), Kind: kind, Stamp: stamp}
+		f := fileindex.File{
+			Path: path, Directory: w.root, RelativePath: filepath.ToSlash(relative),
+			Kind: kind, Stamp: stamp, Confirmed: true,
+		}
 		if kind == fileindex.Video {
 			f.ProbeStatus = fileindex.Pending
 		}

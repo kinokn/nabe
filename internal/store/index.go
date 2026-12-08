@@ -43,6 +43,7 @@ func (s *Store) Load(ctx context.Context, directory string) (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("invalid path in file index: %q", f.RelativePath)
 		}
 		f.Path = filepath.Join(directory, relative)
+		f.Directory = directory
 		if data != "" {
 			if err := json.Unmarshal([]byte(data), &f.Media); err != nil {
 				return Snapshot{}, fmt.Errorf("read metadata for %q: %w", f.RelativePath, err)

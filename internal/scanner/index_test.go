@@ -111,6 +111,15 @@ func (f *fixture) calls(t *testing.T) []string {
 	return strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
 }
 
+func cachedFiles(files map[string]fileindex.File) map[string]fileindex.File {
+	snapshot := make(map[string]fileindex.File, len(files))
+	for path, file := range files {
+		file.Confirmed = false
+		snapshot[path] = file
+	}
+	return snapshot
+}
+
 func TestRecursiveFileDiscoveryAndCacheRebuild(t *testing.T) {
 	f := newFixture(t)
 	keys := []string{"clip.MP4", "clip.mkv", "clip.xml", "clip.nabe.mp4", "nested/take.flv",
@@ -154,7 +163,7 @@ func TestRecursiveFileDiscoveryAndCacheRebuild(t *testing.T) {
 	}
 	f.open(t)
 	f.refresh(t, "", Updates{Cached: func(snapshot store.Snapshot) {
-		if !reflect.DeepEqual(snapshot.Files, old) {
+		if !reflect.DeepEqual(snapshot.Files, cachedFiles(old)) {
 			t.Errorf("cache mismatch: %+v", snapshot.Files)
 		}
 	}})
@@ -256,7 +265,7 @@ func TestChangedFilesInvalidateMetadataAndDeletedFilesArePruned(t *testing.T) {
 	if before.Size != after.Size || before.MTime != after.MTime || before.Identity == after.Identity {
 		t.Fatalf("replacement fixture: old %+v, new %+v", before, after)
 	}
-	if len(files) != 4 || !reflect.DeepEqual(files, f.snapshot(t).Files) {
+	if len(files) != 4 || !reflect.DeepEqual(cachedFiles(files), f.snapshot(t).Files) {
 		t.Fatalf("reconciled files: %+v", files)
 	}
 	if _, exists := files["delete.mp4"]; exists {
@@ -285,7 +294,7 @@ func TestMissingProbeAndInvalidVideo(t *testing.T) {
 			t.Errorf("%s: %+v", key, file)
 		}
 	}
-	if cached := f.snapshot(t).Files; !reflect.DeepEqual(cached, files) {
+	if cached := f.snapshot(t).Files; !reflect.DeepEqual(cached, cachedFiles(files)) {
 		t.Fatalf("probe status was not persisted: %+v", cached)
 	}
 	if cached := f.refresh(t, "", Updates{}); !reflect.DeepEqual(cached, files) {
@@ -309,7 +318,7 @@ func TestAbortedScansKeepUnobservedCache(t *testing.T) {
 				cancel()
 			}
 		}})
-		if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+		if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(f.snapshot(t).Files, cachedFiles(old)) {
 			t.Fatalf("cancelled discovery did not preserve the cache: %v", err)
 		}
 	})
@@ -347,9 +356,9 @@ func TestAbortedScansKeepUnobservedCache(t *testing.T) {
 		}
 		loaded := false
 		_, err := f.index.Refresh(t.Context(), f.root, "", Updates{Cached: func(snapshot store.Snapshot) {
-			loaded = reflect.DeepEqual(snapshot.Files, old)
+			loaded = reflect.DeepEqual(snapshot.Files, cachedFiles(old))
 		}})
-		if !errors.Is(err, fs.ErrNotExist) || !loaded || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+		if !errors.Is(err, fs.ErrNotExist) || !loaded || !reflect.DeepEqual(f.snapshot(t).Files, cachedFiles(old)) {
 			t.Fatalf("unavailable directory did not preserve the cache: %v", err)
 		}
 	})
@@ -369,7 +378,7 @@ func TestAbortedScansKeepUnobservedCache(t *testing.T) {
 				}
 			}
 		}})
-		if err == nil || !reflect.DeepEqual(f.snapshot(t).Files, old) {
+		if err == nil || !reflect.DeepEqual(f.snapshot(t).Files, cachedFiles(old)) {
 			t.Fatalf("directory I/O error did not preserve the cache: %v", err)
 		}
 	})
@@ -415,11 +424,11 @@ func TestProbeDefersChangedVideoAndCompletesOtherFiles(t *testing.T) {
 		updates[file.RelativePath] = file
 	}})
 	changed := files["changed.mp4"]
-	if changed.ProbeStatus != fileindex.Pending || changed.Media != nil || changed.ProbeError != "" || changed.Stamp != before.Stamp {
+	if changed.Confirmed || changed.ProbeStatus != fileindex.Pending || changed.Media != nil || changed.ProbeError != "" || changed.Stamp != before.Stamp {
 		t.Fatalf("changed video retained a stale probe result: %+v", changed)
 	}
-	if files["stable.mp4"].ProbeStatus != fileindex.Ready || len(files) != 2 ||
-		!reflect.DeepEqual(files, updates) || !reflect.DeepEqual(files, f.snapshot(t).Files) {
+	if !files["stable.mp4"].Confirmed || files["stable.mp4"].ProbeStatus != fileindex.Ready || len(files) != 2 ||
+		!reflect.DeepEqual(files, updates) || !reflect.DeepEqual(cachedFiles(files), f.snapshot(t).Files) {
 		t.Fatalf("scan did not finish and save both updates: files %+v, updates %+v", files, updates)
 	}
 
@@ -431,6 +440,86 @@ func TestProbeDefersChangedVideoAndCompletesOtherFiles(t *testing.T) {
 	}
 	if extra := f.calls(t)[calls:]; !reflect.DeepEqual(extra, []string{changed.Path}) {
 		t.Fatalf("unexpected repeat probes: %v", extra)
+	}
+}
+
+func TestDisappearingVideoDoesNotCancelOtherProbes(t *testing.T) {
+	f := newFixture(t)
+	stale := f.write(t, "stale.xml", "cached")
+	f.refresh(t, "", Updates{})
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "vanishing.mp4", "video")
+	f.write(t, "stable.mp4", "video")
+	f.fakeProbe(t, `case "$path" in */vanishing.mp4) rm -- "$path";; esac`)
+	probed := make(map[string]fileindex.File)
+	_, err := f.index.Refresh(t.Context(), f.root, f.tool, Updates{Probed: func(file fileindex.File) {
+		probed[file.RelativePath] = file
+	}})
+	if err == nil || probed["vanishing.mp4"].Confirmed || probed["vanishing.mp4"].ProbeStatus != fileindex.Pending ||
+		probed["stable.mp4"].ProbeStatus != fileindex.Ready {
+		t.Fatalf("changed directory entries should preserve cache and let probes finish: %+v, %v", probed, err)
+	}
+	cached := f.snapshot(t).Files
+	if cached["stale.xml"].Kind != fileindex.XML || cached["stable.mp4"].Media == nil {
+		t.Fatalf("changed directory entries lost cached files or a valid probe: %+v", cached)
+	}
+}
+
+func TestConcurrentDirectoryScansShareProbeSlots(t *testing.T) {
+	f := newFixture(t)
+	release := filepath.Join(filepath.Dir(f.tool), "release-probes")
+	f.fakeProbe(t, "while [ ! -f "+shellQuote(release)+" ]; do sleep 0.01; done")
+	const dirCount = probeConcurrency + 2
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	results := make(chan error, dirCount)
+	running := 0
+	defer func() {
+		cancel()
+		for range running {
+			<-results
+		}
+	}()
+	for range dirCount {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "same.mp4"), []byte("video"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		running++
+		go func() {
+			files, err := f.index.Refresh(ctx, root, f.tool, Updates{})
+			if err == nil && files["same.mp4"].ProbeStatus != fileindex.Ready {
+				err = errors.New("probe did not finish")
+			}
+			results <- err
+		}()
+	}
+	deadline := time.After(5 * time.Second)
+	for len(f.calls(t)) < probeConcurrency {
+		select {
+		case <-deadline:
+			t.Fatal("scans did not use the available probe slots")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	// The first probes stay blocked while the other directory scans reach the limiter.
+	time.Sleep(150 * time.Millisecond)
+	if calls := f.calls(t); len(calls) != probeConcurrency {
+		t.Fatalf("started %d probes while only %d slots were available", len(calls), probeConcurrency)
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for running > 0 {
+		err := <-results
+		running--
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls := f.calls(t); len(calls) != dirCount {
+		t.Fatalf("expected one probe for each directory: %v", calls)
 	}
 }
 

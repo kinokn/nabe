@@ -38,9 +38,11 @@ const (
 
 type File struct {
 	Path         string
+	Directory    string
 	RelativePath string // Slash-delimited path within the working directory.
 	Kind         Kind
 	Stamp        filesystem.Stamp
+	Confirmed    bool        // This scan observed the fingerprint. Never restored from cache.
 	ProbeStatus  ProbeStatus // Empty for XML.
 	Media        *media.Info
 	ProbeError   string

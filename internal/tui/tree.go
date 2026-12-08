@@ -10,9 +10,11 @@ import (
 
 type node struct {
 	path     string
+	name     string
 	file     *fileindex.File
 	children []*node
 	parent   *node
+	scanErr  error
 }
 
 type row struct {
@@ -20,26 +22,53 @@ type row struct {
 	depth int
 }
 
-func makeTree(directory string, files map[string]fileindex.File) *node {
-	if directory == "" {
-		return nil
+func makeTree(paths []string, directories map[string]*directoryScan) *node {
+	root := &node{}
+	names := make(map[string]int, len(paths))
+	for _, path := range paths {
+		names[directoryName(path)]++
 	}
-	root := &node{path: directory}
-	folders := map[string]*node{directory: root}
+	for _, path := range paths {
+		name := directoryName(path)
+		if names[name] > 1 {
+			name = path
+		}
+		child := &node{path: path, name: name, parent: root}
+		if dir := directories[path]; dir != nil {
+			child.scanErr = dir.err
+			buildDirectoryTree(child, dir)
+		}
+		root.children = append(root.children, child)
+	}
+	return root
+}
+
+func directoryName(path string) string {
+	if filepath.Dir(path) == path {
+		return path
+	}
+	return filepath.Base(path)
+}
+
+func buildDirectoryTree(root *node, dir *directoryScan) {
+	folders := map[string]*node{root.path: root}
 	var folder func(string) *node
 	folder = func(path string) *node {
 		if n := folders[path]; n != nil {
 			return n
 		}
 		parent := folder(filepath.Dir(path))
-		n := &node{path: path, parent: parent}
+		n := &node{path: path, name: filepath.Base(path), parent: parent}
 		parent.children = append(parent.children, n)
 		folders[path] = n
 		return n
 	}
-	for _, f := range files {
+	for path := range dir.folders {
+		folder(path)
+	}
+	for _, f := range dir.files {
 		parent := folder(filepath.Dir(f.Path))
-		parent.children = append(parent.children, &node{path: f.Path, file: &f, parent: parent})
+		parent.children = append(parent.children, &node{path: f.Path, name: filepath.Base(f.Path), file: &f, parent: parent})
 	}
 	for _, dir := range folders {
 		sort.Slice(dir.children, func(i, j int) bool {
@@ -47,10 +76,9 @@ func makeTree(directory string, files map[string]fileindex.File) *node {
 			if (a.file == nil) != (b.file == nil) {
 				return a.file == nil
 			}
-			return filepath.Base(a.path) < filepath.Base(b.path)
+			return a.name < b.name
 		})
 	}
-	return root
 }
 
 func treeRows(root *node, expanded, searchCollapsed map[string]bool, query string) []row {
@@ -59,7 +87,7 @@ func treeRows(root *node, expanded, searchCollapsed map[string]bool, query strin
 	var visit func(*node, int)
 	visit = func(n *node, depth int) {
 		if n.file != nil {
-			path := strings.ToLower(n.file.RelativePath)
+			path := strings.ToLower(n.file.Path)
 			for _, term := range terms {
 				if !strings.Contains(path, term) {
 					return
@@ -77,7 +105,7 @@ func treeRows(root *node, expanded, searchCollapsed map[string]bool, query strin
 			}
 		}
 		if searching {
-			if len(rows) == start+1 {
+			if len(rows) == start+1 && n.scanErr == nil {
 				rows = rows[:start]
 			} else if searchCollapsed[n.path] {
 				rows = rows[:start+1]

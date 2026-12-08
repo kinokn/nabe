@@ -26,8 +26,8 @@ docker compose exec dev make help
 | 测试 | 负责验证 |
 | --- | --- |
 | 单元 | 配置、路径边界、翻译键、主题和 SQLite 写入保护。 |
-| 集成 | 使用临时目录、SQLite 和替身工具验证发现、探测、缓存复用、中断保护、重建和依赖完整性。独立扫描入口可用 `docker compose exec dev go test ./internal/scanner` 验证。 |
-| TUI | 验证工作目录选择与保存、文件浏览、宽窄布局及旧操作禁用。 |
+| 集成 | 使用临时目录、SQLite 和替身工具验证发现、全局探测并发、缓存复用、中断保护、重建和依赖完整性。独立扫描入口可用 `docker compose exec dev go test ./internal/scanner` 验证。 |
+| TUI | 验证多工作目录注册与持久化、扫描期间增删、离线缓存、独立子树、宽窄布局及压制和删除禁用。 |
 | 发行包 | 从最终归档解包，核对内容并执行独立环境的冒烟测试。 |
 | 实机 | 在适用环境验证实际媒体、终端和文件系统故障恢复。见 [发行与分发](distribution.md)。 |
 

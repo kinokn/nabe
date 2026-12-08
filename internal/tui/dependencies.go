@@ -33,19 +33,23 @@ func (m *model) onDependenciesChecked(msg dependenciesChecked) tea.Cmd {
 	if msg.err != nil {
 		m.notify("status.dependencies_check", msg.err)
 	}
-	probeChanged := m.updateDependencies(msg.report)
-	if !probeChanged {
-		return nil
-	}
-	if m.scan != nil {
-		m.rescan = true
-		return nil
-	}
-	return m.startScan()
+	return m.applyDependencies(msg.report)
 }
 
-func (m *model) updateDependencies(report deps.Report) bool {
+func (m *model) applyDependencies(report deps.Report) tea.Cmd {
 	before, after := m.dependencies[deps.FFprobe], report[deps.FFprobe]
 	m.dependencies = report
-	return after.Ready && (before.Ready != after.Ready || before.Path != after.Path)
+	if m.scanner == nil || !after.Ready || before.Ready && before.Path == after.Path {
+		return nil
+	}
+	var commands []tea.Cmd
+	for _, path := range m.config.WorkingDirs {
+		if dir := m.directories[path]; dir.scan != nil {
+			dir.rescan = true
+		} else {
+			commands = append(commands, m.startScan(path))
+		}
+	}
+	m.rebuildTree()
+	return tea.Batch(commands...)
 }

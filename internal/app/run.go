@@ -139,8 +139,14 @@ func run(args []string, build BuildInfo) error {
 		return tui.Run(opts)
 	}
 	if *check {
-		if err := errors.Join(scanner.CheckDirectory(c.WorkingDir), themeErr); err != nil {
-			return err
+		checkErr := themeErr
+		for _, dir := range c.WorkingDirs {
+			if err := scanner.CheckDirectory(dir); err != nil {
+				checkErr = errors.Join(checkErr, fmt.Errorf("working directory %s: %w", dir, err))
+			}
+		}
+		if checkErr != nil {
+			return checkErr
 		}
 	}
 

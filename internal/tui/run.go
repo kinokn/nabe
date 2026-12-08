@@ -53,9 +53,9 @@ func Run(options Options) error {
 	if m.cancelDependencies != nil {
 		m.cancelDependencies()
 	}
-	m.cancelScan()
-	if m.scanTail != nil {
-		<-m.scanTail
+	m.cancelScans()
+	for _, done := range m.scanTails {
+		<-done
 	}
 	return err
 }

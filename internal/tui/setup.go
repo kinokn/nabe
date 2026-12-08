@@ -136,13 +136,10 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	if msg.report == nil || errors.Is(msg.err, context.Canceled) {
 		return nil
 	}
-	if m.updateDependencies(msg.report) && m.config.WorkingDir != "" {
-		m.rescan = true
-	}
 	if msg.err == nil {
 		s.message = "setup.checked"
 	}
-	return nil
+	return m.applyDependencies(msg.report)
 }
 
 func (m *model) exitSetup() tea.Cmd {
@@ -150,10 +147,6 @@ func (m *model) exitSetup() tea.Cmd {
 	m.setup = nil
 	if mode == setupStandalone {
 		return tea.Quit
-	}
-	if m.rescan {
-		m.rescan = false
-		return m.startScan()
 	}
 	return nil
 }

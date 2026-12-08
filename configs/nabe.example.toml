@@ -1,5 +1,5 @@
 # Relative paths are resolved from the application directory.
-working_dir = "" # Choose a directory on first launch. Nabe scans it recursively.
+working_dirs = [] # Nabe scans these directories recursively, in the workspace order shown here.
 
 tool_dir = "bin" # Tool search directory. Optional per-tool paths take precedence.
 ffprobe_path = "" # Optional. Basic file discovery works without ffprobe.

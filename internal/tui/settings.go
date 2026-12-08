@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"nabe/internal/config"
 	"nabe/internal/filesystem"
@@ -14,10 +15,11 @@ import (
 )
 
 const (
-	setWorkingDir = iota
+	setAddDirectory = iota
 	setLanguage
 	setDependencies
 	setSave
+	settingsActions
 )
 
 type settingsDialog struct {
@@ -43,15 +45,12 @@ type settingsSaved struct {
 
 func (m *model) openSettings() {
 	m.settings = &settingsDialog{draft: m.config}
+	m.settings.draft.WorkingDirs = slices.Clone(m.config.WorkingDirs)
 }
 
 func (m *model) openPicker() tea.Cmd {
-	path := m.settings.draft.WorkingDir
-	if path == "" {
-		path = m.settings.draft.Base
-	}
 	m.picker = &directoryPicker{}
-	return m.browseTo(path)
+	return m.browseTo(m.settings.draft.Base)
 }
 
 func (m *model) browseTo(path string) tea.Cmd {
@@ -112,8 +111,9 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			if key != "enter" || p.err != nil || p.loading {
 				return nil
 			}
-			m.settings.draft.WorkingDir = path
-			m.settings.err = nil
+			s := m.settings
+			s.draft.WorkingDirs = append(s.draft.WorkingDirs, path)
+			s.cursor, s.err = len(s.draft.WorkingDirs), nil
 			m.picker = nil
 		}
 	default:
@@ -144,8 +144,6 @@ func (m *model) pickerEntries() []pickerEntry {
 	return entries
 }
 
-var settingsRows = []int{setWorkingDir, setLanguage, setDependencies, setSave}
-
 func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	s, key := m.settings, msg.String()
 	if s.saving {
@@ -153,16 +151,24 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	if key == "esc" || key == "q" || key == "ctrl+c" {
 		m.settings = nil
-		if m.config.WorkingDir == "" || key == "ctrl+c" {
+		if key == "ctrl+c" {
 			return tea.Quit
 		}
 		return nil
 	}
+	dirs := len(s.draft.WorkingDirs)
 	switch key {
+	case "a":
+		return m.openPicker()
+	case "delete", "backspace":
+		if s.cursor < dirs {
+			s.draft.WorkingDirs = slices.Delete(s.draft.WorkingDirs, s.cursor, s.cursor+1)
+			s.err = nil
+		}
 	case "enter", " ", "left", "right", "h", "l":
 		change := key == "enter" || key == " "
-		switch settingsRows[s.cursor] {
-		case setWorkingDir:
+		switch s.cursor - dirs {
+		case setAddDirectory:
 			if change {
 				return m.openPicker()
 			}
@@ -186,7 +192,7 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 			}
 		}
 	default:
-		s.cursor = moveCursor(key, s.cursor, len(settingsRows), m.settingsPage())
+		s.cursor = moveCursor(key, s.cursor, dirs+settingsActions, m.settingsPage())
 	}
 	return nil
 }
@@ -194,11 +200,7 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 func (m *model) saveSettings() tea.Cmd {
 	s := m.settings
 	before, next := m.config, s.draft
-	if next.WorkingDir == "" {
-		s.err = fmt.Errorf("%s", m.text("settings.working_dir_required"))
-		return nil
-	}
-	directoryChanged := before.WorkingDir != next.WorkingDir
+	directoryChanged := !slices.Equal(before.WorkingDirs, next.WorkingDirs)
 	s.saving, s.err = true, nil
 	path := m.configPath
 	return func() tea.Msg {
@@ -208,8 +210,12 @@ func (m *model) saveSettings() tea.Cmd {
 				return settingsSaved{err: err}
 			}
 			defer lock.Close()
-			if err := scanner.CheckDirectory(next.WorkingDir); err != nil {
-				return settingsSaved{err: err}
+			for _, dir := range next.WorkingDirs {
+				if !slices.Contains(before.WorkingDirs, dir) {
+					if err := scanner.CheckDirectory(dir); err != nil {
+						return settingsSaved{err: fmt.Errorf("%s: %w", dir, err)}
+					}
+				}
 			}
 		}
 		err := config.Save(path, before, next)
@@ -222,24 +228,12 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		m.settings.saving, m.settings.err = false, msg.err
 		return nil
 	}
-	directoryChanged := m.config.WorkingDir != msg.next.WorkingDir
 	if msg.next.Language != m.config.Language {
 		m.setLanguage(msg.next.Language)
 	}
 	m.config, m.settings = msg.next, nil
 	m.notify("status.settings_saved")
-	if !directoryChanged {
-		return nil
-	}
-	clear(m.files)
-	clear(m.expanded)
-	clear(m.searchCollapsed)
-	m.cursor, m.top, m.detailScroll = 0, 0, 0
-	m.details = false
-	m.query = ""
-	m.search.SetValue("")
-	m.rescan = false
-	return m.initMain()
+	return m.syncDirectories()
 }
 
 func (m *model) pickerPage() int   { return max(1, m.modalPage()-2) }
@@ -247,13 +241,13 @@ func (m *model) settingsPage() int { return max(1, m.modalPage()-2) }
 
 func (m *model) settingsLines(width int) []string {
 	s := m.settings
-	rows := settingsRows
+	dirs := s.draft.WorkingDirs
 	top := windowTop(s.top, s.cursor, m.settingsPage())
 	var lines []string
-	for i := top; i < min(len(rows), top+m.settingsPage()); i++ {
-		switch rows[i] {
-		case setWorkingDir:
-			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("paths.working_dir"), safe(s.draft.WorkingDir), width-2)))
+	for i := top; i < min(len(dirs)+settingsActions, top+m.settingsPage()); i++ {
+		switch i - len(dirs) {
+		case setAddDirectory:
+			lines = append(lines, m.menuLine(i == s.cursor, m.text("settings.add_directory")))
 		case setLanguage:
 			language := "English"
 			if s.draft.Language == "zh" {
@@ -264,8 +258,11 @@ func (m *model) settingsLines(width int) []string {
 			lines = append(lines, m.menuLine(i == s.cursor, m.text("setup.title")))
 		case setSave:
 			lines = append(lines, m.menuLine(i == s.cursor, m.text("settings.save")))
+		default:
+			lines = append(lines, m.menuLine(i == s.cursor, tail(safe(dirs[i]), width-2)))
 		}
 	}
+	lines = append(lines, m.text("settings.directory_keys"))
 	if s.err != nil {
 		lines = append(lines, clip(safe(s.err.Error()), width))
 	}

@@ -130,7 +130,7 @@ smoke() {
     fi
     mkdir -p -- "$work/isolated" "$work/other-cwd"
     cp -a --reflink=auto -- "$root" "$sample"
-    mkdir -- "$sample/input"
+    mkdir -- "$sample/input" "$sample/other"
     (
         cd -- "$work/other-cwd"
         version=$(env -i PATH= "$sample/nabe" --version)
@@ -148,7 +148,7 @@ smoke() {
         if [[ "$bundle" != offline ]]; then
             cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
         fi
-        printf 'working_dir = "input"\n' > "$sample/conf/nabe.toml"
+        printf 'working_dirs = [\n    "input",\n    "other",\n]\n' > "$sample/conf/nabe.toml"
         env -i PATH= "$sample/nabe" --check
         [[ -s "$sample/data/nabe.db" ]]
     )
