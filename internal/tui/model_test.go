@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nabe/internal/config"
+	"nabe/internal/deps"
 	"nabe/internal/fileindex"
 	"nabe/internal/media"
 	"nabe/internal/scanner"
@@ -275,6 +276,36 @@ func TestAddAndRemoveWhileScanning(t *testing.T) {
 	m.finishScan(t, slow)
 	if data, err := os.ReadFile(slowFile); err != nil || string(data) != "video" {
 		t.Fatalf("unregistering changed media: %q, %v", data, err)
+	}
+}
+
+func TestSetupOffersMissingToolsAndManualInstructions(t *testing.T) {
+	m := newModel()
+	m.dependencyManager = &deps.Manager{Bin: t.TempDir()}
+	m.dependencies = make(deps.Report)
+	for _, name := range deps.Names {
+		m.dependencies[name] = deps.Status{Ready: true}
+	}
+	m.setup = m.newSetup(setupStandalone, nil)
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	if cmd := m.setupKey(enter); cmd != nil || m.setup.page != setupHome || len(m.setup.assets) != 0 {
+		t.Fatal("ready tools were offered for installation")
+	}
+
+	m.setup.cursor = 2
+	m.setupKey(enter)
+	if m.setup.page != setupHome || !strings.Contains(m.setupView(), "nabe setup --manual") {
+		t.Fatal("manual installation should point to the command-line instructions")
+	}
+	if len(deps.Assets()) == 0 {
+		return
+	}
+
+	delete(m.dependencies, deps.FFprobe)
+	m.setup.cursor = 0
+	m.setupKey(enter)
+	if m.setup.page != setupConfirm || len(m.setup.assets) != 1 {
+		t.Fatalf("missing FFprobe should be offered as a single locked download: %+v", m.setup.assets)
 	}
 }
 

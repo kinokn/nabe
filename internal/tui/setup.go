@@ -29,8 +29,6 @@ const (
 	setupHome setupPage = iota
 	setupPaths
 	setupEdit
-	setupManual
-	setupChoose
 	setupConfirm
 	setupStatus
 	setupWork
@@ -72,6 +70,7 @@ func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) t
 	s := m.setup
 	manager, c := *m.dependencyManager, m.config
 	s.goTo(setupWork)
+	s.assets = assets
 	s.progress = deps.Progress{Stage: "scan"}
 	if len(assets) > 0 {
 		s.progress = deps.Progress{Stage: "start"}
@@ -119,9 +118,8 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 	s := m.setup
 	s.cancel()
 	s.cancel, s.events = nil, nil
-	wasInstall := len(s.assets) > 0
 	returnPage := setupHome
-	if wasInstall && msg.report == nil && !errors.Is(msg.err, context.Canceled) {
+	if len(s.assets) > 0 && msg.report == nil && !errors.Is(msg.err, context.Canceled) {
 		returnPage = setupConfirm
 	}
 	s.goTo(returnPage)
@@ -192,7 +190,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if key == "r" && s.page != setupEdit {
-		s.assets = nil
 		return m.setupOperation(nil, nil, false)
 	}
 	switch s.page {
@@ -203,30 +200,24 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			switch s.cursor {
 			case 0:
 				s.assets = deps.MissingAssets(m.dependencies)
-				if m.dependencies.Missing() == 0 && len(deps.Assets()) > 0 {
-					s.goTo(setupChoose)
-				} else if len(s.assets) > 0 {
+				s.err = nil
+				switch {
+				case len(s.assets) > 0:
 					s.goTo(setupConfirm)
-				} else {
+				case m.dependencies.Missing() == 0:
+					s.message = "setup.ready"
+				default:
 					s.message = "setup.no_download"
 				}
 			case 1:
 				s.goTo(setupPaths)
 			case 2:
-				s.goTo(setupManual)
+				s.err, s.message = nil, "setup.manual_hint"
 			case 3:
 				return m.exitSetup()
 			}
 		} else {
 			s.cursor = moveCursor(key, s.cursor, 4, 4)
-		}
-	case setupChoose:
-		assets := deps.Assets()
-		if key == "enter" {
-			s.assets = []deps.Asset{assets[s.cursor]}
-			s.goTo(setupConfirm)
-		} else {
-			s.cursor = moveCursor(key, s.cursor, len(assets), 4)
 		}
 	case setupPaths:
 		switch key {
@@ -238,7 +229,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 				return m.editSetupPath(s.cursor)
 			case "delete":
 				if len(s.paths) > 0 {
-					s.assets = nil
 					paths := slices.Delete(slices.Clone(s.paths), s.cursor, s.cursor+1)
 					return m.setupOperation(nil, paths, true)
 				}
@@ -260,7 +250,6 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			} else {
 				paths[s.editing] = value
 			}
-			s.assets = nil
 			return m.setupOperation(nil, paths, true)
 		}
 		var cmd tea.Cmd
@@ -271,7 +260,7 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			return m.setupOperation(s.assets, nil, false)
 		}
 		fallthrough
-	case setupManual, setupStatus:
+	case setupStatus:
 		s.scroll = moveCursor(key, s.scroll, len(m.setupContent(min(m.width, 112)-8)), max(1, m.height-7))
 	}
 	return nil
@@ -318,34 +307,13 @@ func (m *model) setupContent(width int) []string {
 	case setupEdit:
 		wrap(m.text("setup.path_hint"))
 		lines = append(lines, "", s.input.View())
-	case setupChoose:
-		lines = append(lines, m.text("setup.choose_hint"), "")
-		for i, asset := range deps.Assets() {
-			lines = append(lines, item(i, asset.Name+"  "+asset.Version))
-		}
-	case setupConfirm, setupManual:
+	case setupConfirm:
 		lines = append(lines, m.skin.Secondary.Render(m.text("setup.target")))
 		wrap(safe(m.dependencyManager.Bin))
 		lines = append(lines, "")
-		assets := s.assets
-		if s.page == setupManual {
-			lines = append(lines, strings.Split(ansi.Wrap(m.text("setup.manual_hint"), max(1, width), ""), "\n")...)
-			lines = append(lines, "")
-			assets = deps.Assets()
-		}
-		if len(assets) == 0 {
-			lines = append(lines, m.text("setup.no_download"))
-		}
-		for _, asset := range assets {
+		for _, asset := range s.assets {
 			lines = append(lines, m.skin.Accent.Render(asset.Name), asset.Version+"  ·  "+FormatSize(asset.Bytes)+"  ·  "+asset.License)
 			wrap(asset.Source)
-			if s.page == setupManual {
-				lines = append(lines, "")
-				wrap(m.text("setup.sha", asset.SHA256))
-				for _, command := range asset.ManualCommands(m.dependencyManager.Bin) {
-					wrap(safe(command))
-				}
-			}
 			lines = append(lines, "")
 		}
 	case setupStatus:
@@ -392,10 +360,8 @@ func (m *model) setupView() string {
 	draw := func(line string) string {
 		return m.skin.Body.Render(strings.Repeat(" ", pad) + fit(line, body) + strings.Repeat(" ", m.width-width+pad))
 	}
-	subtitle := [...]string{"setup.overview", "setup.paths_title", "setup.edit_title", "setup.manual", "setup.choose_title",
-		"setup.confirm_title", "setup.status_title", "setup.work_title"}[s.page]
-	hint := [...]string{"setup.home_keys", "setup.path_keys", "setup.edit_keys", "setup.read_keys", "setup.choose_keys",
-		"setup.confirm_keys", "setup.read_keys", "setup.work_keys"}[s.page]
+	subtitle := [...]string{"setup.overview", "setup.paths_title", "setup.edit_title", "setup.confirm_title", "setup.status_title", "setup.work_title"}[s.page]
+	hint := [...]string{"setup.home_keys", "setup.path_keys", "setup.edit_keys", "setup.confirm_keys", "setup.read_keys", "setup.work_keys"}[s.page]
 	note := s.message
 	if s.err != nil {
 		note = "setup.failed"
