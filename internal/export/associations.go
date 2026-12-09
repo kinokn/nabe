@@ -24,18 +24,18 @@ func (d DanmakuLinks) Ambiguous() bool {
 	return len(d.Videos) > 0 && len(d.XML) > 0 && (len(d.Videos) > 1 || len(d.XML) > 1)
 }
 
-// Associations indexes possible path matches in memory for one workspace
+// Associations indexes potential file associations in memory for one workspace
 // snapshot. Neither building nor querying it reads files from disk.
 type Associations struct {
-	files            map[string]fileindex.File
-	sourceTargets    map[string][]string
-	sources, outputs map[string][]fileindex.File
-	danmaku          map[string]DanmakuLinks
+	files              map[string]fileindex.File
+	outputNameBySource map[string]string
+	sources, outputs   map[string][]fileindex.File
+	danmaku            map[string]DanmakuLinks
 }
 
 func NewAssociations(workspace Workspace, template Template) *Associations {
 	a := &Associations{
-		files: indexedFiles(workspace), sourceTargets: make(map[string][]string),
+		files: indexedFiles(workspace), outputNameBySource: make(map[string]string),
 		sources: make(map[string][]fileindex.File), outputs: make(map[string][]fileindex.File),
 	}
 	a.danmaku = indexDanmaku(a.files)
@@ -43,8 +43,10 @@ func NewAssociations(workspace Workspace, template Template) *Associations {
 		if file.Kind != fileindex.Video {
 			continue
 		}
-		a.outputs[indexPath(file.Path)] = append(a.outputs[indexPath(file.Path)], file)
-		if standard, ok := unnumberedPath(file.Path); ok {
+		filename := filepath.Base(file.Path)
+		key := indexPath(filename)
+		a.outputs[key] = append(a.outputs[key], file)
+		if standard, ok := unnumberedName(filename); ok {
 			key := indexPath(standard)
 			a.outputs[key] = append(a.outputs[key], file)
 		}
@@ -52,16 +54,9 @@ func NewAssociations(workspace Workspace, template Template) *Associations {
 		if err != nil {
 			continue // This source cannot generate a valid name with the current template.
 		}
-		relative, _ := relativeInput(file)
-		targets := map[string]struct{}{indexPath(filepath.Join(filepath.Dir(file.Path), name)): {}}
-		for _, root := range workspace.Directories {
-			targets[indexPath(filepath.Join(root, filepath.Dir(relative), name))] = struct{}{}
-			targets[indexPath(filepath.Join(root, name))] = struct{}{}
-		}
-		for target := range targets {
-			a.sources[target] = append(a.sources[target], file)
-			a.sourceTargets[file.Path] = append(a.sourceTargets[file.Path], target)
-		}
+		key = indexPath(name)
+		a.sources[key] = append(a.sources[key], file)
+		a.outputNameBySource[file.Path] = key
 	}
 	return a
 }
@@ -88,9 +83,7 @@ func (a *Associations) PossibleOutputs(source string) []fileindex.File {
 		return nil
 	}
 	found := make(map[string]fileindex.File)
-	for _, key := range a.sourceTargets[source] {
-		collectRelated(found, file, a.outputs[key])
-	}
+	collectRelated(found, file, a.outputs[a.outputNameBySource[source]])
 	return sortedFiles(found)
 }
 
@@ -100,8 +93,9 @@ func (a *Associations) PossibleInputs(output string) []fileindex.File {
 		return nil
 	}
 	found := make(map[string]fileindex.File)
-	collectRelated(found, file, a.sources[indexPath(output)])
-	if standard, ok := unnumberedPath(output); ok {
+	filename := filepath.Base(output)
+	collectRelated(found, file, a.sources[indexPath(filename)])
+	if standard, ok := unnumberedName(filename); ok {
 		collectRelated(found, file, a.sources[indexPath(standard)])
 	}
 	return sortedFiles(found)
@@ -136,12 +130,12 @@ func indexPath(path string) string {
 	return path
 }
 
-func unnumberedPath(path string) (string, bool) {
-	ext := filepath.Ext(path)
+func unnumberedName(filename string) (string, bool) {
+	ext := filepath.Ext(filename)
 	if !strings.EqualFold(ext, ".mp4") {
 		return "", false
 	}
-	base, ok := strings.CutSuffix(stem(filepath.Base(path)), ")")
+	base, ok := strings.CutSuffix(stem(filename), ")")
 	if !ok {
 		return "", false
 	}
@@ -154,7 +148,7 @@ func unnumberedPath(path string) (string, bool) {
 	if err != nil || n < 1 || strconv.Itoa(n) != number {
 		return "", false
 	}
-	return filepath.Join(filepath.Dir(path), base[:i]+ext), true
+	return base[:i] + ext, true
 }
 
 func indexDanmaku(files map[string]fileindex.File) map[string]DanmakuLinks {
