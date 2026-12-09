@@ -10,6 +10,7 @@ import (
 	"nabe/internal/config"
 	"nabe/internal/deps"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 	"nabe/internal/tui"
 )
 
@@ -70,12 +71,12 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 	}
 	printDependencies(report)
 	if doctor {
-		for _, codec := range deps.VideoCodecs() {
+		for _, codec := range media.VideoCodecs() {
 			if report[deps.FFmpeg].Ready {
 				err := deps.Hardware(ctx, manager.Temp, report[deps.FFmpeg].Path, codec)
-				fmt.Println(codec.Encoder(), environmentStatus(err))
+				fmt.Println(deps.NVENCEncoder(codec), environmentStatus(err))
 			} else {
-				fmt.Println(codec.Encoder(), "unavailable (compatible FFmpeg required)")
+				fmt.Println(deps.NVENCEncoder(codec), "unavailable (compatible FFmpeg required)")
 			}
 		}
 	}

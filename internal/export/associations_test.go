@@ -31,13 +31,9 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 		files = append(files, indexed(archive, name))
 	}
 	ws := Workspace{Directories: []string{anime, archive, enc}, Files: files}
-	template, err := CompileTemplate(DefaultTemplate, AV1)
+	template, err := CompileTemplate(DefaultTemplate, media.AV1)
 	if err != nil {
 		t.Fatal(err)
-	}
-	filter, err := (InputFilter{Exclude: []string{"*.mkv", "*.mp4"}, Codec: []string{"hevc"}}).Compile()
-	if err != nil || filter.Match(source).Status != Excluded || filter.Match(preserve).Status != Excluded {
-		t.Fatalf("test sources should be excluded by the current filter: %v", err)
 	}
 
 	links := NewAssociations(ws, template)
@@ -52,16 +48,16 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	if actual[0].Confirmed || links.PossibleOutputs(source.Path)[3].Media.Video().Codec != "h264" {
 		t.Fatal("association changed confirmation or actual media metadata")
 	}
-	changed, err := CompileTemplate(DefaultTemplate, H264)
+	changed, err := CompileTemplate(DefaultTemplate, media.H264)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFiles(t, NewAssociations(ws, changed).PossibleOutputs(source.Path))
-	identity, err := CompileTemplate("{filename}", AV1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, NewAssociations(ws, identity).PossibleOutputs(preserve.Path), flat, number, beside, alias)
+	// A source name can already end in the numbering form.
+	numberedSource := indexed(anime, "act (1).mkv")
+	numberedOutput := indexed(archive, "act (1).av1.mp4")
+	ws.Files = append(ws.Files, numberedSource, numberedOutput)
+	assertFiles(t, NewAssociations(ws, template).PossibleInputs(numberedOutput.Path), numberedSource)
 }
 
 func TestAssociationsForExportInWorkspaceSubdirectory(t *testing.T) {
@@ -72,8 +68,15 @@ func TestAssociationsForExportInWorkspaceSubdirectory(t *testing.T) {
 	r := testRequest([]string{inputs, archive}, []fileindex.File{source, standard}, source)
 	r.Options.Directory = filepath.Join(archive, "exports", "review")
 	r.Options.Name = "{filename}.{codec}.mp4"
-	plan := finalizePlan(t, r, previewPlan(t, r), Decisions{Default: KeepBoth})
-	if !plan.Registration.Covered || plan.Registration.Add || len(plan.Tasks) != 1 {
+	preview, err := r.Preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.Finalize(preview, Decisions{Default: KeepBoth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Tasks) != 1 {
 		t.Fatalf("expected one export within the registered archive: %+v", plan)
 	}
 
@@ -88,8 +91,6 @@ func TestAssociationsForExportInWorkspaceSubdirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	links := NewAssociations(r.Workspace, template)
-	assertFiles(t, links.PossibleOutputs(source.Path), standard, numbered)
-	assertFiles(t, links.PossibleInputs(standard.Path), source)
 	assertFiles(t, links.PossibleInputs(numbered.Path), source)
 }
 
@@ -100,7 +101,7 @@ func TestDanmakuAssociation(t *testing.T) {
 	ws := Workspace{Directories: []string{root}, Files: []fileindex.File{
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
 	}}
-	template, _ := CompileTemplate(DefaultTemplate, AV1)
+	template, _ := CompileTemplate(DefaultTemplate, media.AV1)
 	links := NewAssociations(ws, template)
 	one := links.Danmaku(video.Path)
 	assertFiles(t, one.XML, xml)

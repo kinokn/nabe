@@ -38,11 +38,11 @@
 ## 后续阶段要求
 
 - 使用 Phase 2A 的扫描确认状态。文件操作只能使用本轮已确认的文件，并在执行前复核路径和文件身份。
-- Phase 3 区分展示用的潜在 XML 关联与最终任务实际使用的弹幕 XML。执行安全复核时，仅检查任务实际使用的 XML 的路径、文件身份及指纹。
+- 潜在 XML 关联可供展示。Phase 3 接入弹幕配置和实际 XML 输入选择，复核所用 XML 的路径、文件身份及指纹。
 - Phase 3 优先复用 Phase 1 前的稳定基线 `559cbcb` 中已经验证的成片校验、安全发布、DrvFS 处理及删除安全机制，并将相应的回归测试适配到新模型。相关实现位于基线的 `internal/encoder`、`internal/filesystem` 和 `internal/cleanup`。
 
 ## 当前能力
 
 `working_dirs` 提供有序的工作目录列表。各目录在统一文件树中独立展示，各自加载缓存、扫描和报告异常，共用 ffprobe 并发额度。设置支持添加和移除目录，文件树支持搜索、浏览和查看属性。缺少 ffprobe 时可继续扫描。
 
-Phase 2B 的核心逻辑可从 Go 调用，支持输入匹配、潜在素材和成片的双向关联、XML 关联，以及带安全检查的导出预览和最终计划。SQLite 索引继续按工作目录复用。Phase 3 接入压制和安全发布，Phase 4 接入规则编辑、视频选择、导出确认及 Cleanup。当前界面仍提供只读浏览。 [产品设计](product-design.md) · [架构](architecture.md)
+Phase 2B 的核心逻辑可从 Go 调用，支持输入匹配、潜在素材和成片的双向关联、XML 关联，以及带安全检查的导出预览和最终计划。SQLite 索引继续按工作目录复用。Phase 3 接入压制、安全发布和任务历史。Phase 4 接入规则编辑、视频选择、导出确认及 Cleanup，届时由工作区处理 Add to workspace。当前界面仍提供只读浏览。 [产品设计](product-design.md) · [架构](architecture.md)

@@ -53,13 +53,13 @@ type targetReservations struct {
 	slots, parents, identities map[string]int
 }
 
-func reserveTargets(entries []plannedEntry, decisions map[Selection]Decision) (all, active targetReservations) {
+func reserveTargets(entries []Entry, decisions map[Selection]Decision) (all, active targetReservations) {
 	all = targetReservations{make(map[string]int), make(map[string]int), make(map[string]int)}
 	active = targetReservations{make(map[string]int), make(map[string]int), make(map[string]int)}
 	for _, entry := range entries {
-		all.reserve(entry.standard)
+		all.reserve(entry.Standard.observed)
 		if entry.Problem == "" && decisions[entry.Selection] != Skip {
-			active.reserve(entry.standard)
+			active.reserve(entry.Standard.observed)
 		}
 	}
 	return all, active
@@ -90,7 +90,7 @@ func (r targetReservations) conflicts(output filesystem.OutputPath) bool {
 	return false
 }
 
-func targetConflicts(entry plannedEntry, active targetReservations, guards inputGuards) []Conflict {
+func targetConflicts(entry Entry, active targetReservations, guards inputGuards) []Conflict {
 	var result []Conflict
 	switch entry.Standard.State {
 	case Unsafe:
@@ -100,10 +100,10 @@ func targetConflicts(entry plannedEntry, active targetReservations, guards input
 	case Regular:
 		result = append(result, ExistingTarget)
 	}
-	if active.conflicts(entry.standard) {
+	if active.conflicts(entry.Standard.observed) {
 		result = append(result, BatchTarget)
 	}
-	self, other := guards.conflicts(entry.StandardPath, entry.standard, entry.Selection.Path)
+	self, other := guards.conflicts(entry.StandardPath, entry.Standard.observed, entry.Selection.Path)
 	if self {
 		result = append(result, SameInput)
 	}
@@ -113,7 +113,7 @@ func targetConflicts(entry plannedEntry, active targetReservations, guards input
 	return result
 }
 
-func allowedDecisions(entry plannedEntry) []Decision {
+func allowedDecisions(entry Entry) []Decision {
 	allowed := []Decision{Skip}
 	if entry.Problem != "" || len(entry.Conflicts) == 0 {
 		return allowed

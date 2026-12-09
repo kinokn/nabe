@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nabe/internal/export"
+	"nabe/internal/media"
 )
 
 func TestWorkingDirectoriesConfiguration(t *testing.T) {
@@ -99,7 +100,7 @@ func TestSaveConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.TargetCodec != export.AV1 || before.Export.Name != export.DefaultTemplate ||
+	if before.TargetCodec != media.AV1 || before.Export.Name != export.DefaultTemplate ||
 		before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
 		t.Fatalf("export defaults: %+v", before)
 	}

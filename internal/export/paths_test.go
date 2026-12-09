@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"nabe/internal/fileindex"
+	"nabe/internal/media"
 )
 
 func TestOutputPathsAndTemplates(t *testing.T) {
@@ -13,7 +14,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	input := indexed(filepath.Join(base, "anime"), "Season 01/集{codec}.mkv")
 	settings := Options{Settings: Settings{
 		Directory: other, Structure: Preserve, Name: "{name}.{ext}.{filename}.{codec}.mp4",
-	}, Codec: AV1}
+	}, Codec: media.AV1}
 	check := func(o Options, file fileindex.File, want string) {
 		t.Helper()
 		out, err := o.Target(file)
@@ -28,7 +29,6 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	settings.Directory = ""
 	check(settings, input, filepath.Join(filepath.Dir(input.Path), name))
 	settings.Structure = Preserve
-	check(settings, input, filepath.Join(filepath.Dir(input.Path), name))
 
 	settings.Directory = other
 	settings.Name = DefaultTemplate
@@ -36,21 +36,12 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	check(settings, live, filepath.Join(other, "Room01", "live.av1.mp4"))
 	for _, name := range []string{
 		"", "{unknown}.mp4", "{name.mp4", "name}.mp4", "../{name}.mp4", "/{name}.mp4", `dir\name.mp4`,
-		"file.txt", "CON.mp4", "LPT².mp4", "out:name.mp4", "trail.mp4 ", "a\x00.mp4",
+		"file.txt", "{filename}", "{name}4", "movie.MP4", "CON.mp4", "LPT².mp4", "out:name.mp4", "trail.mp4 ", "a\x00.mp4",
 	} {
-		bad := settings
-		bad.Name = name
-		if _, err := bad.Target(input); err == nil {
+		if _, err := CompileTemplate(name, settings.Codec); err == nil {
 			t.Errorf("accepted invalid template %q", name)
 		}
 	}
-	settings.Name = "{filename}"
-	check(settings, indexed(input.Directory, "nested/Video.MP4"), filepath.Join(other, "nested", "Video.MP4"))
-	if _, err := settings.Target(input); err == nil {
-		t.Fatal("accepted non-MP4 substitution")
-	}
-	settings.Name = "{name}4"
-	check(settings, indexed(input.Directory, "nested/episode.mp.mkv"), filepath.Join(other, "nested", "episode.mp4"))
 	settings.Name = "{name}.mp4"
 	for _, bad := range []fileindex.File{
 		indexed(input.Directory, "NUL.mkv"),

@@ -124,19 +124,6 @@ func (p *OutputPaths) checkWritable(path string) (Mounts, error) {
 	return mounts, nil
 }
 
-// CheckOutputDirectory checks the nearest existing ancestor of a prospective directory.
-func CheckOutputDirectory(path string) error {
-	if err := ValidateAbsolutePath(path); err != nil {
-		return err
-	}
-	var paths OutputPaths
-	dir, err := paths.directory(path)
-	if err != nil {
-		return err
-	}
-	return DirectoryAccess(dir.existing, false)
-}
-
 func (p *OutputPaths) directory(path string) (outputDirectory, error) {
 	if saved, ok := p.directories[path]; ok {
 		return saved, nil
@@ -181,28 +168,6 @@ func (p *OutputPaths) directory(path string) (outputDirectory, error) {
 	}
 	p.directories[path] = dir
 	return dir, nil
-}
-
-// CoversDirectory includes existing directory aliases as well as lexical
-// descendants. Overlapping ancestors are checked separately at registration.
-func CoversDirectory(root, path string) bool {
-	if Contains(root, path) {
-		return true
-	}
-	rootInfo, err := os.Stat(root)
-	if err == nil && rootInfo.IsDir() {
-		for dir := path; ; dir = filepath.Dir(dir) {
-			if info, err := os.Stat(dir); err == nil && os.SameFile(rootInfo, info) {
-				return true
-			}
-			if filepath.Dir(dir) == dir {
-				break
-			}
-		}
-	}
-	locations := mountedDirectoryLocations([]string{root, path})
-	a, b := locations[0], locations[1]
-	return a.device != "" && a.device == b.device && Contains(a.path, b.path)
 }
 
 func foldOutputName(name string) string {

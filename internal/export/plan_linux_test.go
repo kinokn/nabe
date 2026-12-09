@@ -21,14 +21,20 @@ func TestFIFOAndIOErrorsCannotBeOverridden(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := testRequest([]string{root}, []fileindex.File{input}, input)
-	preview := previewPlan(t, r)
-	plan := finalizePlan(t, r, preview, Decisions{Default: Replace})
+	preview, err := r.Preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.Finalize(preview, Decisions{Default: Replace})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(plan.Tasks) != 0 || !slices.Equal(plan.Entries[0].Allowed, []Decision{Skip}) ||
 		plan.Entries[0].Standard.State != Unsafe {
 		t.Fatalf("a FIFO was treated as an ordinary target: %+v", plan)
 	}
-	err := &os.PathError{Op: "lstat", Path: target, Err: syscall.EIO}
-	entry := plannedEntry{Entry: Entry{Standard: describeTarget(filesystem.OutputPath{}, err), Problem: err.Error()}}
+	ioErr := &os.PathError{Op: "lstat", Path: target, Err: syscall.EIO}
+	entry := Entry{Standard: describeTarget(filesystem.OutputPath{}, ioErr), Problem: ioErr.Error()}
 	if entry.Standard.State != Unknown || !slices.Equal(allowedDecisions(entry), []Decision{Skip}) {
 		t.Fatalf("an I/O error was treated as an available target: %+v", entry)
 	}

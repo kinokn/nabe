@@ -1,4 +1,4 @@
-package deps
+package media
 
 type VideoCodec string
 
@@ -10,11 +10,11 @@ const (
 
 func VideoCodecs() [3]VideoCodec { return [3]VideoCodec{AV1, HEVC, H264} }
 
-func (c VideoCodec) Encoder() string {
-	switch c {
-	case AV1, HEVC, H264:
-		return string(c) + "_nvenc"
-	default:
-		return ""
+func (c VideoCodec) Valid() bool {
+	for _, codec := range VideoCodecs() {
+		if c == codec {
+			return true
+		}
 	}
+	return false
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"nabe/internal/media"
+
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -171,7 +173,7 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 	if name == Danmaku {
 		versionArgs = "--help"
 	}
-	out, err := command(ctx, work, path, nil, versionArgs)
+	out, err := command(ctx, work, path, versionArgs)
 	if err != nil {
 		return status, fmt.Errorf("cannot execute version check: %w", err)
 	}
@@ -197,15 +199,15 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 			{[]string{"-hide_banner", "-h", "muxer=mp4"}, "Muxer mp4"},
 		}
 		for _, check := range checks {
-			out, err := command(ctx, work, path, nil, check.args...)
+			out, err := command(ctx, work, path, check.args...)
 			if err != nil || !strings.Contains(out, check.expected) {
 				return status, fmt.Errorf("required capability unavailable: %s", check.expected)
 			}
 		}
 		available := false
-		for _, codec := range VideoCodecs() {
-			encoder := codec.Encoder()
-			out, err := command(ctx, work, path, nil, "-hide_banner", "-h", "encoder="+encoder)
+		for _, codec := range media.VideoCodecs() {
+			encoder := NVENCEncoder(codec)
+			out, err := command(ctx, work, path, "-hide_banner", "-h", "encoder="+encoder)
 			if err == nil && strings.Contains(out, "Encoder "+encoder+" ") {
 				available = true
 				break
@@ -233,7 +235,7 @@ func checkDanmaku(ctx context.Context, work, path string) error {
 	if err := os.WriteFile(filepath.Join(dir, "sample.xml"), []byte(xml), 0600); err != nil {
 		return err
 	}
-	if _, err := command(ctx, dir, path, nil, "-o", "ass", "sample.ass", "-i", "xml", "sample.xml", "-r", "640x360",
+	if _, err := command(ctx, dir, path, "-o", "ass", "sample.ass", "-i", "xml", "sample.xml", "-r", "640x360",
 		"-N", "sans-serif", "-S", "12", "--font-size-strict", "-O", "200", "--displayarea", "0.35",
 		"--scrollarea", "0.35", "--scrolltime", "12", "-L", "2", "-D", "0"); err != nil {
 		return fmt.Errorf("XML to ASS conversion failed: %w", err)
@@ -245,19 +247,25 @@ func checkDanmaku(ctx context.Context, work, path string) error {
 	return nil
 }
 
-func Hardware(ctx context.Context, work, path string, codec VideoCodec) error {
-	_, err := command(ctx, work, path, nil, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
-		"-frames:v", "5", "-c:v", codec.Encoder(), "-f", "null", "-")
+func NVENCEncoder(codec media.VideoCodec) string {
+	return string(codec) + "_nvenc"
+}
+
+func Hardware(ctx context.Context, work, path string, codec media.VideoCodec) error {
+	if !codec.Valid() {
+		return fmt.Errorf("unsupported target codec: %q", codec)
+	}
+	_, err := command(ctx, work, path, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
+		"-frames:v", "5", "-c:v", NVENCEncoder(codec), "-f", "null", "-")
 	return err
 }
 
-func command(ctx context.Context, work, path string, input []byte, args ...string) (string, error) {
+func command(ctx context.Context, work, path string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = work
 	cmd.WaitDelay = time.Second
-	cmd.Stdin = bytes.NewReader(input)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TMPDIR="+work, "TMP="+work, "TEMP="+work)
 	var out commandOutput
 	cmd.Stdout, cmd.Stderr = &out, &out

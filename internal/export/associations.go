@@ -27,15 +27,15 @@ func (d DanmakuLinks) Ambiguous() bool {
 // Associations indexes potential file associations in memory for one workspace
 // snapshot. Neither building nor querying it reads files from disk.
 type Associations struct {
-	files              map[string]fileindex.File
-	outputNameBySource map[string]string
-	sources, outputs   map[string][]fileindex.File
-	danmaku            map[string]DanmakuLinks
+	files            map[string]fileindex.File
+	template         Template
+	sources, outputs map[string][]fileindex.File
+	danmaku          map[string]DanmakuLinks
 }
 
 func NewAssociations(workspace Workspace, template Template) *Associations {
 	a := &Associations{
-		files: indexedFiles(workspace), outputNameBySource: make(map[string]string),
+		files: indexedFiles(workspace), template: template,
 		sources: make(map[string][]fileindex.File), outputs: make(map[string][]fileindex.File),
 	}
 	a.danmaku = indexDanmaku(a.files)
@@ -56,7 +56,6 @@ func NewAssociations(workspace Workspace, template Template) *Associations {
 		}
 		key = indexPath(name)
 		a.sources[key] = append(a.sources[key], file)
-		a.outputNameBySource[file.Path] = key
 	}
 	return a
 }
@@ -82,8 +81,12 @@ func (a *Associations) PossibleOutputs(source string) []fileindex.File {
 	if !ok || file.Kind != fileindex.Video {
 		return nil
 	}
+	name, err := a.template.Filename(source)
+	if err != nil {
+		return nil
+	}
 	found := make(map[string]fileindex.File)
-	collectRelated(found, file, a.outputs[a.outputNameBySource[source]])
+	collectRelated(found, file, a.outputs[indexPath(name)])
 	return sortedFiles(found)
 }
 

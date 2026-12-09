@@ -8,6 +8,7 @@ import (
 	"nabe/configs"
 	"nabe/internal/export"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -23,12 +24,17 @@ type Settings struct {
 	ThemeFile          string   `toml:"theme_file"`
 
 	InputFilter export.InputFilter `toml:"input_filter"`
-	TargetCodec export.Codec       `toml:"target_codec"`
-	Export      export.Settings    `toml:"export"`
+	TargetCodec media.VideoCodec   `toml:"target_codec"`
+	Export      ExportSettings     `toml:"export"`
 
 	Base  string `toml:"-"`
 	path  string
 	stamp filesystem.Stamp
+}
+
+type ExportSettings struct {
+	export.Settings
+	AddToWorkspace bool `toml:"add_to_workspace"`
 }
 
 func Load(base, path string) (Settings, error) {
@@ -110,5 +116,5 @@ func (c Settings) ToolOverrides() map[string]string {
 }
 
 func (c Settings) ExportOptions() export.Options {
-	return export.Options{Settings: c.Export, Codec: c.TargetCodec}
+	return export.Options{Settings: c.Export.Settings, Codec: c.TargetCodec}
 }

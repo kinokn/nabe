@@ -19,6 +19,6 @@ codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
 
 [export]
 directory = "" # Empty exports beside each input. Other values are paths.
-name = "{name}.{codec}.mp4" # Variables: {name}, {ext}, {filename}, {codec}.
+name = "{name}.{codec}.mp4" # Must end in literal .mp4. Variables: {name}, {ext}, {filename}, {codec}.
 structure = "preserve" # preserve or flat. Ignored when directory is empty.
-add_to_workspace = true # Offer to register external output directories on confirmation.
+add_to_workspace = true # Preference for future registration of external output directories.

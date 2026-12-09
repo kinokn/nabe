@@ -7,17 +7,10 @@ import (
 
 	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 )
 
 const DefaultTemplate = "{name}.{codec}.mp4"
-
-type Codec string
-
-const (
-	AV1  Codec = "av1"
-	HEVC Codec = "hevc"
-	H264 Codec = "h264"
-)
 
 type Structure string
 
@@ -28,15 +21,14 @@ const (
 
 // An empty Directory exports each file beside its input.
 type Settings struct {
-	Directory      string    `toml:"directory"`
-	Name           string    `toml:"name"`
-	Structure      Structure `toml:"structure"`
-	AddToWorkspace bool      `toml:"add_to_workspace"`
+	Directory string    `toml:"directory"`
+	Name      string    `toml:"name"`
+	Structure Structure `toml:"structure"`
 }
 
 type Options struct {
 	Settings
-	Codec Codec
+	Codec media.VideoCodec
 }
 
 func (o Options) compile() (Template, error) {
@@ -63,14 +55,18 @@ type templatePart struct {
 
 type Template struct {
 	parts []templatePart
-	codec Codec
+	codec media.VideoCodec
 }
 
-func CompileTemplate(pattern string, codec Codec) (Template, error) {
-	switch codec {
-	case AV1, HEVC, H264:
-	default:
+func CompileTemplate(pattern string, codec media.VideoCodec) (Template, error) {
+	if !codec.Valid() {
 		return Template{}, fmt.Errorf("target_codec must be av1, hevc or h264: %q", codec)
+	}
+	if !strings.HasSuffix(pattern, ".mp4") {
+		return Template{}, fmt.Errorf("export.name: template must end in literal .mp4")
+	}
+	if err := filesystem.ValidateFilename(pattern); err != nil {
+		return Template{}, fmt.Errorf("export.name: %w", err)
 	}
 	t := Template{codec: codec}
 	for pattern != "" {
@@ -97,25 +93,7 @@ func CompileTemplate(pattern string, codec Codec) (Template, error) {
 		}
 		pattern = rest
 	}
-	// Check the literal filename characters, keeping the braces in input data
-	// distinct from the template syntax.
-	if err := filesystem.ValidateFilename(t.render("video.mkv")); err != nil {
-		return Template{}, fmt.Errorf("export.name: %w", err)
-	}
-	// An input variable can supply part or all of the extension. Reject
-	// incompatible fixed suffixes here and verify every substituted name.
-	lastInputPart := -1
-	for i, part := range t.parts {
-		if part.variable && part.text != "codec" {
-			lastInputPart = i
-		}
-	}
-	fixed := Template{parts: t.parts[lastInputPart+1:], codec: codec}
-	suffix := strings.ToLower(fixed.render(""))
-	if strings.HasSuffix(suffix, ".mp4") || lastInputPart >= 0 && strings.HasSuffix(".mp4", suffix) {
-		return t, nil
-	}
-	return Template{}, fmt.Errorf("export.name: template must produce an .mp4 filename")
+	return t, nil
 }
 
 func (t Template) render(filename string) string {
@@ -144,9 +122,6 @@ func (t Template) Filename(input string) (string, error) {
 	name := t.render(filepath.Base(input))
 	if err := filesystem.ValidateFilename(name); err != nil {
 		return "", err
-	}
-	if !strings.EqualFold(filepath.Ext(name), ".mp4") {
-		return "", fmt.Errorf("expected an .mp4 filename, got %q", name)
 	}
 	return name, nil
 }
