@@ -2,17 +2,14 @@ package tui
 
 import (
 	"context"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"nabe/internal/deps"
 	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
 	"nabe/internal/scanner"
-	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -50,7 +47,7 @@ type scanSession struct {
 
 type directoryScan struct {
 	files   map[string]fileindex.File
-	folders map[string]struct{}
+	folders []string
 	scan    *scanSession
 	rescan  bool
 	err     error
@@ -59,7 +56,7 @@ type directoryScan struct {
 type scanMsg struct {
 	session  *scanSession
 	snapshot map[string]fileindex.File
-	changes  []fileindex.File
+	probed   fileindex.File
 	folders  []string
 	done     bool
 	err      error
@@ -92,9 +89,7 @@ func (m *model) syncDirectories() tea.Cmd {
 	var commands []tea.Cmd
 	for _, path := range m.config.WorkingDirs {
 		if m.directories[path] == nil {
-			m.directories[path] = &directoryScan{
-				files: make(map[string]fileindex.File), folders: make(map[string]struct{}),
-			}
+			m.directories[path] = &directoryScan{}
 			m.expanded[path] = true
 			commands = append(commands, m.startScan(path))
 		}
@@ -136,9 +131,28 @@ func (m *model) startScan(path string) tea.Cmd {
 		if previous != nil {
 			<-previous
 		}
-		if ctx.Err() == nil {
-			scanDirectory(ctx, index, path, probe, session.events)
+		if ctx.Err() != nil {
+			return
 		}
+		publish := func(msg scanMsg) {
+			msg.session = session
+			select {
+			case session.events <- msg:
+			case <-ctx.Done():
+			}
+		}
+		files, err := index.Refresh(ctx, path, probe, scanner.Updates{
+			Cached: func(files map[string]fileindex.File) {
+				publish(scanMsg{snapshot: files})
+			},
+			Discovered: func(files map[string]fileindex.File, folders []string) {
+				publish(scanMsg{snapshot: files, folders: folders})
+			},
+			Probed: func(file fileindex.File) {
+				publish(scanMsg{probed: file})
+			},
+		})
+		publish(scanMsg{snapshot: files, done: true, err: err})
 	}()
 	return waitScan(session)
 }
@@ -182,27 +196,23 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if dir == nil || dir.scan != msg.session {
 		return nil
 	}
+	if msg.probed.RelativePath != "" {
+		dir.files[msg.probed.RelativePath] = msg.probed
+		return waitScan(msg.session)
+	}
 	if msg.snapshot != nil {
-		// The scanner continues reading the cache while discoveries arrive.
-		dir.files = maps.Clone(msg.snapshot)
-	}
-	if msg.done && msg.err == nil {
-		clear(dir.folders)
-	}
-	for _, folder := range msg.folders {
-		dir.folders[folder] = struct{}{}
-	}
-	for _, f := range msg.changes {
-		dir.files[f.RelativePath] = f
+		dir.files = msg.snapshot
+		if !msg.done {
+			dir.folders = msg.folders
+		}
 	}
 	if !msg.done {
 		m.rebuildTree()
-		return waitScan(dir.scan)
+		return waitScan(msg.session)
 	}
 	rescan := dir.rescan
 	dir.cancel()
 	dir.err = msg.err
-	delete(m.scanTails, path)
 	if msg.err != nil {
 		dir.unconfirmFiles()
 	}
@@ -220,78 +230,6 @@ func waitScan(session *scanSession) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		msg.session = session
 		return msg
-	}
-}
-
-func scanDirectory(ctx context.Context, index *scanner.Index, directory, probe string, events chan<- scanMsg) {
-	raw := make(chan scanMsg, 64)
-	go func() {
-		defer close(raw)
-		publish := func(msg scanMsg) {
-			select {
-			case raw <- msg:
-			case <-ctx.Done():
-			}
-		}
-		var folders []string
-		update := func(file fileindex.File) { publish(scanMsg{changes: []fileindex.File{file}}) }
-		files, err := index.Refresh(ctx, directory, probe, scanner.Updates{
-			Cached: func(cached store.Snapshot) { publish(scanMsg{snapshot: cached.Files}) },
-			Directory: func(path string) {
-				folders = append(folders, path)
-				publish(scanMsg{folders: []string{path}})
-			},
-			Discovered: update,
-			Probed:     update,
-		})
-		publish(scanMsg{snapshot: files, folders: folders, done: true, err: err})
-	}()
-
-	send := func(msg scanMsg) {
-		select {
-		case events <- msg:
-		case <-ctx.Done():
-		}
-	}
-	ticker := time.NewTicker(80 * time.Millisecond)
-	defer ticker.Stop()
-	var pending scanMsg
-	first := true
-	for {
-		select {
-		case msg, ok := <-raw:
-			if !ok {
-				return
-			}
-			switch {
-			case msg.done:
-				// The successful snapshot includes every update. Preserve partial
-				// discoveries for display if the scan failed.
-				if msg.err != nil {
-					msg.changes, msg.folders = pending.changes, pending.folders
-				}
-				send(msg)
-				return
-			case msg.snapshot != nil:
-				send(msg)
-			case first && len(msg.changes) > 0:
-				send(msg)
-				first = false
-			default:
-				pending.changes = append(pending.changes, msg.changes...)
-				pending.folders = append(pending.folders, msg.folders...)
-			}
-		case <-ticker.C:
-			if len(pending.changes)+len(pending.folders) > 0 {
-				send(pending)
-				pending = scanMsg{}
-			}
-		case <-ctx.Done():
-			for range raw {
-			}
-			return
-		}
 	}
 }

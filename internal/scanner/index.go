@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"sync"
@@ -27,13 +28,11 @@ func NewIndex(db *store.Store) *Index {
 	return &Index{db: db, slots: make(chan struct{}, probeConcurrency)}
 }
 
-// Updates are called serially. Cached is called before filesystem access,
-// followed by Directory and Discovered during the walk, then Probed whenever
-// a probe status is saved. A failed scan can leave partial observations.
+// Updates run serially: cache, verified discovery, then each saved probe.
+// Callback maps belong to the recipient. Media metadata is shared read-only.
 type Updates struct {
-	Cached     func(store.Snapshot)
-	Directory  func(string)
-	Discovered func(fileindex.File)
+	Cached     func(map[string]fileindex.File)
+	Discovered func(map[string]fileindex.File, []string)
 	Probed     func(fileindex.File)
 }
 
@@ -43,7 +42,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 		return nil, err
 	}
 	if updates.Cached != nil {
-		updates.Cached(old)
+		updates.Cached(maps.Clone(old.Files))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -68,14 +67,11 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 
 	w := walk{root: directory, start: root, mounts: mounts}
 	found := make(map[string]fileindex.File, len(old.Files))
-	if err := w.discover(ctx, updates.Directory, func(f fileindex.File) {
+	if err := w.discover(ctx, func(f fileindex.File) {
 		if cached, ok := old.Files[f.RelativePath]; ok && cached.Kind == f.Kind && cached.Stamp == f.Stamp {
 			f.ProbeStatus, f.Media, f.ProbeError = cached.ProbeStatus, cached.Media, cached.ProbeError
 		}
 		found[f.RelativePath] = f
-		if updates.Discovered != nil {
-			updates.Discovered(f)
-		}
 	}); err != nil {
 		return nil, err
 	}
@@ -83,12 +79,25 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 		return nil, err
 	}
 	// An empty first scan cannot establish that the intended filesystem is mounted.
-	if len(found) == 0 && old.Revision == 0 {
-		return found, nil
+	empty := len(found) == 0 && old.Revision == 0
+	var revision int64
+	if !empty {
+		revision, err = i.db.SaveDiscovery(ctx, directory, mounts.Stable, old, found)
+		if err != nil {
+			return nil, err
+		}
 	}
-	revision, err := i.db.SaveDiscovery(ctx, directory, mounts.Stable, old, found)
-	if err != nil {
-		return nil, err
+	if updates.Discovered != nil {
+		folders := make([]string, 0, len(w.dirs)-1)
+		for path := range w.dirs {
+			if path != directory {
+				folders = append(folders, path)
+			}
+		}
+		updates.Discovered(maps.Clone(found), folders)
+	}
+	if empty {
+		return found, nil
 	}
 
 	// A missing executable leaves new files pending and keeps cached results.
@@ -111,11 +120,6 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 	return found, nil
 }
 
-type probeResult struct {
-	file fileindex.File
-	err  error
-}
-
 func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision int64,
 	found map[string]fileindex.File, publish func(fileindex.File)) error {
 	var pending []fileindex.File
@@ -130,7 +134,7 @@ func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan probeResult)
+	results := make(chan fileindex.File)
 	var workers sync.WaitGroup
 	count := min(probeConcurrency, len(pending))
 	workers.Add(count)
@@ -138,9 +142,9 @@ func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision
 		go func() {
 			defer workers.Done()
 			for idx := worker; idx < len(pending) && ctx.Err() == nil; idx += count {
-				f, err := i.probeFile(ctx, tool, pending[idx])
+				file := i.probeFile(ctx, tool, pending[idx])
 				select {
-				case results <- probeResult{f, err}:
+				case results <- file:
 				case <-ctx.Done():
 					return
 				}
@@ -153,23 +157,18 @@ func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision
 	}()
 
 	var firstErr error
-	for r := range results {
+	for file := range results {
 		if firstErr != nil || ctx.Err() != nil {
 			continue
 		}
-		if r.err != nil {
-			firstErr = r.err
-			cancel()
-			continue
-		}
-		if err := i.db.SaveProbe(ctx, directory, revision, r.file); err != nil {
+		if err := i.db.SaveProbe(ctx, directory, revision, file); err != nil {
 			firstErr = err
 			cancel()
 			continue
 		}
-		found[r.file.RelativePath] = r.file
+		found[file.RelativePath] = file
 		if publish != nil {
-			publish(r.file)
+			publish(file)
 		}
 	}
 	if firstErr != nil {
@@ -178,12 +177,12 @@ func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision
 	return ctx.Err()
 }
 
-func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (fileindex.File, error) {
+func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) fileindex.File {
 	select {
 	case i.slots <- struct{}{}:
 		defer func() { <-i.slots }()
 	case <-ctx.Done():
-		return f, ctx.Err()
+		return f
 	}
 	matches := func() bool {
 		stamp, err := filesystem.ReadStamp(f.Path)
@@ -194,15 +193,15 @@ func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (f
 	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Pending, nil, ""
 	if !matches() {
 		f.Confirmed = false
-		return f, nil
+		return f
 	}
 	info, err := media.Probe(ctx, tool, f.Path)
 	if ctx.Err() != nil {
-		return f, ctx.Err()
+		return f
 	}
 	if !matches() {
 		f.Confirmed = false
-		return f, nil
+		return f
 	}
 	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Ready, &info, ""
 	if err != nil {
@@ -212,5 +211,5 @@ func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (f
 			f.ProbeStatus, f.ProbeError = fileindex.Pending, ""
 		}
 	}
-	return f, nil
+	return f
 }

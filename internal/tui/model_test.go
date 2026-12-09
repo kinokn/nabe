@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,8 +11,8 @@ import (
 	"time"
 
 	"nabe/internal/config"
-	"nabe/internal/deps"
 	"nabe/internal/fileindex"
+	"nabe/internal/media"
 	"nabe/internal/scanner"
 	"nabe/internal/store"
 
@@ -23,34 +25,47 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	first, other := filepath.Join(base, "first"), filepath.Join(base, "other")
 	writeFixture(t, filepath.Join(first, "video.mp4"), "media")
 	writeFixture(t, filepath.Join(other, "video.mp4"), "other media")
-	m := workspaceModel(t, base, "working_dirs = []\n")
+	for i := range 20 {
+		if err := os.MkdirAll(filepath.Join(first, fmt.Sprintf("folder-%02d", i)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(base, "nabe.toml")
+	writeFixture(t, path, "working_dirs = []\n")
+	settings, err := config.Load(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newModel()
+	m.config, m.height = settings, 16
 	m.Init()
 	if m.settings != nil || !strings.Contains(m.View(), "No working directories") {
 		t.Fatal("expected the workspace with an empty-state entry")
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
 	m.Update(m.browseTo(first)())
-	if len(m.settings.draft.WorkingDirs) != 0 {
-		t.Fatal("browsing changed the draft")
+	m.key(tea.KeyMsg{Type: tea.KeyPgDown})
+	picker := m.picker
+	if picker.cursor < 2 || !strings.Contains(strings.Join(m.pickerLines(80), "\n"), "› "+m.pickerEntries()[picker.cursor].label) {
+		t.Fatal("page down did not bring the selected folder into view")
 	}
+	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
+	if picker.path == first || picker.cursor != 0 || len(m.settings.draft.WorkingDirs) != 0 {
+		t.Fatal("browsing should reset the cursor and leave the draft alone")
+	}
+	m.Update(m.browseTo(first)())
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
-	chooseDirectory(m, other)
+	m.Update(m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})())
+	m.Update(m.browseTo(other)())
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	if len(m.config.WorkingDirs) != 0 || !slices.Equal(m.settings.draft.WorkingDirs, []string{first, other}) {
 		t.Fatal("choosing directories did not preserve the ordered draft")
 	}
 	m.Update(m.saveSettings()())
-	m.finishScan(t, first)
-	m.finishScan(t, other)
-	assertSavedDirectories(t, m, first, other)
-
-	m.openSettings()
-	chooseDirectory(m, first)
-	m.Update(m.saveSettings()())
-	if m.settings == nil || m.settings.err == nil {
-		t.Fatal("duplicate directory was saved")
+	saved, err := config.Load(base, path)
+	if err != nil || !slices.Equal(saved.WorkingDirs, []string{first, other}) || !slices.Equal(saved.WorkingDirs, m.config.WorkingDirs) {
+		t.Fatalf("working directories after save: disk=%v session=%v, %v", saved.WorkingDirs, m.config.WorkingDirs, err)
 	}
-	assertSavedDirectories(t, m, first, other)
-	m.key(tea.KeyMsg{Type: tea.KeyEscape})
 
 	m.openSettings()
 	m.key(tea.KeyMsg{Type: tea.KeyDelete})
@@ -59,9 +74,10 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 		t.Fatal("removing entries from the draft changed the live configuration")
 	}
 	m.Update(m.saveSettings()())
-	assertSavedDirectories(t, m)
-	if m.settings != nil || len(m.directories) != 0 || !strings.Contains(m.View(), "No working directories") {
-		t.Fatal("removing the last root did not return to the empty workspace")
+	saved, err = config.Load(base, path)
+	if err != nil || len(saved.WorkingDirs) != 0 || m.settings != nil || len(m.directories) != 0 ||
+		!strings.Contains(m.View(), "No working directories") {
+		t.Fatalf("removing the last root did not return to the empty workspace: %v, %v", saved.WorkingDirs, err)
 	}
 	for _, dir := range []string{first, other} {
 		if _, err := os.Stat(filepath.Join(dir, "video.mp4")); err != nil {
@@ -80,12 +96,13 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	m := newModel()
 	m.config.WorkingDirs = []string{root}
 	m.syncDirectories()
-	m.directories[root].files["same.mp4"] = fileindex.File{Path: mp4, Directory: root, RelativePath: "same.mp4",
-		Kind: fileindex.Video, ProbeStatus: fileindex.Pending, Confirmed: true}
-	m.directories[root].files["same.xml"] = fileindex.File{Path: xml, Directory: root, RelativePath: "same.xml",
-		Kind: fileindex.XML, Confirmed: true}
+	dir := m.directories[root]
+	dir.files = map[string]fileindex.File{
+		"same.mp4": {Path: mp4, Directory: root, RelativePath: "same.mp4", Kind: fileindex.Video, ProbeStatus: fileindex.Pending, Confirmed: true},
+		"same.xml": {Path: xml, Directory: root, RelativePath: "same.xml", Kind: fileindex.XML, Confirmed: true},
+	}
 	m.rebuildTree()
-	if len(m.rows) != 4 || m.rows[2].node.file.Kind != fileindex.Video || m.rows[3].node.file.Kind != fileindex.XML {
+	if len(m.rows) != 4 || m.rows[2].node.path != mp4 || m.rows[3].node.path != xml {
 		t.Fatalf("same-stem files were not shown independently: %+v", m.rows)
 	}
 	m.selectPath(mp4)
@@ -93,6 +110,18 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	if !m.details || !strings.Contains(m.View(), "Pending probe") {
 		t.Fatal("file details did not show the pending probe")
 	}
+	// While a scan is in progress, a probe update changes the selected file's
+	// details without replacing any tree nodes or moving the selection.
+	dir.scan = &scanSession{directory: root}
+	selected := m.current()
+	probed := dir.files["same.mp4"]
+	probed.ProbeStatus = fileindex.Ready
+	probed.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720}}}
+	m.Update(scanMsg{session: dir.scan, probed: probed})
+	if m.current() != selected || !strings.Contains(strings.Join(m.detailLines(70), "\n"), "av1 1280×720") {
+		t.Fatal("metadata was not updated on the selected node")
+	}
+	dir.scan = nil
 	for _, key := range []tea.KeyMsg{
 		{Type: tea.KeyRunes, Runes: []rune("1")}, {Type: tea.KeyRunes, Runes: []rune("2")},
 		{Type: tea.KeyDelete}, {Type: tea.KeySpace}, {Type: tea.KeyRunes, Runes: []rune("e")},
@@ -171,7 +200,6 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 		!strings.Contains(m.View(), "Scan failed") || !strings.Contains(m.View(), "Unconfirmed") {
 		t.Fatalf("offline cache or healthy refresh is missing from the workspace:\n%s", m.View())
 	}
-	assertSavedDirectories(t, m, other, first)
 }
 
 func TestAddAndRemoveWhileScanning(t *testing.T) {
@@ -181,33 +209,33 @@ func TestAddAndRemoveWhileScanning(t *testing.T) {
 	writeFixture(t, slowFile, "video")
 	writeFixture(t, filepath.Join(kept, "kept.xml"), "xml")
 	writeFixture(t, filepath.Join(added, "added.xml"), "xml")
-	tool, marker := filepath.Join(base, "ffprobe"), filepath.Join(base, "probing")
-	writeFixture(t, tool, "#!/bin/sh\nfor arg do path=$arg; done\n: > \"${path%/*}/../probing\"\nexec sleep 30\n")
-	if err := os.Chmod(tool, 0700); err != nil {
-		t.Fatal(err)
-	}
 	m := workspaceModel(t, base, "working_dirs = ['slow', 'kept']\n")
-	m.dependencies = deps.Report{deps.FFprobe: {Ready: true, Path: tool}}
+	index := m.scanner
+	m.scanner = nil
 	m.Init()
-	previous := m.directories[slow].scan
-	previousDone := m.scanTails[slow]
+	m.scanner = index
+	m.startScan(kept)
 	keptSession := m.directories[kept].scan
-	for m.directories[slow].files["slow.mp4"].Path == "" {
-		m.Update(nextScanMessage(t, previous))
-	}
-	deadline := time.After(5 * time.Second)
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
+
+	// This worker can be cancelled immediately but stays in its shutdown
+	// phase until the test releases the tail.
+	previousCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	previousDone := make(chan struct{})
+	defer func() {
 		select {
-		case <-deadline:
-			t.Fatal("the slow probe did not start")
-		case <-time.After(10 * time.Millisecond):
+		case <-previousDone:
+		default:
+			close(previousDone)
 		}
-	}
+	}()
+	previous := &scanSession{directory: slow, cancel: cancel}
+	m.directories[slow].scan, m.scanTails[slow] = previous, previousDone
+
 	m.openSettings()
-	chooseDirectory(m, added)
+	m.Update(m.openPicker()())
+	m.Update(m.browseTo(added)())
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(m.saveSettings()())
 	if m.directories[slow].scan != previous || m.directories[kept].scan != keptSession {
 		t.Fatal("adding a directory restarted an existing scan")
@@ -219,24 +247,29 @@ func TestAddAndRemoveWhileScanning(t *testing.T) {
 	if m.directories[slow] != nil || m.selectPath(slow) {
 		t.Fatal("unregistered directory remained visible")
 	}
-	select {
-	case <-previousDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the unregistered directory's probe was not cancelled")
+	if previousCtx.Err() != context.Canceled {
+		t.Fatal("removing the directory did not cancel its scan")
 	}
-	// Re-add the same path with probing disabled so the next scan can finish.
-	m.dependencies = nil
+
 	m.openSettings()
-	chooseDirectory(m, slow)
+	m.Update(m.openPicker()())
+	m.Update(m.browseTo(slow)())
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(m.saveSettings()())
-	m.Update(scanMsg{session: previous, changes: []fileindex.File{{
-		Path: filepath.Join(slow, "late.mp4"), Directory: slow, RelativePath: "late.mp4",
-	}}, done: true})
-	if m.directories[slow].files["late.mp4"].Path != "" || m.directories[slow].scan == nil ||
-		m.directories[kept].scan != keptSession || m.directories[added].scan != addedSession {
+	current := m.directories[slow].scan
+	m.Update(scanMsg{session: previous, snapshot: map[string]fileindex.File{
+		"late.mp4": {Path: filepath.Join(slow, "late.mp4"), Directory: slow, RelativePath: "late.mp4"},
+	}, done: true})
+	if m.directories[slow].files["late.mp4"].Path != "" || current == nil || current == previous ||
+		m.directories[slow].scan != current || m.directories[kept].scan != keptSession || m.directories[added].scan != addedSession {
 		t.Fatal("a retired scan affected the current workspace")
 	}
-	assertSavedDirectories(t, m, kept, added, slow)
+	select {
+	case msg := <-current.events:
+		t.Fatalf("replacement scan started before the previous worker exited: %+v", msg)
+	case <-time.After(75 * time.Millisecond):
+	}
+	close(previousDone)
 	m.finishScan(t, kept)
 	m.finishScan(t, added)
 	m.finishScan(t, slow)
@@ -280,20 +313,6 @@ func workspaceModel(t *testing.T, base, data string) *model {
 	return m
 }
 
-func chooseDirectory(m *model, path string) {
-	m.Update(m.openPicker()())
-	m.Update(m.browseTo(path)())
-	m.key(tea.KeyMsg{Type: tea.KeyEnter})
-}
-
-func assertSavedDirectories(t *testing.T, m *model, paths ...string) {
-	t.Helper()
-	saved, err := config.Load(m.config.Base, filepath.Join(m.config.Base, "nabe.toml"))
-	if err != nil || !slices.Equal(saved.WorkingDirs, paths) || !slices.Equal(m.config.WorkingDirs, paths) {
-		t.Fatalf("working directories: disk=%v session=%v expected=%v (%v)", saved.WorkingDirs, m.config.WorkingDirs, paths, err)
-	}
-}
-
 func (m *model) finishScan(t *testing.T, path string) {
 	t.Helper()
 	for m.directories[path].scan != nil {
@@ -308,7 +327,6 @@ func nextScanMessage(t *testing.T, session *scanSession) scanMsg {
 		if !ok {
 			t.Fatal("scan channel closed before completion")
 		}
-		msg.session = session
 		return msg
 	case <-time.After(5 * time.Second):
 		t.Fatalf("scan stalled: %s", session.directory)

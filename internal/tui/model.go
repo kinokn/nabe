@@ -181,7 +181,7 @@ func (m *model) treeKey(key string) {
 	if n == nil {
 		return
 	}
-	if n.file != nil {
+	if n.fileKey != "" {
 		if key == "enter" || key == "right" || key == "l" {
 			m.details = true
 		} else if m.details {

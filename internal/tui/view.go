@@ -134,7 +134,7 @@ func (m *model) menuLine(selected bool, value string) string {
 	return "  " + value
 }
 
-func (m *model) probeLabel(f *fileindex.File) string {
+func (m *model) probeLabel(f fileindex.File) string {
 	if f.Kind == fileindex.XML {
 		return "XML"
 	}
@@ -154,8 +154,12 @@ func (m *model) treeLines(width int) []string {
 		prefix := strings.Repeat("  ", min(r.depth, width/4))
 		name := safe(r.node.name)
 		label := ""
+		f := fileindex.File{}
+		if r.node.fileKey != "" {
+			f = r.node.dir.files[r.node.fileKey]
+		}
 		switch {
-		case r.node.file == nil:
+		case r.node.fileKey == "":
 			if r.node.path == "" {
 				name = m.text("paths.workspace")
 			} else if r.node.scanErr != nil {
@@ -172,10 +176,10 @@ func (m *model) treeLines(width int) []string {
 				marker = "▾ "
 			}
 			name = marker + name
-		case !r.node.file.Confirmed:
+		case !f.Confirmed:
 			label = m.text("detail.unconfirmed")
 		default:
-			label = m.probeLabel(r.node.file)
+			label = m.probeLabel(f)
 		}
 		line := columns(prefix+name, m.skin.Muted.Render(label), width-2)
 		lines = append(lines, m.menuLine(i == m.cursor, line))
@@ -192,14 +196,14 @@ func (m *model) detailLines(width int) []string {
 		return []string{m.text("paths.workspace")}
 	}
 	lines := wrap(safe(n.path), width)
-	f := n.file
-	if f == nil {
+	if n.fileKey == "" {
 		if n.scanErr != nil {
 			lines = append(lines, "", m.text("status.directory_scan_failed"))
 			lines = append(lines, wrap(safe(n.scanErr.Error()), width)...)
 		}
 		return lines
 	}
+	f := n.dir.files[n.fileKey]
 	if !f.Confirmed {
 		lines = append(lines, m.text("detail.unconfirmed_hint"))
 	}
@@ -246,8 +250,8 @@ func (m *model) detailView(width int) string {
 	lines := m.detailLines(width - 4)
 	top := min(m.detailScroll, max(0, len(lines)-m.treePage()))
 	status := ""
-	if n := m.current(); n != nil && n.file != nil {
-		status = m.probeLabel(n.file)
+	if n := m.current(); n != nil && n.fileKey != "" {
+		status = m.probeLabel(n.dir.files[n.fileKey])
 	}
 	return m.panelWithStatus(m.text("panel.details"), status, lines[top:], width, m.treeHeight(), m.details)
 }

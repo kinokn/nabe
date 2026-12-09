@@ -4,14 +4,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"nabe/internal/fileindex"
 )
 
 type node struct {
 	path     string
 	name     string
-	file     *fileindex.File
+	fileKey  string
+	dir      *directoryScan
 	children []*node
 	parent   *node
 	scanErr  error
@@ -63,18 +62,18 @@ func buildDirectoryTree(root *node, dir *directoryScan) {
 		folders[path] = n
 		return n
 	}
-	for path := range dir.folders {
+	for _, path := range dir.folders {
 		folder(path)
 	}
 	for _, f := range dir.files {
 		parent := folder(filepath.Dir(f.Path))
-		parent.children = append(parent.children, &node{path: f.Path, name: filepath.Base(f.Path), file: &f, parent: parent})
+		parent.children = append(parent.children, &node{path: f.Path, name: filepath.Base(f.Path), fileKey: f.RelativePath, dir: dir, parent: parent})
 	}
 	for _, dir := range folders {
 		sort.Slice(dir.children, func(i, j int) bool {
 			a, b := dir.children[i], dir.children[j]
-			if (a.file == nil) != (b.file == nil) {
-				return a.file == nil
+			if (a.fileKey == "") != (b.fileKey == "") {
+				return a.fileKey == ""
 			}
 			return a.name < b.name
 		})
@@ -86,8 +85,8 @@ func treeRows(root *node, expanded, searchCollapsed map[string]bool, query strin
 	var rows []row
 	var visit func(*node, int)
 	visit = func(n *node, depth int) {
-		if n.file != nil {
-			path := strings.ToLower(n.file.Path)
+		if n.fileKey != "" {
+			path := strings.ToLower(n.path)
 			for _, term := range terms {
 				if !strings.Contains(path, term) {
 					return
