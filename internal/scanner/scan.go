@@ -11,16 +11,6 @@ import (
 	"nabe/internal/filesystem"
 )
 
-func CheckDirectory(directory string) error {
-	if !filepath.IsAbs(directory) {
-		return fmt.Errorf("choose an absolute working directory")
-	}
-	if err := filesystem.CheckPath(directory); err != nil {
-		return err
-	}
-	return filesystem.DirectoryAccess(directory, true)
-}
-
 type directoryState struct {
 	info    fs.FileInfo
 	entries int
@@ -69,7 +59,7 @@ func (w *walk) discover(ctx context.Context, folder func(string), observe func(f
 		if kind == "" || !entry.Type().IsRegular() {
 			return nil
 		}
-		stamp, err := fileStamp(path)
+		stamp, err := filesystem.ReadStamp(path)
 		if err != nil {
 			return err
 		}
@@ -158,15 +148,4 @@ func (w *walk) verifyEntries(path string, count int, found map[string]fileindex.
 		return fmt.Errorf("directory entries changed during scan: %s", path)
 	}
 	return nil
-}
-
-func fileStamp(path string) (filesystem.Stamp, error) {
-	if err := filesystem.CheckPath(path); err != nil {
-		return filesystem.Stamp{}, err
-	}
-	info, err := filesystem.Regular(path)
-	if err != nil {
-		return filesystem.Stamp{}, err
-	}
-	return filesystem.Fingerprint(path, info)
 }

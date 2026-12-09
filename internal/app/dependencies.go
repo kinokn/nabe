@@ -9,7 +9,7 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
-	"nabe/internal/scanner"
+	"nabe/internal/filesystem"
 	"nabe/internal/tui"
 )
 
@@ -65,7 +65,7 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 		fmt.Println("Search configuration", manager.SearchFile)
 		fmt.Println("Database", c.DatabaseFile)
 		for _, dir := range c.WorkingDirs {
-			fmt.Println("Working directory", dir, environmentStatus(scanner.CheckDirectory(dir)))
+			fmt.Println("Working directory", dir, environmentStatus(filesystem.CheckDirectory(dir)))
 		}
 	}
 	printDependencies(report)

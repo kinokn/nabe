@@ -48,7 +48,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := CheckDirectory(directory); err != nil {
+	if err := filesystem.CheckDirectory(directory); err != nil {
 		return nil, err
 	}
 	root, err := os.Lstat(directory)
@@ -186,7 +186,7 @@ func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) (f
 		return f, ctx.Err()
 	}
 	matches := func() bool {
-		stamp, err := fileStamp(f.Path)
+		stamp, err := filesystem.ReadStamp(f.Path)
 		return err == nil && stamp == f.Stamp
 	}
 	// Keep the discovery fingerprint if the file changes or cannot be rechecked.

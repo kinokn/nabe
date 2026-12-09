@@ -42,16 +42,13 @@ func SameVersion(a, b fs.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-func Unchanged(path string, before fs.FileInfo) error {
+func ReadStamp(path string) (Stamp, error) {
 	if err := CheckPath(path); err != nil {
-		return err
+		return Stamp{}, err
 	}
-	after, err := os.Lstat(path)
+	info, err := Regular(path)
 	if err != nil {
-		return err
+		return Stamp{}, err
 	}
-	if !SameVersion(before, after) {
-		return fmt.Errorf("file changed while the operation was in progress: %s", path)
-	}
-	return nil
+	return Fingerprint(path, info)
 }

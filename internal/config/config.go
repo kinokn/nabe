@@ -3,7 +3,6 @@ package config
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"nabe/configs"
@@ -27,15 +26,23 @@ type Settings struct {
 	TargetCodec export.Codec       `toml:"target_codec"`
 	Export      export.Settings    `toml:"export"`
 
-	Base string `toml:"-"`
+	Base  string `toml:"-"`
+	path  string
+	stamp filesystem.Stamp
 }
 
 func Load(base, path string) (Settings, error) {
-	data, err := os.ReadFile(path)
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return Settings{}, err
 	}
-	return decode(base, path, data)
+	data, stamp, err := readConfig(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	c, err := decode(base, path, data)
+	c.path, c.stamp = path, stamp
+	return c, err
 }
 
 func decode(base, path string, data []byte) (Settings, error) {

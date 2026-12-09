@@ -132,7 +132,7 @@ func run(args []string, build BuildInfo) error {
 	palette, themeErr := theme.Load(c.ThemeFile)
 	opts := tui.Options{
 		Settings: c, Styles: palette.Styles(), Manager: &manager, Dependencies: report, DependencyErr: reportErr,
-		Language: *language, Version: build.Version, ConfigPath: path, BackgroundDependencyCheck: backgroundCheck,
+		Language: *language, Version: build.Version, BackgroundDependencyCheck: backgroundCheck,
 	}
 	if command == "setup" {
 		opts.SetupOnly = true
@@ -141,7 +141,7 @@ func run(args []string, build BuildInfo) error {
 	if *check {
 		checkErr := themeErr
 		for _, dir := range c.WorkingDirs {
-			if err := scanner.CheckDirectory(dir); err != nil {
+			if err := filesystem.CheckDirectory(dir); err != nil {
 				checkErr = errors.Join(checkErr, fmt.Errorf("working directory %s: %w", dir, err))
 			}
 		}

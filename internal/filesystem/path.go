@@ -7,6 +7,16 @@ import (
 	"strings"
 )
 
+func CheckDirectory(directory string) error {
+	if !filepath.IsAbs(directory) {
+		return fmt.Errorf("choose an absolute working directory")
+	}
+	if err := CheckPath(directory); err != nil {
+		return err
+	}
+	return DirectoryAccess(directory, true)
+}
+
 func Contains(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))

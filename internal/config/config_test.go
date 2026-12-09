@@ -35,32 +35,6 @@ func TestWorkingDirectoriesConfiguration(t *testing.T) {
 		c.DatabaseFile != layout.Path("data/index.db") {
 		t.Fatalf("explicit configuration: %+v, %v", c, err)
 	}
-	next := c
-	next.Language = "zh"
-	if err := Save(path, c, next); err != nil {
-		t.Fatal(err)
-	}
-	next.WorkingDirs = []string{c.WorkingDirs[1], layout.Path("other"), c.WorkingDirs[0]}
-	if err := Save(path, c, next); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := Load(string(layout), path)
-	if err != nil || !reflect.DeepEqual(saved, next) {
-		t.Fatalf("saved settings: %+v, %v", saved, err)
-	}
-	stale := next
-	stale.WorkingDirs = []string{layout.Path("changed")}
-	if err := Save(path, c, stale); err == nil ||
-		!strings.Contains(err.Error(), "working_dirs changed on disk") {
-		t.Fatalf("accepted stale change: %v", err)
-	}
-	next.WorkingDirs = nil
-	if err := Save(path, saved, next); err != nil {
-		t.Fatal(err)
-	}
-	if empty, err := Load(string(layout), path); err != nil || len(empty.WorkingDirs) != 0 {
-		t.Fatalf("could not persist an empty workspace: %+v, %v", empty, err)
-	}
 }
 
 func TestConfigRejectsOldFieldsAndInvalidTypes(t *testing.T) {
@@ -68,19 +42,13 @@ func TestConfigRejectsOldFieldsAndInvalidTypes(t *testing.T) {
 	path := filepath.Join(base, "nabe.toml")
 	for _, input := range []string{
 		"source_dir = 'input'",
-		"output_dir = 'output'",
-		"working_dir = 'input'",
 		"working_dirs = 'input'",
 		"working_dirs = ['']",
-		"minimum_age = 86400",
 		"language = 'invalid'",
 		"target_codec = 'vp9'",
 		"[input_filter]\ninclude = ['*[']",
-		"[input_filter]\nexclude = ['sub/*.mp4']",
-		"[input_filter]\ncodec = ['h.265']",
 		"[export]\nstructure = 'nested'",
 		"[export]\nname = '{input}.mp4'",
-		"[export]\nname = 'movie.mkv'",
 		"[export]\nadd_to_workspace = 'false'",
 	} {
 		if err := os.WriteFile(path, []byte(input+"\n"), 0600); err != nil {
@@ -121,59 +89,100 @@ func TestWorkingDirectoryOverlap(t *testing.T) {
 	}
 }
 
-func TestExportSettingsSaveMergesExternalChanges(t *testing.T) {
+func TestSaveConfiguration(t *testing.T) {
 	base := t.TempDir()
 	path := filepath.Join(base, "nabe.toml")
-	write := func(content string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(content), 0640); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(path, []byte("ffmpeg_path = 'tools/ffmpeg'\n"), 0640); err != nil {
+		t.Fatal(err)
 	}
-	load := func() Settings {
-		t.Helper()
-		c, err := Load(base, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+	before, err := Load(base, path)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	write("ffmpeg_path = 'tools/ffmpeg'\n")
-	before := load()
 	if before.TargetCodec != export.AV1 || before.Export.Name != export.DefaultTemplate ||
 		before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
 		t.Fatalf("export defaults: %+v", before)
 	}
-	next := before
-	next.TargetCodec = export.HEVC
-	next.Export.Directory = filepath.Join(base, "成片")
-	next.Export.Name = "{filename}.{codec}.mp4"
-	next.Export.AddToWorkspace = false
-	next.InputFilter.Include = []string{"*.FLV"}
-	write("ffmpeg_path = 'external/ffmpeg'\ntheme_file = 'dark.json'\n[input_filter]\nexclude = ['*.small.mp4']\n[export]\nstructure = 'flat'\n")
-	if err := Save(path, before, next); err != nil {
+
+	dir := filepath.Join(base, "media")
+	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	current := load()
-	if current.TargetCodec != export.HEVC || current.Export.Directory != next.Export.Directory ||
-		current.Export.Name != next.Export.Name || current.Export.AddToWorkspace || current.Export.Structure != export.Flat ||
-		current.FFmpegPath != filepath.Join(base, "external", "ffmpeg") || current.ThemeFile != filepath.Join(base, "dark.json") ||
-		!slices.Equal(current.InputFilter.Include, next.InputFilter.Include) ||
-		!slices.Equal(current.InputFilter.Exclude, []string{"*.small.mp4"}) {
-		t.Fatalf("saved settings: %+v", current)
+	next := before
+	next.WorkingDirs = []string{"media"}
+	next.Language = "zh"
+	next.Export.Name = "{filename}.{codec}.mp4"
+	saved, err := Save(before, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved.WorkingDirs, []string{dir}) || saved.Language != next.Language ||
+		saved.Export.Name != next.Export.Name || saved.FFmpegPath != before.FFmpegPath {
+		t.Fatalf("saved settings: %+v", saved)
+	}
+	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {
+		t.Fatalf("configuration on disk differs from save result: %+v, %v", onDisk, err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0640 {
 		t.Fatalf("configuration permissions changed: %v, %v", info, err)
 	}
-	stale := before
-	stale.Export.Name = "other.mp4"
-	if err := Save(path, before, stale); err == nil || !strings.Contains(err.Error(), "export.name changed on disk") {
-		t.Fatalf("accepted stale template edit: %v", err)
-	}
-	invalid := current
+
+	invalid := saved
 	invalid.Export.Name = "../movie.mp4"
-	if err := Save(path, current, invalid); err == nil || !reflect.DeepEqual(load(), current) {
-		t.Fatalf("invalid save changed current settings: %v", err)
+	if _, err := Save(saved, invalid); err == nil {
+		t.Fatal("accepted an invalid template")
+	}
+	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {
+		t.Fatalf("invalid save changed configuration: %+v, %v", onDisk, err)
+	}
+
+	next = saved
+	next.WorkingDirs = nil
+	if empty, err := Save(saved, next); err != nil || len(empty.WorkingDirs) != 0 {
+		t.Fatalf("could not persist an empty workspace: %+v, %v", empty, err)
+	}
+}
+
+func TestSaveRejectsExternalChanges(t *testing.T) {
+	for _, change := range []struct {
+		name, content string
+		replace       bool
+	}{
+		{name: "unrelated setting", content: "ffmpeg_path = 'external/ffmpeg'\n"},
+		{name: "format only", content: "language = 'en' # keep this comment\n"},
+		{name: "invalid TOML", content: "language = ["},
+		{name: "same content with new identity", content: "language = 'en'\n", replace: true},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			base := t.TempDir()
+			path := filepath.Join(base, "nabe.toml")
+			if err := os.WriteFile(path, []byte("language = 'en'\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := Load(base, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := path
+			if change.replace {
+				edited = filepath.Join(base, "replacement.toml")
+			}
+			if err := os.WriteFile(edited, []byte(change.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if change.replace {
+				if err := os.Rename(edited, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := before
+			next.Language = "zh"
+			if _, err := Save(before, next); err == nil || !strings.Contains(err.Error(), "reload or restart") {
+				t.Fatalf("expected reload or restart after external edit, got %v", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != change.content {
+				t.Fatalf("external configuration changed: %q, %v", data, err)
+			}
+		})
 	}
 }

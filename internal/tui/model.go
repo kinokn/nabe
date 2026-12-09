@@ -16,7 +16,7 @@ import (
 
 type model struct {
 	config                    config.Settings
-	configPath, language      string
+	language                  string
 	version                   string
 	skin                      theme.Styles
 	width, height             int

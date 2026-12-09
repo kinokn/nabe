@@ -183,17 +183,6 @@ func (p *OutputPaths) directory(path string) (outputDirectory, error) {
 	return dir, nil
 }
 
-func ReadStamp(path string) (Stamp, error) {
-	if err := CheckPath(path); err != nil {
-		return Stamp{}, err
-	}
-	info, err := Regular(path)
-	if err != nil {
-		return Stamp{}, err
-	}
-	return Fingerprint(path, info)
-}
-
 // CoversDirectory includes existing directory aliases as well as lexical
 // descendants. Overlapping ancestors are checked separately at registration.
 func CoversDirectory(root, path string) bool {

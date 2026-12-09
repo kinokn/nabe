@@ -111,7 +111,6 @@ func (m *model) detailWidth() int {
 
 func (m *model) treeHeight() int { return max(5, m.height-4) }
 func (m *model) treePage() int   { return m.treeHeight() - 3 }
-func (m *model) modalPage() int  { return m.treePage() }
 
 func windowTop(top, cursor, count int) int {
 	return max(0, min(cursor, max(top, cursor-count+1)))

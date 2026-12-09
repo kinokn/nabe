@@ -7,8 +7,6 @@ import (
 	"slices"
 
 	"nabe/internal/config"
-	"nabe/internal/filesystem"
-	"nabe/internal/scanner"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -23,16 +21,16 @@ const (
 )
 
 type settingsDialog struct {
-	draft       config.Settings
-	cursor, top int
-	saving      bool
-	err         error
+	draft  config.Settings
+	cursor int
+	saving bool
+	err    error
 }
 
 type directoryPicker struct {
 	path             string
 	dirs             []string
-	cursor, top      int
+	cursor           int
 	editing, loading bool
 	input            textinput.Model
 	err              error
@@ -55,7 +53,7 @@ func (m *model) openPicker() tea.Cmd {
 
 func (m *model) browseTo(path string) tea.Cmd {
 	p := m.picker
-	p.path, p.dirs, p.cursor, p.top, p.err, p.loading = path, nil, 0, 0, nil, true
+	p.path, p.dirs, p.cursor, p.err, p.loading = path, nil, 0, nil, true
 	return readFolders(p, path)
 }
 
@@ -117,7 +115,7 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			m.picker = nil
 		}
 	default:
-		p.cursor = moveCursor(key, p.cursor, len(m.pickerEntries()), m.pickerPage())
+		p.cursor = moveCursor(key, p.cursor, len(m.pickerEntries()), m.dialogPage())
 	}
 	return nil
 }
@@ -192,7 +190,7 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 			}
 		}
 	default:
-		s.cursor = moveCursor(key, s.cursor, dirs+settingsActions, m.settingsPage())
+		s.cursor = moveCursor(key, s.cursor, dirs+settingsActions, m.dialogPage())
 	}
 	return nil
 }
@@ -200,26 +198,10 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 func (m *model) saveSettings() tea.Cmd {
 	s := m.settings
 	before, next := m.config, s.draft
-	directoryChanged := !slices.Equal(before.WorkingDirs, next.WorkingDirs)
 	s.saving, s.err = true, nil
-	path := m.configPath
 	return func() tea.Msg {
-		if directoryChanged {
-			lock, err := filesystem.LockBatch(before.Layout().Temp())
-			if err != nil {
-				return settingsSaved{err: err}
-			}
-			defer lock.Close()
-			for _, dir := range next.WorkingDirs {
-				if !slices.Contains(before.WorkingDirs, dir) {
-					if err := scanner.CheckDirectory(dir); err != nil {
-						return settingsSaved{err: fmt.Errorf("%s: %w", dir, err)}
-					}
-				}
-			}
-		}
-		err := config.Save(path, before, next)
-		return settingsSaved{next: next, err: err}
+		saved, err := config.Save(before, next)
+		return settingsSaved{next: saved, err: err}
 	}
 }
 
@@ -236,15 +218,15 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 	return m.syncDirectories()
 }
 
-func (m *model) pickerPage() int   { return max(1, m.modalPage()-2) }
-func (m *model) settingsPage() int { return max(1, m.modalPage()-2) }
+func (m *model) dialogPage() int { return max(1, m.treePage()-2) }
 
 func (m *model) settingsLines(width int) []string {
 	s := m.settings
 	dirs := s.draft.WorkingDirs
-	top := windowTop(s.top, s.cursor, m.settingsPage())
+	page := m.dialogPage()
+	top := windowTop(0, s.cursor, page)
 	var lines []string
-	for i := top; i < min(len(dirs)+settingsActions, top+m.settingsPage()); i++ {
+	for i := top; i < min(len(dirs)+settingsActions, top+page); i++ {
 		switch i - len(dirs) {
 		case setAddDirectory:
 			lines = append(lines, m.menuLine(i == s.cursor, m.text("settings.add_directory")))
@@ -279,8 +261,9 @@ func (m *model) pickerLines(width int) []string {
 		return append(lines, p.input.View(), m.text("picker.path_hint"))
 	}
 	entries := m.pickerEntries()
-	top := windowTop(p.top, p.cursor, m.pickerPage())
-	for i := top; i < min(len(entries), top+m.pickerPage()); i++ {
+	page := m.dialogPage()
+	top := windowTop(0, p.cursor, page)
+	for i := top; i < min(len(entries), top+page); i++ {
 		lines = append(lines, m.menuLine(i == p.cursor, entries[i].label))
 	}
 	if p.loading {

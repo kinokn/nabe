@@ -258,9 +258,9 @@ func writeFixture(t *testing.T, path, content string) {
 func workspaceModel(t *testing.T, base, data string) *model {
 	t.Helper()
 	m := newModel()
-	m.configPath = filepath.Join(base, "nabe.toml")
-	writeFixture(t, m.configPath, data)
-	c, err := config.Load(base, m.configPath)
+	path := filepath.Join(base, "nabe.toml")
+	writeFixture(t, path, data)
+	c, err := config.Load(base, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func chooseDirectory(m *model, path string) {
 
 func assertSavedDirectories(t *testing.T, m *model, paths ...string) {
 	t.Helper()
-	saved, err := config.Load(m.config.Base, m.configPath)
+	saved, err := config.Load(m.config.Base, filepath.Join(m.config.Base, "nabe.toml"))
 	if err != nil || !slices.Equal(saved.WorkingDirs, paths) || !slices.Equal(m.config.WorkingDirs, paths) {
 		t.Fatalf("working directories: disk=%v session=%v expected=%v (%v)", saved.WorkingDirs, m.config.WorkingDirs, paths, err)
 	}

@@ -14,15 +14,15 @@ import (
 )
 
 type Options struct {
-	Settings                      config.Settings
-	Index                         *scanner.Index
-	Manager                       *deps.Manager
-	Dependencies                  deps.Report
-	Styles                        theme.Styles
-	Language, Version, ConfigPath string
-	SetupOnly                     bool
-	BackgroundDependencyCheck     bool
-	DependencyErr, ThemeErr       error
+	Settings                  config.Settings
+	Index                     *scanner.Index
+	Manager                   *deps.Manager
+	Dependencies              deps.Report
+	Styles                    theme.Styles
+	Language, Version         string
+	SetupOnly                 bool
+	BackgroundDependencyCheck bool
+	DependencyErr, ThemeErr   error
 }
 
 func Run(options Options) error {
@@ -30,7 +30,7 @@ func Run(options Options) error {
 		lipgloss.SetColorProfile(termenv.TrueColor)
 	}
 	m := newModel()
-	m.config, m.configPath = options.Settings, options.ConfigPath
+	m.config = options.Settings
 	m.version, m.skin = options.Version, options.Styles
 	m.scanner = options.Index
 	m.dependencyManager, m.dependencies = options.Manager, options.Dependencies
