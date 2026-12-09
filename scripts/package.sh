@@ -223,16 +223,6 @@ case "$mode" in
                 printf 'Release artifacts already exist for v%s.\n' "$VERSION" >&2
                 exit 1
             fi
-            shopt -s nullglob
-            # Preserve checksums only for other verified archives from this packaging mode.
-            {
-                for existing in nabe-v*-linux-amd64*.tar.gz; do
-                    if [[ "$existing" != "$archive" && -f "$existing.sha256" ]]; then
-                        cat -- "$existing.sha256"
-                    fi
-                done
-                cat -- "$publish/$archive.sha256"
-            } | LC_ALL=C sort -k2 > "$publish/SHA256SUMS"
             if [[ "$mode" == release ]]; then
                 ln -T -- "$publish/$archive" "$archive"
                 ln -T -- "$publish/$archive.sha256" "$archive.sha256"
@@ -240,7 +230,6 @@ case "$mode" in
                 mv -fT -- "$publish/$archive" "$archive"
                 mv -fT -- "$publish/$archive.sha256" "$archive.sha256"
             fi
-            mv -fT -- "$publish/SHA256SUMS" SHA256SUMS
         ) 9>"$destination/.release.lock"
         printf 'Archive written to %s/%s\n' "$destination" "$archive"
         ;;
