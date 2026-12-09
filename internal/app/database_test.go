@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,11 +11,12 @@ import (
 func TestOpenStoreProtectsMediaPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "clip.MP4")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
+	const contents = "video data"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c := config.Settings{DatabaseFile: path}
-	if db, err := openStore(context.Background(), c); err == nil {
+	if db, err := openStore(t.Context(), c); err == nil {
 		db.Close()
 		t.Fatal("opened media as SQLite")
 	}
@@ -25,11 +25,11 @@ func TestOpenStoreProtectsMediaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.DatabaseFile = alias
-	if db, err := openStore(context.Background(), c); err == nil {
+	if db, err := openStore(t.Context(), c); err == nil {
 		db.Close()
 		t.Fatal("opened SQLite through a media symlink")
 	}
-	if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+	if data, err := os.ReadFile(path); err != nil || string(data) != contents {
 		t.Fatalf("media was modified: %q, %v", data, err)
 	}
 }

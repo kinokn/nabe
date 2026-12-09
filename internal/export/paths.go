@@ -106,7 +106,7 @@ func (t Template) render(filename string) string {
 		}
 		switch part.text {
 		case "name":
-			out.WriteString(stem(filename))
+			out.WriteString(strings.TrimSuffix(filename, ext))
 		case "ext":
 			out.WriteString(strings.TrimPrefix(ext, "."))
 		case "filename":

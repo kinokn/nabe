@@ -16,11 +16,11 @@ func newInputGuards() inputGuards {
 	return inputGuards{make(map[string]string), make(map[string]string), make(map[string]string)}
 }
 
-func (g inputGuards) add(path, owner string, indexed filesystem.Stamp, observed filesystem.OutputPath) {
-	protect(g.paths, path, owner)
-	protect(g.slots, observed.Slot, owner)
-	protect(g.identities, indexed.Identity, owner)
-	protect(g.identities, observed.Stamp.Identity, owner)
+func (g inputGuards) add(input Selection, observed filesystem.OutputPath) {
+	protect(g.paths, input.Path, input.Path)
+	protect(g.slots, observed.Slot, input.Path)
+	protect(g.identities, input.Stamp.Identity, input.Path)
+	protect(g.identities, observed.Stamp.Identity, input.Path)
 }
 
 func protect(entries map[string]string, key, owner string) {

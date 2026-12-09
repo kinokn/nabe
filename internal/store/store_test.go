@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestUnrecognizedDatabaseIsPreserved(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "previous.db")
 	previous, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -33,7 +32,7 @@ func TestUnrecognizedDatabaseIsPreserved(t *testing.T) {
 }
 
 func TestScanRevisionGuardsWritesAndPruningKeepsHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	root := t.TempDir()
 	db, err := Open(ctx, filepath.Join(root, "nabe.db"))
 	if err != nil {

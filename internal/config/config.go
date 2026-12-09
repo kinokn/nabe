@@ -42,7 +42,13 @@ func Load(base, path string) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	data, stamp, err := readConfig(path)
+	// Read through a link if supplied, but keep the original path for Save
+	// so a link never becomes authority to replace its destination.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	data, stamp, err := readConfig(resolved)
 	if err != nil {
 		return Settings{}, err
 	}

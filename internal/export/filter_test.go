@@ -44,10 +44,11 @@ func TestInputFilter(t *testing.T) {
 			if result.Status != test.match || test.match == Undetermined && result.Detail == "" {
 				t.Fatalf("match: %+v, want %s", result, test.match)
 			}
-			if file.Kind == fileindex.Video && (Filter{}).Match(file).Status != Matched {
-				t.Fatal("empty filter should match all candidate videos without probing")
-			}
 		})
+	}
+	pending := fileindex.File{Path: "pending.mp4", Kind: fileindex.Video, ProbeStatus: fileindex.Pending}
+	if match := (Filter{}).Match(pending); match.Status != Matched {
+		t.Fatalf("empty filter should match a video without probing: %+v", match)
 	}
 	for _, rules := range []InputFilter{
 		{Include: []string{"[A-Z"}}, {Exclude: []string{"x[]"}}, {Include: []string{""}}, {Include: []string{"folder/*.mkv"}}, {Exclude: []string{`x\*.flv`}}, {Codec: []string{"h.265"}},

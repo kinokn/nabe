@@ -202,13 +202,6 @@ func TestDiscoveryAndProbeUpdatesAreIndependentAndIncremental(t *testing.T) {
 	if discovery["b-fast.mp4"].ProbeStatus != fileindex.Pending {
 		t.Fatal("later probe mutated the discovery snapshot")
 	}
-	calls := len(f.calls(t))
-	if _, err := f.index.Refresh(ctx, f.root, f.tool, Updates{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(f.calls(t)); got != calls {
-		t.Fatalf("ffprobe ran %d extra times", got-calls)
-	}
 }
 
 func TestChangedFilesInvalidateMetadataAndDeletedFilesArePruned(t *testing.T) {

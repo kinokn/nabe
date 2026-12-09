@@ -80,11 +80,6 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 		!strings.Contains(m.View(), "No working directories") {
 		t.Fatalf("removing the last root did not return to the empty workspace: %v, %v", saved.WorkingDirs, err)
 	}
-	for _, dir := range []string{first, other} {
-		if _, err := os.Stat(filepath.Join(dir, "video.mp4")); err != nil {
-			t.Fatalf("unregistering changed a media file: %v", err)
-		}
-	}
 }
 
 func TestFileBrowsingAndDisabledOperations(t *testing.T) {

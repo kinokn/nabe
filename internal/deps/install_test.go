@@ -35,9 +35,8 @@ func TestFailedInstallPreservesExistingTools(t *testing.T) {
 			if err := os.WriteFile(manager.activePath(), before, 0600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			reached := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch scenario {
 				case "http failure":
@@ -45,20 +44,11 @@ func TestFailedInstallPreservesExistingTools(t *testing.T) {
 				case "checksum mismatch":
 					fmt.Fprint(w, "wrong")
 				case "cancelled":
-					close(reached)
+					cancel()
 					<-r.Context().Done()
 				}
 			}))
 			defer server.Close()
-			if scenario == "cancelled" {
-				go func() {
-					select {
-					case <-reached:
-						cancel()
-					case <-ctx.Done():
-					}
-				}()
-			}
 			a := Asset{Name: "FFmpeg + ffprobe", URL: server.URL, Bytes: 5,
 				SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("right")))}
 			err := manager.install(ctx, server.Client(), []Asset{a}, func(Progress) {})
@@ -122,7 +112,7 @@ func TestExtractOnlyVerifiedRegularMembers(t *testing.T) {
 				t.Fatal(err)
 			}
 			stage := t.TempDir()
-			err := extract(context.Background(), Asset{Archive: "tar.gz", Files: []Member{member}}, &archive, stage, func(int64) {})
+			err := extract(t.Context(), Asset{Archive: "tar.gz", Files: []Member{member}}, &archive, stage, func(int64) {})
 			if (err == nil) != test.expect {
 				t.Fatalf("extract error = %v", err)
 			}

@@ -21,10 +21,6 @@ type FileRef struct {
 	Stamp           filesystem.Stamp
 }
 
-func reference(file fileindex.File) FileRef {
-	return FileRef{Path: file.Path, Directory: file.Directory, Stamp: file.Stamp}
-}
-
 type Decision string
 
 const (
@@ -143,7 +139,7 @@ func (r Request) plan(preview *Plan, decisions Decisions) (Plan, error) {
 	guards := newInputGuards()
 	for i, selection := range selected {
 		input, err := paths.Inspect(selection.Path, false)
-		guards.add(selection.Path, selection.Path, selection.Stamp, input)
+		guards.add(selection, input)
 		file := index[selection.Path]
 		entry := &entries[i]
 		entry.Selection = selection
@@ -165,7 +161,7 @@ func (r Request) plan(preview *Plan, decisions Decisions) (Plan, error) {
 				entry.Problem = "selected video does not match the input filter"
 			}
 		default:
-			entry.Input = reference(file)
+			entry.Input = FileRef{Path: file.Path, Directory: file.Directory, Stamp: file.Stamp}
 		}
 		if entry.Problem != "" {
 			continue

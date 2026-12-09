@@ -113,12 +113,13 @@ func TestSaveConfiguration(t *testing.T) {
 	next.WorkingDirs = []string{"media"}
 	next.Language = "zh"
 	next.Export.Name = "{filename}.{codec}.mp4"
+	next.Export.AddToWorkspace = false
 	saved, err := Save(before, next)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(saved.WorkingDirs, []string{dir}) || saved.Language != next.Language ||
-		saved.Export.Name != next.Export.Name || saved.FFmpegPath != before.FFmpegPath {
+		saved.Export.Name != next.Export.Name || saved.Export.AddToWorkspace || saved.FFmpegPath != before.FFmpegPath {
 		t.Fatalf("saved settings: %+v", saved)
 	}
 	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {
@@ -185,5 +186,33 @@ func TestSaveRejectsExternalChanges(t *testing.T) {
 				t.Fatalf("external configuration changed: %q, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestLinkedConfigCanBeReadButCannotBeReplaced(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "nabe.toml")
+	alias := filepath.Join(base, "linked.toml")
+	const contents = "language = 'en'\n"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	before, err := Load(base, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := before
+	next.Language = "zh"
+	if _, err := Save(before, next); err == nil {
+		t.Fatal("saving through a symbolic link should be refused")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != contents {
+		t.Fatalf("linked configuration was changed: %q, %v", data, err)
+	}
+	if target, err := os.Readlink(alias); err != nil || target != path {
+		t.Fatalf("configuration link was changed: %q, %v", target, err)
 	}
 }

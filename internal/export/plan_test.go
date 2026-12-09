@@ -49,9 +49,13 @@ func TestPlanUsesOnlyCurrentMatchingSelections(t *testing.T) {
 	if err := os.Rename(changed.Path+".incoming", changed.Path); err != nil {
 		t.Fatal(err)
 	}
-	r.Workspace.Files[4].Stamp = stamp(t, changed.Path)
-	r.Workspace.Files[4].ProbeStatus, r.Workspace.Files[4].Media = ok.ProbeStatus, ok.Media
-	r.Workspace.Files = append(r.Workspace.Files, writeIndexed(t, one, "newly-discovered.mkv"))
+	replacement := changed
+	replacement.Stamp, err = filesystem.ReadStamp(changed.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement.ProbeStatus, replacement.Media = ok.ProbeStatus, ok.Media
+	r.Workspace.Files = []fileindex.File{ok, cache, unselected, unknown, replacement, writeIndexed(t, one, "newly-discovered.mkv")}
 	final, err := r.Finalize(before, Decisions{})
 	if err != nil {
 		t.Fatal(err)
@@ -102,8 +106,8 @@ func TestExistingTargetDecisionsAndStalePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(result.Tasks) != 2 || result.Tasks[0].OutputPath != toA || result.Tasks[0].Decision != Replace ||
-		result.Tasks[0].Output.observed.Stamp != stamp(t, toA) || result.Tasks[1].OutputPath != filepath.Join(output, "b.av1 (1).mp4") ||
-		result.Tasks[1].Output.State != Missing || result.Tasks[1].Output.observed.Slot == "" || result.Tasks[1].Standard.observed.Stamp != stamp(t, toB) {
+		!sameTarget(result.Tasks[0].Output, preview.Entries[0].Standard) || result.Tasks[1].OutputPath != filepath.Join(output, "b.av1 (1).mp4") ||
+		result.Tasks[1].Output.State != Missing || result.Tasks[1].Output.observed.Slot == "" || !sameTarget(result.Tasks[1].Standard, preview.Entries[1].Standard) {
 		t.Fatalf("final targets: %+v", result)
 	}
 	assertContents(t, toA, "old a")
@@ -196,7 +200,11 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 				if err := os.Link(input.Path, out); err != nil {
 					t.Fatal(err)
 				}
-				input.Stamp = stamp(t, input.Path)
+				stamp, err := filesystem.ReadStamp(input.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input.Stamp = stamp
 			case "other selected input":
 				extra = append(extra, writeIndexed(t, root, "video.mp4"))
 				want = OtherInput
@@ -278,7 +286,11 @@ func TestUnsafeOutputAndNumberedOccupancy(t *testing.T) {
 				if err := os.Symlink(input.Path, target); err != nil {
 					t.Fatal(err)
 				}
-				earlier = stamp(t, input.Path)
+				stamp, err := filesystem.ReadStamp(input.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				earlier = stamp
 			case "dangling target":
 				if err := os.Symlink(filepath.Join(out, "missing.mp4"), target); err != nil {
 					t.Fatal(err)
@@ -332,8 +344,11 @@ func TestUnsafeOutputAndNumberedOccupancy(t *testing.T) {
 					t.Fatalf("unsafe target was bypassed: %+v", entry)
 				}
 			}
-			if earlier.Identity != "" && stamp(t, input.Path) != earlier {
-				t.Fatal("planning changed the input behind a symlink")
+			if earlier.Identity != "" {
+				stamp, err := filesystem.ReadStamp(input.Path)
+				if err != nil || stamp != earlier {
+					t.Fatalf("planning changed the input behind a symlink: %v", err)
+				}
 			}
 		})
 	}
@@ -361,20 +376,15 @@ func entryFor(t *testing.T, plan Plan, path string) Entry {
 	return Entry{}
 }
 
-func stamp(t *testing.T, path string) filesystem.Stamp {
-	t.Helper()
-	stamp, err := filesystem.ReadStamp(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stamp
-}
-
 func writeIndexed(t *testing.T, root, rel string) fileindex.File {
 	t.Helper()
 	file := indexed(root, rel)
 	writeFile(t, file.Path, "media")
-	file.Stamp, file.Confirmed = stamp(t, file.Path), true
+	stamp, err := filesystem.ReadStamp(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Stamp, file.Confirmed = stamp, true
 	return file
 }
 
@@ -475,27 +485,36 @@ func TestOrdinaryExportIgnoresPotentialXML(t *testing.T) {
 	}
 }
 
-func TestPreviewDetectsReplacedOutputDirectory(t *testing.T) {
-	base := t.TempDir()
-	root, out := filepath.Join(base, "input"), filepath.Join(base, "out")
-	video := writeIndexed(t, root, "movie.mkv")
-	if err := os.Mkdir(out, 0700); err != nil {
-		t.Fatal(err)
-	}
-	r := testRequest([]string{root}, []fileindex.File{video}, video)
-	r.Options.Directory = out
-	preview, err := r.Preview()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(out, filepath.Join(base, "old-out")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(out, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if final, err := r.Finalize(preview, Decisions{}); err != nil || len(final.Tasks) != 0 ||
-		!strings.Contains(final.Entries[0].Problem, "changed since preview") {
-		t.Fatalf("review carried over to a replacement directory: %+v", final)
+func TestPreviewDetectsOutputDirectoryChanges(t *testing.T) {
+	for _, scenario := range []string{"directory replaced", "missing directory created"} {
+		t.Run(scenario, func(t *testing.T) {
+			base := t.TempDir()
+			root, out := filepath.Join(base, "input"), filepath.Join(base, "out")
+			video := writeIndexed(t, root, "movie.mkv")
+			if scenario == "directory replaced" {
+				if err := os.Mkdir(out, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			r := testRequest([]string{root}, []fileindex.File{video}, video)
+			r.Options.Directory = out
+			preview, err := r.Preview()
+			if err != nil || len(preview.Entries) != 1 || preview.Entries[0].Decision != Create {
+				t.Fatalf("expected a new output at preview: %+v, %v", preview, err)
+			}
+			if scenario == "directory replaced" {
+				if err := os.Rename(out, filepath.Join(base, "old-out")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(out, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if final, err := r.Finalize(preview, Decisions{}); err != nil || len(final.Tasks) != 0 ||
+				!strings.Contains(final.Entries[0].Problem, "changed since preview") {
+				t.Fatalf("review carried over to a new directory: %+v, %v", final, err)
+			}
+		})
 	}
 }
