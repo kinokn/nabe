@@ -1,4 +1,5 @@
 # Relative paths are resolved from the application directory.
+# Saving settings rewrites TOML formatting and removes comments.
 working_dirs = [] # Nabe scans these directories recursively, in the workspace order shown here.
 
 tool_dir = "bin" # Tool search directory. Optional per-tool paths take precedence.
@@ -8,3 +9,16 @@ danmaku_factory_path = ""
 database_file = "data/nabe.db"
 language = "en" # en or zh
 theme_file = "" # Optional JSON palette override.
+
+target_codec = "av1" # av1, hevc (H.265) or h264 (H.264).
+
+[input_filter]
+include = [] # Filename globs, case-insensitive. An empty list includes all candidate videos.
+exclude = [] # Filename globs that take precedence over include.
+codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
+
+[export]
+directory = "" # Empty exports beside each input. Other values are paths.
+name = "{name}.{codec}.mp4" # Variables: {name}, {ext}, {filename}, {codec}.
+structure = "preserve" # preserve or flat. Ignored when directory is empty.
+add_to_workspace = true # Offer to register external output directories on confirmation.

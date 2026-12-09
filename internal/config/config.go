@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"nabe/configs"
+	"nabe/internal/export"
 	"nabe/internal/filesystem"
 
 	"github.com/pelletier/go-toml/v2"
@@ -21,6 +22,10 @@ type Settings struct {
 	DatabaseFile       string   `toml:"database_file"`
 	Language           string   `toml:"language"`
 	ThemeFile          string   `toml:"theme_file"`
+
+	InputFilter export.InputFilter `toml:"input_filter"`
+	TargetCodec export.Codec       `toml:"target_codec"`
+	Export      export.Settings    `toml:"export"`
 
 	Base string `toml:"-"`
 }
@@ -72,6 +77,22 @@ func decode(base, path string, data []byte) (Settings, error) {
 	if c.Language != "en" && c.Language != "zh" {
 		return c, fmt.Errorf("%s: language must be en or zh", path)
 	}
+	if c.Export.Directory != "" {
+		if filepath.VolumeName(c.Export.Directory) != "" && !filepath.IsAbs(c.Export.Directory) {
+			return c, fmt.Errorf("%s: export.directory must not be drive-relative", path)
+		}
+		absolute, err := filepath.Abs(layout.Path(c.Export.Directory))
+		if err != nil {
+			return c, fmt.Errorf("%s: export.directory: %w", path, err)
+		}
+		c.Export.Directory = absolute
+	}
+	if _, err := c.InputFilter.Compile(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.ExportOptions().Validate(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
 	return c, nil
 }
 
@@ -79,4 +100,8 @@ func (c Settings) Layout() Layout { return Layout(c.Base) }
 
 func (c Settings) ToolOverrides() map[string]string {
 	return map[string]string{"ffmpeg": c.FFmpegPath, "ffprobe": c.FFprobePath, "DanmakuFactory": c.DanmakuFactoryPath}
+}
+
+func (c Settings) ExportOptions() export.Options {
+	return export.Options{Settings: c.Export, Codec: c.TargetCodec}
 }

@@ -1,6 +1,6 @@
 # Nabe
 
-Nabe 是键盘操作的视频文件工具。v0.2.0 的 Phase 2A 将多个工作目录呈现在同一棵只读文件树中。Nabe 递归发现视频和 XML，并用 SQLite 缓存文件属性与媒体元数据。压制与清理将在后续阶段重新接入。
+Nabe 是键盘操作的视频文件工具。v0.2.0 将多个工作目录呈现在同一棵只读文件树中。Nabe 递归发现视频和 XML，并用 SQLite 缓存文件属性与媒体元数据。Phase 2B 已实现输入筛选、文件关联及导出计划核心逻辑。实际压制、交互式导出和清理将在后续阶段接入。
 
 ## 快速开始
 
@@ -21,6 +21,6 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 - 按 `/` 按路径搜索，按 `r` 刷新，按 `?` 查看快捷键。
 - 按 `s` 打开设置，再选择媒体工具向导管理 ffprobe。也可用 `./nabe setup` 打开向导，或用 `./nabe --help` 查看命令行参数。
 
-从 Phase 1 升级时，按 `conf/nabe.example.toml` 将 `working_dir` 替换为有序的 `working_dirs` 数组，原 SQLite v3 索引可继续使用。更旧的 SQLite 格式可在 `database_file` 指定新的索引路径。索引重建只读取媒体目录。
+从 Phase 1 升级时，按 `conf/nabe.example.toml` 将 `working_dir` 替换为有序的 `working_dirs` 数组，原 SQLite v3 索引可继续使用。更旧的 SQLite 格式可在 `database_file` 指定新的索引路径。索引重建只读取媒体目录。配置文件的保存会重新排版，手写注释可能被移除。
 
 [v0.2.0 Roadmap](docs/roadmap.md) · [开发与测试](docs/development.md) · [发行与分发](docs/distribution.md) · [第三方声明](licenses/THIRD_PARTY_NOTICES.md)

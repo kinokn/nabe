@@ -78,7 +78,7 @@ a Windows build. [Tagged module](https://pkg.go.dev/github.com/mattn/go-localere
 | `github.com/xo/terminfo` | `v0.0.0-20220910002029-abceb7e1c41e` | MIT | Linux, Windows |
 | `golang.org/x/exp` | `v0.0.0-20250620022241-b7579e27df2b` | BSD-3-Clause | Linux, Windows |
 | `golang.org/x/sys` | `v0.38.0` | BSD-3-Clause | Linux, Windows |
-| `golang.org/x/text` | `v0.3.8` | BSD-3-Clause | Windows |
+| `golang.org/x/text` | `v0.3.8` | BSD-3-Clause | Linux, Windows |
 | `modernc.org/libc` | `v1.66.10` | BSD-3-Clause, plus bundled musl and netdb notices | Linux, Windows |
 | `modernc.org/mathutil` | `v1.7.1` | BSD-3-Clause | Linux, Windows |
 | `modernc.org/memory` | `v1.11.0` | BSD-3-Clause, including Go and mmap notices | Linux, Windows |

@@ -1,27 +1,28 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"nabe/internal/filesystem"
 
 	"github.com/pelletier/go-toml/v2"
-	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-// Save updates the settings exposed in the TUI while preserving the rest of the
-// user's configuration, including comments, relative paths and advanced options.
+// Save merges settings changed by the caller with the last valid on-disk
+// settings. The TOML file is reformatted when there is a change to write.
 func Save(path string, before, next Settings) error {
 	if err := filesystem.CheckPath(path); err != nil {
 		return err
 	}
 	info, err := filesystem.Regular(path)
+	if err != nil {
+		return err
+	}
+	stamp, err := filesystem.Fingerprint(path, info)
 	if err != nil {
 		return err
 	}
@@ -33,72 +34,27 @@ func Save(path string, before, next Settings) error {
 	if err != nil {
 		return err
 	}
-	changes := make(map[string]any)
-	if !slices.Equal(before.WorkingDirs, next.WorkingDirs) {
-		if !slices.Equal(before.WorkingDirs, current.WorkingDirs) && !slices.Equal(next.WorkingDirs, current.WorkingDirs) {
-			return fmt.Errorf("setting working_dirs changed on disk")
-		}
-		changes["working_dirs"] = append([]string{}, next.WorkingDirs...)
+	updated := current
+	merge := settingsMerge{}
+	currentText, beforeText, nextText, mergedText := textSettings(&current), textSettings(&before), textSettings(&next), textSettings(&updated)
+	for i, setting := range currentText {
+		mergeSetting(&merge, setting.key, mergedText[i].value, *setting.value, *beforeText[i].value, *nextText[i].value, equal[string])
 	}
-	if before.Language != next.Language {
-		if before.Language != current.Language && next.Language != current.Language {
-			return fmt.Errorf("setting language changed on disk")
-		}
-		changes["language"] = next.Language
+	mergeSetting(&merge, "working_dirs", &updated.WorkingDirs, current.WorkingDirs, before.WorkingDirs, next.WorkingDirs, slices.Equal)
+	mergeSetting(&merge, "target_codec", &updated.TargetCodec, current.TargetCodec, before.TargetCodec, next.TargetCodec, equal)
+	mergeSetting(&merge, "input_filter.include", &updated.InputFilter.Include, current.InputFilter.Include, before.InputFilter.Include, next.InputFilter.Include, slices.Equal)
+	mergeSetting(&merge, "input_filter.exclude", &updated.InputFilter.Exclude, current.InputFilter.Exclude, before.InputFilter.Exclude, next.InputFilter.Exclude, slices.Equal)
+	mergeSetting(&merge, "input_filter.codec", &updated.InputFilter.Codec, current.InputFilter.Codec, before.InputFilter.Codec, next.InputFilter.Codec, slices.Equal)
+	mergeSetting(&merge, "export.structure", &updated.Export.Structure, current.Export.Structure, before.Export.Structure, next.Export.Structure, equal)
+	mergeSetting(&merge, "export.add_to_workspace", &updated.Export.AddToWorkspace, current.Export.AddToWorkspace, before.Export.AddToWorkspace, next.Export.AddToWorkspace, equal)
+	if merge.err != nil || !merge.changed {
+		return merge.err
 	}
-	if len(changes) == 0 {
-		return nil
-	}
-	encoded := make(map[string]string, len(changes))
-	for key, change := range changes {
-		data, err := toml.Marshal(map[string]any{key: change})
-		if err != nil {
-			return err
-		}
-		_, encoded[key], _ = strings.Cut(strings.TrimSpace(string(data)), " = ")
-	}
-	var parser unstable.Parser
-	parser.Reset(data)
-	var updated bytes.Buffer
-	offset := 0
-	for parser.NextExpression() {
-		node := parser.Expression()
-		if node.Kind != unstable.KeyValue {
-			return fmt.Errorf("expected flat configuration")
-		}
-		keys := node.Key()
-		keys.Next()
-		keyNode := keys.Node()
-		key := string(keyNode.Data)
-		value, changed := encoded[key]
-		if !changed {
-			continue
-		}
-		raw := node.Value().Raw
-		if node.Value().Kind == unstable.Array {
-			raw, err = arrayRange(data, keyNode.Raw, node.Value())
-			if err != nil {
-				return err
-			}
-		}
-		updated.Write(data[offset:raw.Offset])
-		updated.WriteString(value)
-		offset = int(raw.Offset + raw.Length)
-		delete(encoded, key)
-	}
-	if err := parser.Error(); err != nil {
+	encoded, err := toml.Marshal(updated)
+	if err != nil {
 		return err
 	}
-	updated.Write(data[offset:])
-	if updated.Len() > 0 && updated.Bytes()[updated.Len()-1] != '\n' {
-		updated.WriteByte('\n')
-	}
-	for _, key := range []string{"working_dirs", "language"} {
-		if value, ok := encoded[key]; ok {
-			fmt.Fprintf(&updated, "%s = %s\n", key, value)
-		}
-	}
-	if _, err := decode(before.Base, path, updated.Bytes()); err != nil {
+	if _, err := decode(before.Base, path, encoded); err != nil {
 		return err
 	}
 	staged, err := os.CreateTemp(filepath.Dir(path), ".nabe-config-*")
@@ -106,46 +62,54 @@ func Save(path string, before, next Settings) error {
 		return err
 	}
 	defer os.Remove(staged.Name())
-	_, writeErr := staged.Write(updated.Bytes())
+	_, writeErr := staged.Write(encoded)
 	if err := errors.Join(writeErr, staged.Chmod(info.Mode().Perm()), staged.Sync(), staged.Close()); err != nil {
 		return err
 	}
-	if err := filesystem.Unchanged(path, info); err != nil {
+	latest, err := filesystem.ReadStamp(path)
+	if err != nil {
 		return err
+	}
+	if latest != stamp {
+		return fmt.Errorf("configuration changed while saving: %s", path)
 	}
 	return os.Rename(staged.Name(), path)
 }
 
-// The TOML parser reports the string ranges inside an array but not the range
-// of the enclosing value. Use the last string to skip any brackets in paths.
-func arrayRange(data []byte, key unstable.Range, array *unstable.Node) (unstable.Range, error) {
-	afterKey := int(key.Offset + key.Length)
-	open := bytes.IndexByte(data[afterKey:], '[')
-	if open < 0 {
-		return unstable.Range{}, fmt.Errorf("cannot locate working_dirs array")
+type textSetting struct {
+	key   string
+	value *string
+}
+
+func textSettings(c *Settings) []textSetting {
+	return []textSetting{
+		{"tool_dir", &c.Tools},
+		{"ffmpeg_path", &c.FFmpegPath},
+		{"ffprobe_path", &c.FFprobePath},
+		{"danmaku_factory_path", &c.DanmakuFactoryPath},
+		{"database_file", &c.DatabaseFile},
+		{"language", &c.Language},
+		{"theme_file", &c.ThemeFile},
+		{"export.directory", &c.Export.Directory},
+		{"export.name", &c.Export.Name},
 	}
-	start := afterKey + open
-	end := start + 1
-	children := array.Children()
-	for children.Next() {
-		raw := children.Node().Raw
-		end = int(raw.Offset + raw.Length)
+}
+
+type settingsMerge struct {
+	changed bool
+	err     error
+}
+
+func equal[T comparable](a, b T) bool { return a == b }
+
+func mergeSetting[T any](m *settingsMerge, key string, merged *T, current, before, next T, same func(T, T) bool) {
+	if m.err != nil || same(before, next) || same(current, next) {
+		return
 	}
-	for end < len(data) {
-		switch data[end] {
-		case ']':
-			return unstable.Range{Offset: uint32(start), Length: uint32(end + 1 - start)}, nil
-		case '#':
-			line := bytes.IndexByte(data[end:], '\n')
-			if line < 0 {
-				return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
-			}
-			end += line
-		case ' ', '\t', '\r', '\n', ',':
-			end++
-		default:
-			return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
-		}
+	if !same(current, before) {
+		m.err = fmt.Errorf("setting %s changed on disk", key)
+		return
 	}
-	return unstable.Range{}, fmt.Errorf("cannot locate the end of working_dirs")
+	*merged = next
+	m.changed = true
 }
