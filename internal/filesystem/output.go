@@ -26,8 +26,13 @@ type OutputPath struct {
 // OutputPaths memoizes directory observations for a single planning pass.
 // Use a fresh value to verify observations made in an earlier pass.
 type OutputPaths struct {
-	directories map[string]outputDirectory
-	writable    map[string]Mounts
+	directories  map[string]outputDirectory
+	destinations map[string]outputAccess
+}
+
+type outputAccess struct {
+	mounts   Mounts
+	writable bool
 }
 
 type outputDirectory struct {
@@ -72,7 +77,7 @@ func (n outputNames) validate(name string) error {
 	return nil
 }
 
-func (p *OutputPaths) Inspect(path string, write bool) (OutputPath, error) {
+func (p *OutputPaths) Inspect(path string) (OutputPath, error) {
 	if err := ValidateAbsolutePath(path); err != nil {
 		return OutputPath{}, fmt.Errorf("%w: %w", ErrUnsafeOutput, err)
 	}
@@ -85,18 +90,14 @@ func (p *OutputPaths) Inspect(path string, write bool) (OutputPath, error) {
 		return OutputPath{}, fmt.Errorf("%w: %w", ErrUnsafeOutput, err)
 	}
 	out := OutputPath{Slot: parent.rules.slot(parent.slot, name), ParentSlots: parent.missing}
-	if write {
-		out.Mounts, err = p.checkWritable(parent.existing)
-		if err != nil {
-			return out, err
-		}
-	}
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return out, nil
 	case err != nil:
 		return out, outputPathError(err)
+	case len(out.ParentSlots) != 0:
+		return out, fmt.Errorf("directory appeared during planning: %s", filepath.Dir(path))
 	case !info.Mode().IsRegular():
 		out.Exists = true
 		return out, fmt.Errorf("%w: expected a regular file at %s", ErrUnsafeOutput, path)
@@ -106,22 +107,33 @@ func (p *OutputPaths) Inspect(path string, write bool) (OutputPath, error) {
 	return out, err
 }
 
-func (p *OutputPaths) checkWritable(path string) (Mounts, error) {
-	if observed, ok := p.writable[path]; ok {
-		return observed, nil
+// InspectTarget adds evidence for destinations. Preview captures the mount of
+// an existing target so later overwrite approval cannot cross a remount.
+func (p *OutputPaths) InspectTarget(path string, write bool) (OutputPath, error) {
+	out, err := p.Inspect(path)
+	if err != nil || !write && !out.Exists {
+		return out, err
 	}
-	if err := DirectoryAccess(path, false); err != nil {
-		return Mounts{}, err
+	parent := p.directories[filepath.Dir(path)].existing
+	observed, cached := p.destinations[parent]
+	if !cached {
+		observed.mounts, err = InspectMounts(parent)
+		if err != nil {
+			return out, err
+		}
 	}
-	mounts, err := InspectMounts(path)
-	if err != nil {
-		return Mounts{}, err
+	if write && !observed.writable {
+		if err := DirectoryAccess(parent, false); err != nil {
+			return out, err
+		}
+		observed.writable = true
 	}
-	if p.writable == nil {
-		p.writable = make(map[string]Mounts)
+	if p.destinations == nil {
+		p.destinations = make(map[string]outputAccess)
 	}
-	p.writable[path] = mounts
-	return mounts, nil
+	p.destinations[parent] = observed
+	out.Mounts = observed.mounts
+	return out, nil
 }
 
 func (p *OutputPaths) directory(path string) (outputDirectory, error) {
