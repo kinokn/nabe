@@ -1,12 +1,11 @@
 package config
 
 import (
-	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 
 	"nabe/internal/filesystem"
@@ -20,23 +19,6 @@ func Save(before, next Settings) (Settings, error) {
 	path := before.path
 	if path == "" {
 		return Settings{}, errors.New("load the configuration before saving")
-	}
-	lock, err := filesystem.LockBatch(before.Layout().Temp())
-	if err != nil {
-		return Settings{}, err
-	}
-	defer lock.Close()
-
-	conflict := fmt.Errorf("reload or restart: configuration changed on disk: %s", path)
-	stamp, err := filesystem.ReadStamp(path)
-	if err != nil {
-		return Settings{}, errors.Join(conflict, err)
-	}
-	if stamp != before.stamp {
-		return Settings{}, conflict
-	}
-	if reflect.DeepEqual(before, next) {
-		return before, nil
 	}
 	encoded, err := toml.Marshal(next)
 	if err != nil {
@@ -53,9 +35,20 @@ func Save(before, next Settings) (Settings, error) {
 			}
 		}
 	}
+	conflict := fmt.Errorf("reload or restart: configuration changed or is unavailable: %s", path)
+	if err := filesystem.CheckPath(path); err != nil {
+		return Settings{}, errors.Join(conflict, err)
+	}
 	info, err := filesystem.Regular(path)
 	if err != nil {
 		return Settings{}, errors.Join(conflict, err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return Settings{}, errors.Join(conflict, err)
+	}
+	if sha256.Sum256(current) != before.version {
+		return Settings{}, conflict
 	}
 	staged, err := os.CreateTemp(filepath.Dir(path), ".nabe-config-*")
 	if err != nil {
@@ -66,47 +59,9 @@ func Save(before, next Settings) (Settings, error) {
 	if err := errors.Join(writeErr, staged.Chmod(info.Mode().Perm()), staged.Sync(), staged.Close()); err != nil {
 		return Settings{}, err
 	}
-	replacement, err := filesystem.ReadStamp(staged.Name())
-	if err != nil {
-		return Settings{}, err
-	}
-	latest, err := filesystem.ReadStamp(path)
-	if err != nil {
-		return Settings{}, errors.Join(conflict, err)
-	}
-	if latest != stamp {
-		return Settings{}, conflict
-	}
 	if err := os.Rename(staged.Name(), path); err != nil {
 		return Settings{}, err
 	}
-	// Rename can change ctime. Record the new stamp only for the file we wrote.
-	data, published, err := readConfig(path)
-	if err != nil {
-		return Settings{}, errors.Join(conflict, err)
-	}
-	if published.Identity != replacement.Identity || !bytes.Equal(data, encoded) {
-		return Settings{}, conflict
-	}
-	saved.path, saved.stamp = path, published
+	saved.path, saved.version = path, sha256.Sum256(encoded)
 	return saved, nil
-}
-
-func readConfig(path string) ([]byte, filesystem.Stamp, error) {
-	stamp, err := filesystem.ReadStamp(path)
-	if err != nil {
-		return nil, filesystem.Stamp{}, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, filesystem.Stamp{}, err
-	}
-	latest, err := filesystem.ReadStamp(path)
-	if err != nil {
-		return nil, filesystem.Stamp{}, err
-	}
-	if latest != stamp {
-		return nil, filesystem.Stamp{}, fmt.Errorf("configuration changed while reading: %s", path)
-	}
-	return data, stamp, nil
 }

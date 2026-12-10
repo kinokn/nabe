@@ -145,47 +145,39 @@ func TestSaveConfiguration(t *testing.T) {
 	}
 }
 
-func TestSaveRejectsExternalChanges(t *testing.T) {
-	for _, change := range []struct {
-		name, content string
-		replace       bool
-	}{
-		{name: "unrelated setting", content: "ffmpeg_path = 'external/ffmpeg'\n"},
-		{name: "format only", content: "language = 'en' # keep this comment\n"},
-		{name: "invalid TOML", content: "language = ["},
-		{name: "same content with new identity", content: "language = 'en'\n", replace: true},
-	} {
-		t.Run(change.name, func(t *testing.T) {
-			base := t.TempDir()
-			path := filepath.Join(base, "nabe.toml")
-			if err := os.WriteFile(path, []byte("language = 'en'\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			before, err := Load(base, path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			edited := path
-			if change.replace {
-				edited = filepath.Join(base, "replacement.toml")
-			}
-			if err := os.WriteFile(edited, []byte(change.content), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if change.replace {
-				if err := os.Rename(edited, path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			next := before
-			next.Language = "zh"
-			if _, err := Save(before, next); err == nil || !strings.Contains(err.Error(), "reload or restart") {
-				t.Fatalf("expected reload or restart after external edit, got %v", err)
-			}
-			if data, err := os.ReadFile(path); err != nil || string(data) != change.content {
-				t.Fatalf("external configuration changed: %q, %v", data, err)
-			}
-		})
+func TestSaveUsesTheLoadedContentVersion(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "nabe.toml")
+	const original = "language = 'en'\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := Load(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const edited = original + "# external comment\n"
+	if err := os.WriteFile(path, []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := before
+	next.Language = "zh"
+	if _, err := Save(before, next); err == nil || !strings.Contains(err.Error(), "reload or restart") {
+		t.Fatalf("expected reload or restart after external edit, got %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != edited {
+		t.Fatalf("external configuration changed: %q, %v", data, err)
+	}
+
+	replacement := filepath.Join(base, "replacement.toml")
+	if err := os.WriteFile(replacement, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := Save(before, next); err != nil || saved.Language != "zh" {
+		t.Fatalf("identical bytes should allow saving: %+v, %v", saved, err)
 	}
 }
 

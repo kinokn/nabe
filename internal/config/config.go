@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"nabe/configs"
@@ -27,9 +29,9 @@ type Settings struct {
 	TargetCodec media.VideoCodec   `toml:"target_codec"`
 	Export      ExportSettings     `toml:"export"`
 
-	Base  string `toml:"-"`
-	path  string
-	stamp filesystem.Stamp
+	Base    string `toml:"-"`
+	path    string
+	version [sha256.Size]byte
 }
 
 type ExportSettings struct {
@@ -48,12 +50,15 @@ func Load(base, path string) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	data, stamp, err := readConfig(resolved)
+	if _, err := filesystem.Regular(resolved); err != nil {
+		return Settings{}, err
+	}
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return Settings{}, err
 	}
 	c, err := decode(base, path, data)
-	c.path, c.stamp = path, stamp
+	c.path, c.version = path, sha256.Sum256(data)
 	return c, err
 }
 
