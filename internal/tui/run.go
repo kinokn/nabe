@@ -54,8 +54,9 @@ func Run(options Options) error {
 		m.cancelDependencies()
 	}
 	m.cancelScans()
-	for _, done := range m.scanTails {
-		<-done
+	for _, scan := range m.scans {
+		for range scan.events {
+		}
 	}
 	return err
 }

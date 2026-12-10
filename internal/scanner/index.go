@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
-	"sync"
+	"path/filepath"
 
 	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
@@ -28,188 +29,175 @@ func NewIndex(db *store.Store) *Index {
 	return &Index{db: db, slots: make(chan struct{}, probeConcurrency)}
 }
 
-// Updates run serially: cache, verified discovery, then each saved probe.
-// Callback maps belong to the recipient. Media metadata is shared read-only.
+// Updates run serially. Callback maps belong to the recipient and media
+// metadata is shared read-only. Only a completed scan replaces the cache.
 type Updates struct {
 	Cached     func(map[string]fileindex.File)
 	Discovered func(map[string]fileindex.File, []string)
 	Probed     func(fileindex.File)
 }
 
-func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Updates) (map[string]fileindex.File, error) {
+func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Updates) error {
 	old, err := i.db.Load(ctx, directory)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if updates.Cached != nil {
 		updates.Cached(maps.Clone(old.Files))
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := filesystem.CheckDirectory(directory); err != nil {
-		return nil, err
+		return err
 	}
 	root, err := os.Lstat(directory)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !root.IsDir() {
-		return nil, fmt.Errorf("not a directory: %s", directory)
+		return fmt.Errorf("not a directory: %s", directory)
 	}
 	mounts, err := filesystem.InspectMounts(directory)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if old.Volume != "" && old.Volume != mounts.Stable {
-		return nil, ErrVolumeChanged
+		return ErrVolumeChanged
 	}
 
-	w := walk{root: directory, start: root, mounts: mounts}
 	found := make(map[string]fileindex.File, len(old.Files))
-	if err := w.discover(ctx, func(f fileindex.File) {
-		if cached, ok := old.Files[f.RelativePath]; ok && cached.Kind == f.Kind && cached.Stamp == f.Stamp {
-			f.ProbeStatus, f.Media, f.ProbeError = cached.ProbeStatus, cached.Media, cached.ProbeError
+	var folders []string
+	err = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		found[f.RelativePath] = f
-	}); err != nil {
-		return nil, err
-	}
-	if err := w.verify(ctx, found); err != nil {
-		return nil, err
-	}
-	// An empty first scan cannot establish that the intended filesystem is mounted.
-	empty := len(found) == 0 && old.Revision == 0
-	var revision int64
-	if !empty {
-		revision, err = i.db.SaveDiscovery(ctx, directory, mounts.Stable, old, found)
 		if err != nil {
-			return nil, err
+			if path != directory && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
+		if path == directory {
+			if !entry.IsDir() {
+				return fmt.Errorf("working directory changed during scan: %s", directory)
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			folders = append(folders, path)
+			return nil
+		}
+		kind := fileindex.KindOf(path)
+		if kind == "" || !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		stamp, err := filesystem.Fingerprint(path, info)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesystem.ErrFileChanged) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return err
+		}
+		key := filepath.ToSlash(relative)
+		file := fileindex.File{
+			Path: path, Directory: directory, RelativePath: key, Kind: kind, Stamp: stamp, Confirmed: true,
+		}
+		if cached, ok := old.Files[key]; ok && cached.Stamp == stamp {
+			file.Media, file.ProbeError = cached.Media, cached.ProbeError
+		}
+		found[key] = file
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if updates.Discovered != nil {
-		folders := make([]string, 0, len(w.dirs)-1)
-		for path := range w.dirs {
-			if path != directory {
-				folders = append(folders, path)
-			}
-		}
 		updates.Discovered(maps.Clone(found), folders)
 	}
-	if empty {
-		return found, nil
-	}
 
-	// A missing executable leaves new files pending and keeps cached results.
 	if tool != "" {
-		tool, err = exec.LookPath(tool)
-		if err == nil {
-			if err := i.probeFiles(ctx, directory, tool, revision, found, updates.Probed); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if err := w.verify(ctx, found); err != nil {
-		return nil, err
-	}
-	// Keep unobserved entries if any phase is cancelled or the filesystem
-	// cannot be verified. Discovery and completed probe updates can be reused.
-	if err := i.db.Prune(ctx, directory, revision, old, found); err != nil {
-		return nil, err
-	}
-	return found, nil
-}
-
-func (i *Index) probeFiles(ctx context.Context, directory, tool string, revision int64,
-	found map[string]fileindex.File, publish func(fileindex.File)) error {
-	var pending []fileindex.File
-	for _, file := range found {
-		if file.Kind == fileindex.Video && file.Media == nil {
-			pending = append(pending, file)
-		}
-	}
-
-	if len(pending) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan fileindex.File)
-	var workers sync.WaitGroup
-	count := min(probeConcurrency, len(pending))
-	workers.Add(count)
-	for worker := range count {
-		go func() {
-			defer workers.Done()
-			for idx := worker; idx < len(pending) && ctx.Err() == nil; idx += count {
-				file := i.probeFile(ctx, tool, pending[idx])
-				select {
-				case results <- file:
-				case <-ctx.Done():
-					return
+		if executable, err := exec.LookPath(tool); err == nil {
+			for key, file := range found {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if file.Kind == fileindex.Video && file.Media == nil {
+					file = i.probeFile(ctx, executable, file)
+					found[key] = file
+					if updates.Probed != nil && ctx.Err() == nil {
+						updates.Probed(file)
+					}
 				}
 			}
-		}()
+		}
 	}
-	go func() {
-		workers.Wait()
-		close(results)
-	}()
 
-	var firstErr error
-	for file := range results {
-		if firstErr != nil || ctx.Err() != nil {
-			continue
-		}
-		if err := i.db.SaveProbe(ctx, directory, revision, file); err != nil {
-			firstErr = err
-			cancel()
-			continue
-		}
-		found[file.RelativePath] = file
-		if publish != nil {
-			publish(file)
-		}
+	// A failed walk, cancellation, or a changed root/mount must not replace the
+	// last usable snapshot. Changes to ordinary entries can wait for a refresh.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if firstErr != nil {
-		return firstErr
+	current, err := os.Lstat(directory)
+	if err != nil {
+		return err
 	}
-	return ctx.Err()
+	if !current.IsDir() || !os.SameFile(root, current) {
+		return fmt.Errorf("working directory changed during scan: %s", directory)
+	}
+	latest, err := filesystem.InspectMounts(directory)
+	if err != nil {
+		return err
+	}
+	if latest != mounts {
+		return ErrVolumeChanged
+	}
+	// An empty first scan cannot establish that this is the intended volume.
+	if len(found) == 0 && old.Volume == "" {
+		return nil
+	}
+	return i.db.Save(ctx, directory, store.Snapshot{Volume: mounts.Stable, Files: found})
 }
 
-func (i *Index) probeFile(ctx context.Context, tool string, f fileindex.File) fileindex.File {
+func (i *Index) probeFile(ctx context.Context, tool string, file fileindex.File) fileindex.File {
 	select {
 	case i.slots <- struct{}{}:
 		defer func() { <-i.slots }()
 	case <-ctx.Done():
-		return f
+		return file
 	}
-	matches := func() bool {
-		stamp, err := filesystem.ReadStamp(f.Path)
-		return err == nil && stamp == f.Stamp
+	file.ProbeError = ""
+	before, err := filesystem.ReadStamp(file.Path)
+	if err != nil || before != file.Stamp {
+		file.Confirmed = false
+		return file
 	}
-	// Keep the discovery fingerprint if the file changes or cannot be rechecked.
-	// The next walk can confirm the new attributes; other probes can continue.
-	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Pending, nil, ""
-	if !matches() {
-		f.Confirmed = false
-		return f
-	}
-	info, err := media.Probe(ctx, tool, f.Path)
+	info, probeErr := media.Probe(ctx, tool, file.Path)
 	if ctx.Err() != nil {
-		return f
+		return file
 	}
-	if !matches() {
-		f.Confirmed = false
-		return f
+	after, err := filesystem.ReadStamp(file.Path)
+	switch {
+	case err != nil || after != before:
+		file.Confirmed = false
+	case probeErr != nil:
+		file.ProbeError = probeErr.Error()
+	default:
+		file.Media = &info
 	}
-	f.ProbeStatus, f.Media, f.ProbeError = fileindex.Ready, &info, ""
-	if err != nil {
-		f.ProbeStatus, f.Media, f.ProbeError = fileindex.Failed, nil, err.Error()
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) && errors.Is(err, os.ErrNotExist) {
-			f.ProbeStatus, f.ProbeError = fileindex.Pending, ""
-		}
-	}
-	return f
+	return file
 }

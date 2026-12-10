@@ -138,7 +138,7 @@ func (m *model) probeLabel(f fileindex.File) string {
 	if f.Kind == fileindex.XML {
 		return "XML"
 	}
-	return m.text("probe." + string(f.ProbeStatus))
+	return m.text("probe." + string(f.ProbeStatus()))
 }
 
 func (m *model) treeLines(width int) []string {
@@ -164,7 +164,7 @@ func (m *model) treeLines(width int) []string {
 				name = m.text("paths.workspace")
 			} else if r.node.scanErr != nil {
 				label = m.text("status.directory_scan_failed")
-			} else if dir := m.directories[r.node.path]; dir != nil && dir.scan != nil {
+			} else if scan := m.scans[r.node.path]; scan != nil && !scan.canceled {
 				label = m.text("status.directory_scanning")
 			}
 			open := m.expanded[r.node.path]

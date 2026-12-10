@@ -150,7 +150,7 @@ smoke() {
         fi
         printf 'working_dirs = [\n    "input",\n    "other",\n]\n' > "$sample/conf/nabe.toml"
         env -i PATH= "$sample/nabe" --check
-        [[ -s "$sample/data/nabe.db" ]]
+        [[ -s "$sample/data/nabe-index.db" ]]
     )
     printf 'Portable smoke test passed (%s).\n' "$bundle"
 }

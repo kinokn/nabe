@@ -6,7 +6,7 @@ tool_dir = "bin" # Tool search directory. Optional per-tool paths take precedenc
 ffprobe_path = "" # Optional. Basic file discovery works without ffprobe.
 ffmpeg_path = ""
 danmaku_factory_path = ""
-database_file = "data/nabe.db"
+database_file = "data/nabe-index.db"
 language = "en" # en or zh
 theme_file = "" # Optional JSON palette override.
 

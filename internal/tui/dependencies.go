@@ -42,14 +42,6 @@ func (m *model) applyDependencies(report deps.Report) tea.Cmd {
 	if m.scanner == nil || !after.Ready || before.Ready && before.Path == after.Path {
 		return nil
 	}
-	var commands []tea.Cmd
-	for _, path := range m.config.WorkingDirs {
-		if dir := m.directories[path]; dir.scan != nil {
-			dir.rescan = true
-		} else {
-			commands = append(commands, m.startScan(path))
-		}
-	}
-	m.rebuildTree()
-	return tea.Batch(commands...)
+	// A busy directory will pick up the new probe when its scan finishes.
+	return m.refreshAll()
 }

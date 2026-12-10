@@ -20,33 +20,32 @@ func TestInputFilter(t *testing.T) {
 		return &media.Info{Streams: []media.Stream{{Type: "audio", Codec: "aac"}, {Type: "video", Codec: codec}, {Type: "video", Codec: "av1"}}}
 	}
 	for _, test := range []struct {
-		name   string
-		status fileindex.ProbeStatus
-		media  *media.Info
-		match  MatchStatus
+		name       string
+		probeError string
+		media      *media.Info
+		match      MatchStatus
 	}{
-		{"record.flv", fileindex.Pending, nil, Waiting},
-		{"éP01.MKV", fileindex.Ready, info("H264"), Matched},
-		{"πος.webm", fileindex.Ready, info("av1"), Matched},
-		{"EP01.mp4", fileindex.Ready, info("av1"), Matched},
-		{"EP01.mp4", fileindex.Ready, info("hevc"), Excluded},
-		{"hidden.mkv", fileindex.Pending, nil, Excluded},
-		{"movie.SMALL.MP4", fileindex.Pending, nil, Excluded},
-		{"hide.flv", fileindex.Ready, info("h264"), Excluded},
-		{"broken.mp4", fileindex.Failed, nil, Undetermined},
-		{"missing.mp4", fileindex.Ready, info(""), Undetermined},
-		{"empty.mp4", fileindex.Ready, nil, Undetermined},
+		{"record.flv", "", nil, Waiting},
+		{"éP01.MKV", "", info("H264"), Matched},
+		{"πος.webm", "", info("av1"), Matched},
+		{"EP01.mp4", "", info("av1"), Matched},
+		{"EP01.mp4", "", info("hevc"), Excluded},
+		{"hidden.mkv", "", nil, Excluded},
+		{"movie.SMALL.MP4", "", nil, Excluded},
+		{"hide.flv", "", info("h264"), Excluded},
+		{"broken.mp4", "probe failed", nil, Undetermined},
+		{"missing.mp4", "", info(""), Undetermined},
 		{"record.xml", "", nil, Excluded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			file := fileindex.File{Path: "/other/hide.flv/" + test.name, Kind: fileindex.KindOf(test.name), ProbeStatus: test.status, Media: test.media}
+			file := fileindex.File{Path: "/other/hide.flv/" + test.name, Kind: fileindex.KindOf(test.name), ProbeError: test.probeError, Media: test.media}
 			result := filter.Match(file)
 			if result.Status != test.match || test.match == Undetermined && result.Detail == "" {
 				t.Fatalf("match: %+v, want %s", result, test.match)
 			}
 		})
 	}
-	pending := fileindex.File{Path: "pending.mp4", Kind: fileindex.Video, ProbeStatus: fileindex.Pending}
+	pending := fileindex.File{Path: "pending.mp4", Kind: fileindex.Video}
 	if match := (Filter{}).Match(pending); match.Status != Matched {
 		t.Fatalf("empty filter should match a video without probing: %+v", match)
 	}

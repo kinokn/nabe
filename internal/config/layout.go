@@ -20,7 +20,7 @@ func (l Layout) Path(path string) string {
 
 func (l Layout) Tools() string    { return l.Path("bin") }
 func (l Layout) Config() string   { return l.Path("conf/nabe.toml") }
-func (l Layout) Database() string { return l.Path("data/nabe.db") }
+func (l Layout) Database() string { return l.Path("data/nabe-index.db") }
 func (l Layout) Logs() string     { return l.Path("logs") }
 func (l Layout) Temp() string     { return l.Path("tmp") }
 

@@ -22,7 +22,7 @@ type model struct {
 	width, height             int
 	scanner                   *scanner.Index
 	directories               map[string]*directoryScan
-	scanTails                 map[string]<-chan struct{}
+	scans                     map[string]*scanSession
 	tree                      *node
 	rows                      []row
 	cursor, top, detailScroll int
@@ -46,7 +46,7 @@ func newModel() *model {
 	return &model{
 		language: "en", version: "dev", width: 100, height: 28, skin: theme.Default().Styles(),
 		expanded: map[string]bool{"": true}, searchCollapsed: make(map[string]bool), search: search,
-		directories: make(map[string]*directoryScan), scanTails: make(map[string]<-chan struct{}),
+		directories: make(map[string]*directoryScan), scans: make(map[string]*scanSession),
 	}
 }
 

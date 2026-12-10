@@ -54,7 +54,7 @@ func Fingerprint(path string, entry fs.FileInfo) (Stamp, error) {
 	mtime := info.LastWriteTime.Nanoseconds()
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 ||
 		size != entry.Size() || mtime != entry.ModTime().UnixNano() {
-		return Stamp{}, fmt.Errorf("file changed while reading its attributes: %s", path)
+		return Stamp{}, fmt.Errorf("%w: %s", ErrFileChanged, path)
 	}
 	var basic struct {
 		Created, Accessed, Written, Changed int64

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,7 +93,7 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	m.syncDirectories()
 	dir := m.directories[root]
 	dir.files = map[string]fileindex.File{
-		"same.mp4": {Path: mp4, Directory: root, RelativePath: "same.mp4", Kind: fileindex.Video, ProbeStatus: fileindex.Pending, Confirmed: true},
+		"same.mp4": {Path: mp4, Directory: root, RelativePath: "same.mp4", Kind: fileindex.Video, Confirmed: true},
 		"same.xml": {Path: xml, Directory: root, RelativePath: "same.xml", Kind: fileindex.XML, Confirmed: true},
 	}
 	m.rebuildTree()
@@ -108,16 +107,15 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	}
 	// While a scan is in progress, a probe update changes the selected file's
 	// details without replacing any tree nodes or moving the selection.
-	dir.scan = &scanSession{directory: root}
+	m.scans[root] = &scanSession{directory: root, owner: dir}
 	selected := m.current()
 	probed := dir.files["same.mp4"]
-	probed.ProbeStatus = fileindex.Ready
 	probed.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720}}}
-	m.Update(scanMsg{session: dir.scan, probed: probed})
+	m.Update(scanMsg{session: m.scans[root], probed: probed})
 	if m.current() != selected || !strings.Contains(strings.Join(m.detailLines(70), "\n"), "av1 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
 	}
-	dir.scan = nil
+	delete(m.scans, root)
 	for _, key := range []tea.KeyMsg{
 		{Type: tea.KeyRunes, Runes: []rune("1")}, {Type: tea.KeyRunes, Runes: []rune("2")},
 		{Type: tea.KeyDelete}, {Type: tea.KeySpace}, {Type: tea.KeyRunes, Runes: []rune("e")},
@@ -183,7 +181,7 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	writeFixture(t, filepath.Join(other, "new.xml"), "new")
 	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	for _, path := range []string{first, other} {
-		cached := nextScanMessage(t, m.directories[path].scan)
+		cached := nextScanMessage(t, m.scans[path]).(scanMsg)
 		if file := cached.snapshot[relative]; file.Confirmed || file.Directory != path {
 			t.Fatalf("cache loaded as confirmed or with the wrong owner: %+v", file)
 		}
@@ -198,79 +196,40 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	}
 }
 
-func TestAddAndRemoveWhileScanning(t *testing.T) {
+func TestRemoveAndReaddWhileScanning(t *testing.T) {
 	base := t.TempDir()
-	slow, kept, added := filepath.Join(base, "slow"), filepath.Join(base, "kept"), filepath.Join(base, "added")
-	slowFile := filepath.Join(slow, "slow.mp4")
-	writeFixture(t, slowFile, "video")
-	writeFixture(t, filepath.Join(kept, "kept.xml"), "xml")
-	writeFixture(t, filepath.Join(added, "added.xml"), "xml")
-	m := workspaceModel(t, base, "working_dirs = ['slow', 'kept']\n")
-	index := m.scanner
-	m.scanner = nil
+	root, other := filepath.Join(base, "work"), filepath.Join(base, "other")
+	writeFixture(t, filepath.Join(root, "old.xml"), "old")
+	writeFixture(t, filepath.Join(other, "other.xml"), "xml")
+	m := workspaceModel(t, base, "working_dirs = ['work', 'other']\n")
 	m.Init()
-	m.scanner = index
-	m.startScan(kept)
-	keptSession := m.directories[kept].scan
+	previous := m.scans[root]
+	m.Update(nextScanMessage(t, previous)) // cache
+	discovered := nextScanMessage(t, previous)
 
-	// This worker can be cancelled immediately but stays in its shutdown
-	// phase until the test releases the tail.
-	previousCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	previousDone := make(chan struct{})
-	defer func() {
-		select {
-		case <-previousDone:
-		default:
-			close(previousDone)
-		}
-	}()
-	previous := &scanSession{directory: slow, cancel: cancel}
-	m.directories[slow].scan, m.scanTails[slow] = previous, previousDone
-
-	m.openSettings()
-	m.Update(m.openPicker()())
-	m.Update(m.browseTo(added)())
-	m.key(tea.KeyMsg{Type: tea.KeyEnter})
-	m.Update(m.saveSettings()())
-	if m.directories[slow].scan != previous || m.directories[kept].scan != keptSession {
-		t.Fatal("adding a directory restarted an existing scan")
-	}
-	addedSession := m.directories[added].scan
 	m.openSettings()
 	m.key(tea.KeyMsg{Type: tea.KeyDelete})
 	m.Update(m.saveSettings()())
-	if m.directories[slow] != nil || m.selectPath(slow) {
+	if m.selectPath(root) {
 		t.Fatal("unregistered directory remained visible")
 	}
-	if previousCtx.Err() != context.Canceled {
-		t.Fatal("removing the directory did not cancel its scan")
+	if err := os.Remove(filepath.Join(root, "old.xml")); err != nil {
+		t.Fatal(err)
 	}
-
+	writeFixture(t, filepath.Join(root, "new.xml"), "new")
 	m.openSettings()
 	m.Update(m.openPicker()())
-	m.Update(m.browseTo(slow)())
+	m.Update(m.browseTo(root)())
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(m.saveSettings()())
-	current := m.directories[slow].scan
-	m.Update(scanMsg{session: previous, snapshot: map[string]fileindex.File{
-		"late.mp4": {Path: filepath.Join(slow, "late.mp4"), Directory: slow, RelativePath: "late.mp4"},
-	}, done: true})
-	if m.directories[slow].files["late.mp4"].Path != "" || current == nil || current == previous ||
-		m.directories[slow].scan != current || m.directories[kept].scan != keptSession || m.directories[added].scan != addedSession {
-		t.Fatal("a retired scan affected the current workspace")
+	m.Update(discovered)
+	if m.selectPath(filepath.Join(root, "old.xml")) {
+		t.Fatal("an old observation reappeared after re-registration")
 	}
-	select {
-	case msg := <-current.events:
-		t.Fatalf("replacement scan started before the previous worker exited: %+v", msg)
-	case <-time.After(75 * time.Millisecond):
-	}
-	close(previousDone)
-	m.finishScan(t, kept)
-	m.finishScan(t, added)
-	m.finishScan(t, slow)
-	if data, err := os.ReadFile(slowFile); err != nil || string(data) != "video" {
-		t.Fatalf("unregistering changed media: %q, %v", data, err)
+	m.finishScan(t, root)
+	m.finishScan(t, other)
+	if !m.selectPath(filepath.Join(root, "new.xml")) || !m.selectPath(filepath.Join(other, "other.xml")) {
+		t.Fatal("the re-added and independent directories did not finish scanning")
 	}
 }
 
@@ -331,8 +290,9 @@ func workspaceModel(t *testing.T, base, data string) *model {
 	m.scanner = scanner.NewIndex(db)
 	t.Cleanup(func() {
 		m.cancelScans()
-		for _, done := range m.scanTails {
-			<-done
+		for _, scan := range m.scans {
+			for range scan.events {
+			}
 		}
 		db.Close()
 	})
@@ -341,21 +301,20 @@ func workspaceModel(t *testing.T, base, data string) *model {
 
 func (m *model) finishScan(t *testing.T, path string) {
 	t.Helper()
-	for m.directories[path].scan != nil {
-		m.Update(nextScanMessage(t, m.directories[path].scan))
+	for m.scans[path] != nil {
+		m.Update(nextScanMessage(t, m.scans[path]))
 	}
 }
 
-func nextScanMessage(t *testing.T, session *scanSession) scanMsg {
+func nextScanMessage(t *testing.T, session *scanSession) tea.Msg {
 	t.Helper()
+	messages := make(chan tea.Msg, 1)
+	go func() { messages <- waitScan(session)() }()
 	select {
-	case msg, ok := <-session.events:
-		if !ok {
-			t.Fatal("scan channel closed before completion")
-		}
+	case msg := <-messages:
 		return msg
 	case <-time.After(5 * time.Second):
 		t.Fatalf("scan stalled: %s", session.directory)
-		return scanMsg{}
+		return nil
 	}
 }

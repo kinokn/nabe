@@ -82,21 +82,21 @@ func (f Filter) Match(file fileindex.File) Match {
 		return Match{Status: Excluded}
 	case len(f.codec) == 0:
 		return Match{Status: Matched}
-	case file.ProbeStatus == fileindex.Pending || file.ProbeStatus == "":
-		return Match{Status: Waiting, Detail: "waiting for video codec information"}
-	case file.ProbeStatus == fileindex.Failed:
-		detail := file.ProbeError
-		if detail == "" {
-			detail = "media probe failed"
-		}
-		return Match{Status: Undetermined, Detail: detail}
-	case file.ProbeStatus != fileindex.Ready || file.Media == nil || file.Media.Video().Codec == "":
-		return Match{Status: Undetermined, Detail: "main video codec is missing"}
-	case slices.Contains(f.codec, strings.ToLower(file.Media.Video().Codec)):
-		return Match{Status: Matched}
-	default:
-		return Match{Status: Excluded}
 	}
+	if file.Media == nil {
+		if file.ProbeError != "" {
+			return Match{Status: Undetermined, Detail: file.ProbeError}
+		}
+		return Match{Status: Waiting, Detail: "waiting for video codec information"}
+	}
+	codec := file.Media.Video().Codec
+	if codec == "" {
+		return Match{Status: Undetermined, Detail: "main video codec is missing"}
+	}
+	if slices.Contains(f.codec, strings.ToLower(codec)) {
+		return Match{Status: Matched}
+	}
+	return Match{Status: Excluded}
 }
 
 func foldGlob(value string) string {

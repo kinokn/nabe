@@ -61,6 +61,6 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 func indexed(root, relative string) fileindex.File {
 	return fileindex.File{
 		Directory: root, Path: filepath.Join(root, filepath.FromSlash(relative)), RelativePath: relative,
-		Kind: fileindex.KindOf(relative), ProbeStatus: fileindex.Pending,
+		Kind: fileindex.KindOf(relative),
 	}
 }

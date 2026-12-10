@@ -9,119 +9,81 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-const schemaVersion = 3
-
-var ErrScanChanged = errors.New("another scan updated the index")
+const (
+	schemaVersion = 4
+	applicationID = 0x4e414245 // NABE
+)
 
 type Store struct{ db *sql.DB }
 
-const schema = `
-CREATE TABLE directories (
-	path TEXT PRIMARY KEY NOT NULL,
-	volume TEXT NOT NULL,
-	revision INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE files (
-	directory TEXT NOT NULL REFERENCES directories(path),
-	path TEXT NOT NULL,
-	kind TEXT NOT NULL CHECK(kind IN ('video', 'xml')),
-	size INTEGER NOT NULL,
-	mtime INTEGER NOT NULL,
-	change_time INTEGER NOT NULL,
-	identity TEXT NOT NULL,
-	probe_status TEXT NOT NULL,
-	media_json TEXT NOT NULL DEFAULT '',
-	probe_error TEXT NOT NULL DEFAULT '',
-	PRIMARY KEY(directory, path),
-	CHECK(
-		(kind = 'xml' AND probe_status = '' AND media_json = '' AND probe_error = '') OR
-		(kind = 'video' AND (
-			(probe_status = 'pending' AND media_json = '' AND probe_error = '') OR
-			(probe_status = 'ready' AND media_json != '' AND probe_error = '') OR
-			(probe_status = 'failed' AND media_json = '' AND probe_error != '')
-		))
-	)
-) WITHOUT ROWID;
-CREATE TABLE tasks (
-	id INTEGER PRIMARY KEY,
-	path TEXT NOT NULL,
-	parameters TEXT NOT NULL,
-	result TEXT NOT NULL,
-	log TEXT NOT NULL,
-	started_at INTEGER NOT NULL,
-	finished_at INTEGER NOT NULL
-);
-CREATE INDEX tasks_by_file ON tasks(path, id DESC);
-`
-
-func databaseURI(path string) (string, error) {
+func Open(ctx context.Context, path string) (*Store, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	name := filepath.ToSlash(absolute)
-	// SQLite accepts a local Windows drive or a slash-prefixed drive in a file URI.
+	// SQLite file URIs use a slash before Windows drive letters.
 	if !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
-	uri := url.URL{Scheme: "file", Path: name, RawQuery: "_pragma=busy_timeout(4000)&_pragma=foreign_keys(1)&_txlock=immediate"}
-	return uri.String(), nil
-}
-
-func Open(ctx context.Context, path string) (*Store, error) {
-	uri, err := databaseURI(path)
+	uri := url.URL{Scheme: "file", Path: name, RawQuery: "_pragma=locking_mode(EXCLUSIVE)&_txlock=exclusive"}
+	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", uri)
-	if err != nil {
-		return nil, err
-	}
+	// BEGIN EXCLUSIVE claims the database. SQLite retains the lock on this
+	// connection across commits and releases it when the store closes.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
-	if err := s.write(ctx, func(tx *sql.Tx) error {
-		var version int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-			return err
-		}
-		if version == schemaVersion {
-			return nil
-		}
-		if version != 0 {
-			return fmt.Errorf("unsupported SQLite schema version %d (expected %d). Configure a new database_file", version, schemaVersion)
-		}
-		var objects int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
-			return err
-		}
-		if objects != 0 {
-			return errors.New("SQLite database already contains another schema. Configure a new database_file")
-		}
-		if _, err := tx.ExecContext(ctx, schema); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
-		return err
-	}); err != nil {
+	if err := prepare(ctx, db); err != nil {
 		db.Close()
+		var failure *sqlite.Error
+		if errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_BUSY {
+			return nil, fmt.Errorf("index is in use: close the other instance using %s: %w", path, err)
+		}
 		return nil, err
 	}
-	return s, nil
+	return &Store{db: db}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
-
-func (s *Store) write(ctx context.Context, op func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+func prepare(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := op(tx); err != nil {
+	var id, version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if id == applicationID && version == schemaVersion {
+		return tx.Commit()
+	}
+	var objects int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
+		return err
+	}
+	if id != 0 || version != 0 || objects != 0 {
+		return fmt.Errorf("unsupported index database (application %d, schema %d). Choose a new database_file", id, version)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TABLE snapshots (
+			directory TEXT PRIMARY KEY NOT NULL,
+			volume TEXT NOT NULL,
+			files BLOB NOT NULL
+		) WITHOUT ROWID;
+		PRAGMA application_id = %d;
+		PRAGMA user_version = %d;
+	`, applicationID, schemaVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
+
+func (s *Store) Close() error { return s.db.Close() }

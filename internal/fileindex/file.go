@@ -37,13 +37,25 @@ const (
 )
 
 type File struct {
-	Path         string
-	Directory    string
-	RelativePath string // Slash-delimited path within the working directory.
-	Kind         Kind
+	Path         string `json:"-"`
+	Directory    string `json:"-"`
+	RelativePath string `json:"-"` // Slash-delimited path within the working directory.
+	Kind         Kind   `json:"-"`
 	Stamp        filesystem.Stamp
-	Confirmed    bool        // This scan observed the fingerprint. Never restored from cache.
-	ProbeStatus  ProbeStatus // Empty for XML.
-	Media        *media.Info
-	ProbeError   string
+	Confirmed    bool        `json:"-"` // This scan observed the fingerprint. Never restored from cache.
+	Media        *media.Info `json:",omitempty"`
+	ProbeError   string      `json:",omitempty"`
+}
+
+func (f File) ProbeStatus() ProbeStatus {
+	switch {
+	case f.Kind != Video:
+		return ""
+	case f.Media != nil:
+		return Ready
+	case f.ProbeError != "":
+		return Failed
+	default:
+		return Pending
+	}
 }

@@ -1,10 +1,13 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 )
+
+var ErrFileChanged = errors.New("file changed while reading its attributes")
 
 // Stamp identifies a file version across scans, including replacements that
 // preserve the previous size and modification time.
@@ -36,10 +39,6 @@ func CheckPath(path string) error {
 		return fmt.Errorf("symlink path refused: %s", path)
 	}
 	return nil
-}
-
-func SameVersion(a, b fs.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func ReadStamp(path string) (Stamp, error) {

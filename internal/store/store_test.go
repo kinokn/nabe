@@ -2,86 +2,59 @@ package store
 
 import (
 	"database/sql"
-	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
-
-	"nabe/internal/fileindex"
-	"nabe/internal/filesystem"
 )
 
-func TestUnrecognizedDatabaseIsPreserved(t *testing.T) {
+func TestIndexHasOneOwnerUntilClosed(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "previous.db")
-	previous, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer previous.Close()
-	if _, err := previous.Exec("CREATE TABLE previous (name TEXT); INSERT INTO previous VALUES ('keep'); PRAGMA user_version=2"); err != nil {
-		t.Fatal(err)
-	}
-	if db, err := Open(ctx, path); err == nil {
-		db.Close()
-		t.Fatal("opened an old database schema")
-	}
-	var value string
-	if err := previous.QueryRow("SELECT name FROM previous").Scan(&value); err != nil || value != "keep" {
-		t.Fatalf("old data: %q, %v", value, err)
+	path := filepath.Join(t.TempDir(), "library #1.db")
+	for _, mode := range []string{"new", "existing"} {
+		t.Run(mode, func(t *testing.T) {
+			first, err := Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			if second, err := Open(ctx, path); err == nil {
+				second.Close()
+				t.Fatal("another connection opened the same index")
+			} else if !strings.Contains(err.Error(), "index is in use") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }
 
-func TestScanRevisionGuardsWritesAndPruningKeepsHistory(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	db, err := Open(ctx, filepath.Join(root, "nabe.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	f := fileindex.File{
-		Path: filepath.Join(root, "a.mp4"), RelativePath: "a.mp4", Kind: fileindex.Video,
-		Stamp: filesystem.Stamp{Size: 1, MTime: 2, ChangeTime: 3, Identity: "file"}, ProbeStatus: fileindex.Pending,
-	}
-	initial, err := db.Load(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := map[string]fileindex.File{f.RelativePath: f}
-	first, err := db.SaveDiscovery(ctx, root, "volume", initial, found)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.db.Exec("INSERT INTO tasks VALUES (1, ?, 'args', 'success', 'log', 100, 200)", f.Path); err != nil {
-		t.Fatal(err)
-	}
-	old, err := db.Load(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := db.SaveDiscovery(ctx, root, "volume", old, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SaveDiscovery(ctx, root, "volume", old, found); !errors.Is(err, ErrScanChanged) {
-		t.Fatalf("stale scan replaced discovery: %v", err)
-	}
-	if err := db.SaveProbe(ctx, root, first, f); !errors.Is(err, ErrScanChanged) {
-		t.Fatalf("stale scan updated metadata: %v", err)
-	}
-	if err := db.Prune(ctx, root, first, old, nil); !errors.Is(err, ErrScanChanged) {
-		t.Fatalf("stale scan was allowed to prune: %v", err)
-	}
-	if err := db.Prune(ctx, root, second, old, nil); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := db.Load(ctx, root)
-	if err != nil || len(snapshot.Files) != 0 {
-		t.Fatalf("files after pruning: %+v, %v", snapshot.Files, err)
-	}
-	var params, result, log string
-	if err := db.db.QueryRow("SELECT parameters, result, log FROM tasks WHERE path=?", f.Path).
-		Scan(&params, &result, &log); err != nil || params != "args" || result != "success" || log != "log" {
-		t.Fatalf("task history changed: %q %q %q, %v", params, result, log, err)
+func TestExistingUnrecognizedDatabasesArePreserved(t *testing.T) {
+	for _, version := range []int{3, 4} {
+		path := filepath.Join(t.TempDir(), "previous.db")
+		previous, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = previous.Exec(fmt.Sprintf("CREATE TABLE previous (name TEXT); INSERT INTO previous VALUES ('keep'); PRAGMA user_version=%d", version))
+		if err != nil {
+			previous.Close()
+			t.Fatal(err)
+		}
+		previous.Close()
+
+		if db, err := Open(t.Context(), path); err == nil {
+			db.Close()
+			t.Fatalf("index accepted foreign database with schema version %d", version)
+		}
+		previous, err = sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value string
+		err = previous.QueryRow("SELECT name FROM previous").Scan(&value)
+		previous.Close()
+		if err != nil || value != "keep" {
+			t.Fatalf("old data: %q, %v", value, err)
+		}
 	}
 }

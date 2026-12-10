@@ -19,7 +19,6 @@ func TestPlanUsesOnlyCurrentMatchingSelections(t *testing.T) {
 	base := t.TempDir()
 	one, two := filepath.Join(base, "one"), filepath.Join(base, "two")
 	ok := writeIndexed(t, one, "movie.mkv")
-	ok.ProbeStatus = fileindex.Ready
 	ok.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1"}}}
 	cache := writeIndexed(t, two, "movie.mkv")
 	cache.Confirmed = false
@@ -54,7 +53,7 @@ func TestPlanUsesOnlyCurrentMatchingSelections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement.ProbeStatus, replacement.Media = ok.ProbeStatus, ok.Media
+	replacement.Media = ok.Media
 	r.Workspace.Files = []fileindex.File{ok, cache, unselected, unknown, replacement, writeIndexed(t, one, "newly-discovered.mkv")}
 	final, err := r.Finalize(before, Decisions{})
 	if err != nil {
