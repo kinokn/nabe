@@ -21,7 +21,7 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 	if err := os.Mkdir(subdir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	video, xml := "nested/take.MP4", "take.xml"
+	video, xml := "nested/画面.MP4", "take.xml"
 	for _, name := range []string{video, xml, "ignore.txt"} {
 		if err := os.WriteFile(filepath.Join(root, name), nil, 0600); err != nil {
 			t.Fatal(err)
@@ -126,7 +126,7 @@ esac
 }
 
 func TestFailedScanKeepsLastUsableCache(t *testing.T) {
-	for _, scenario := range []string{"offline", "mount mismatch", "cancelled after a probe", "root replaced during scan"} {
+	for _, scenario := range []string{"offline", "unreadable child", "mount mismatch", "cancelled after a probe", "root replaced during scan"} {
 		t.Run(scenario, func(t *testing.T) {
 			base := t.TempDir()
 			root := filepath.Join(base, "work")
@@ -165,6 +165,16 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = fs.ErrNotExist
+			case "unreadable child":
+				child := filepath.Join(root, "unreadable")
+				if err := os.Mkdir(child, 0000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(child, 0700) })
+				if _, err := os.ReadDir(child); !errors.Is(err, fs.ErrPermission) {
+					t.Skip("current user can read directories without permissions")
+				}
+				want = fs.ErrPermission
 			case "mount mismatch":
 				cached, err := db.Load(ctx, root)
 				if err != nil {

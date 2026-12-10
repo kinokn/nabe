@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"unicode/utf8"
 
 	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
@@ -166,6 +167,11 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 	if latest != mounts {
 		return ErrVolumeChanged
 	}
+	// JSON normalizes invalid UTF-8 keys. Keep those observations in the
+	// live view only, so they cannot be cached under another file's name.
+	maps.DeleteFunc(found, func(path string, _ fileindex.File) bool {
+		return !utf8.ValidString(path)
+	})
 	// An empty first scan cannot establish that this is the intended volume.
 	if len(found) == 0 && old.Volume == "" {
 		return nil
