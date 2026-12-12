@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
 )
@@ -25,7 +24,7 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 	waiting := writeIndexed(t, root, "waiting.mkv")
 	xml := writeIndexed(t, root, "movie.xml")
 	unselected := writeIndexed(t, root, "unselected.mkv")
-	files := []fileindex.File{ready, changed, cached, waiting, xml, unselected}
+	files := []media.File{ready, changed, cached, waiting, xml, unselected}
 	r := testRequest([]string{root}, files, ready, changed, cached, waiting)
 	var err error
 	r.Filter, err = (InputFilter{Codec: []string{"av1"}}).Compile()
@@ -75,7 +74,7 @@ func TestOverwriteApprovalDoesNotTransferToNewFiles(t *testing.T) {
 	a, b := writeIndexed(t, root, "a.mkv"), writeIndexed(t, root, "b.mkv")
 	toA, toB := filepath.Join(out, "a.av1.mp4"), filepath.Join(out, "b.av1.mp4")
 	writeFile(t, toA, "before")
-	r := testRequest([]string{root}, []fileindex.File{a, b}, a, b)
+	r := testRequest([]string{root}, []media.File{a, b}, a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -123,7 +122,7 @@ func TestKeepBothReservesDiskInputsAndStandardTargets(t *testing.T) {
 	if err := os.Symlink("missing.mp4", filepath.Join(out, "movie (1).mp4")); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{one, two, out}, []fileindex.File{a, b, c, d}, b, c, a, d)
+	r := testRequest([]string{one, two, out}, []media.File{a, b, c, d}, b, c, a, d)
 	r.Options.Directory, r.Options.Name, r.Options.Structure = out, "{name}.mp4", Flat
 	preview, err := r.Preview()
 	if err != nil {
@@ -162,7 +161,7 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			root := t.TempDir()
 			input := writeIndexed(t, root, "video.mkv")
 			out := filepath.Join(root, "video.mp4")
-			var extra []fileindex.File
+			var extra []media.File
 			switch mode {
 			case "self":
 				input = writeIndexed(t, root, "video.mp4")
@@ -212,7 +211,7 @@ func TestPlannedFileAndDirectoryConflict(t *testing.T) {
 	one, out := filepath.Join(base, "library"), filepath.Join(base, "out")
 	a := writeIndexed(t, one, "archive.mkv")
 	b := writeIndexed(t, one, "archive.mp4/inner.mkv")
-	r := testRequest([]string{one}, []fileindex.File{a, b}, a, b)
+	r := testRequest([]string{one}, []media.File{a, b}, a, b)
 	r.Options.Directory, r.Options.Name = out, "{name}.mp4"
 	preview, err := r.Preview()
 	if err != nil {
@@ -243,7 +242,7 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 			if err := os.Mkdir(out, 0700); err != nil {
 				t.Fatal(err)
 			}
-			r := testRequest([]string{root}, []fileindex.File{input}, input)
+			r := testRequest([]string{root}, []media.File{input}, input)
 			r.Options.Directory = out
 			switch mode {
 			case "dangling output symlink":
@@ -281,7 +280,7 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 	}
 }
 
-func testRequest(roots []string, files []fileindex.File, selected ...fileindex.File) Request {
+func testRequest(roots []string, files []media.File, selected ...media.File) Request {
 	r := Request{
 		Workspace: NewWorkspace(roots, files),
 		Selected:  make(map[string]filesystem.Stamp),
@@ -293,7 +292,7 @@ func testRequest(roots []string, files []fileindex.File, selected ...fileindex.F
 	return r
 }
 
-func writeIndexed(t *testing.T, root, rel string) fileindex.File {
+func writeIndexed(t *testing.T, root, rel string) media.File {
 	t.Helper()
 	file := indexed(root, rel)
 	writeFile(t, file.Path, "media")
@@ -341,7 +340,7 @@ func TestTargetFilesystemCaseSemantics(t *testing.T) {
 	if !folded && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{one, two}, []fileindex.File{a, b}, a, b)
+	r := testRequest([]string{one, two}, []media.File{a, b}, a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -367,7 +366,7 @@ func TestExistingTargetsWithSharedIdentity(t *testing.T) {
 	if err := os.Link(toA, toB); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{root}, []fileindex.File{a, b}, a, b)
+	r := testRequest([]string{root}, []media.File{a, b}, a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -387,7 +386,7 @@ func TestNewOutputUsesTheCurrentParent(t *testing.T) {
 	base := t.TempDir()
 	root, out := filepath.Join(base, "input"), filepath.Join(base, "out")
 	video := writeIndexed(t, root, "movie.mkv")
-	r := testRequest([]string{root}, []fileindex.File{video}, video)
+	r := testRequest([]string{root}, []media.File{video}, video)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -416,7 +415,7 @@ func TestOverwriteCannotCrossAReplacedParent(t *testing.T) {
 	if err := os.Link(target, filepath.Join(other, "movie.av1.mp4")); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{root}, []fileindex.File{video}, video)
+	r := testRequest([]string{root}, []media.File{video}, video)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {

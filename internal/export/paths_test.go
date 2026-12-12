@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/media"
 )
 
@@ -15,7 +14,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	settings := Options{Settings: Settings{
 		Directory: other, Structure: Preserve, Name: "{name}.{ext}.{filename}.{codec}.mp4",
 	}, Codec: media.AV1}
-	check := func(o Options, file fileindex.File, want string) {
+	check := func(o Options, file media.File, want string) {
 		t.Helper()
 		out, err := o.target(file)
 		if err != nil || out != want {
@@ -44,10 +43,10 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 		}
 	}
 	settings.Name = "{name}.mp4"
-	for _, bad := range []fileindex.File{
+	for _, bad := range []media.File{
 		indexed(input.Directory, "NUL.mkv"),
 		indexed(input.Directory, "../outside.mkv"),
-		{Path: input.Path, Directory: input.Directory, RelativePath: "other.mkv", Kind: fileindex.Video},
+		{Path: input.Directory, Directory: input.Directory},
 	} {
 		if _, err := settings.target(bad); err == nil {
 			t.Errorf("accepted invalid input %+v", bad)
@@ -59,9 +58,8 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	}
 }
 
-func indexed(root, relative string) fileindex.File {
-	return fileindex.File{
-		Directory: root, Path: filepath.Join(root, filepath.FromSlash(relative)), RelativePath: relative,
-		Kind: fileindex.KindOf(relative),
+func indexed(root, relative string) media.File {
+	return media.File{
+		Directory: root, Path: filepath.Join(root, filepath.FromSlash(relative)),
 	}
 }

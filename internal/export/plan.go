@@ -6,8 +6,8 @@ import (
 	"maps"
 	"slices"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 )
 
 type Selection struct {
@@ -160,7 +160,7 @@ func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
 		// Even an invalid selection can alias another task's destination.
 		err := batch.protectInput(input, final)
 		switch {
-		case file.Kind != fileindex.Video:
+		case media.KindOf(file.Path) != media.Video:
 			entry.Problem = errors.New("selected video is no longer in the workspace index")
 		case !file.Confirmed:
 			entry.Problem = errors.New("selected video is unconfirmed")

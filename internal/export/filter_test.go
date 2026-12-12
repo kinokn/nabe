@@ -3,7 +3,6 @@ package export
 import (
 	"testing"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/media"
 )
 
@@ -38,14 +37,14 @@ func TestInputFilter(t *testing.T) {
 		{"record.xml", "", nil, Excluded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			file := fileindex.File{Path: "/other/hide.flv/" + test.name, Kind: fileindex.KindOf(test.name), ProbeError: test.probeError, Media: test.media}
+			file := media.File{Path: "/other/hide.flv/" + test.name, ProbeError: test.probeError, Media: test.media}
 			result := filter.Match(file)
 			if result.Status != test.match || test.match == Undetermined && result.Detail == "" {
 				t.Fatalf("match: %+v, want %s", result, test.match)
 			}
 		})
 	}
-	pending := fileindex.File{Path: "pending.mp4", Kind: fileindex.Video}
+	pending := media.File{Path: "pending.mp4"}
 	if match := (Filter{}).Match(pending); match.Status != Matched {
 		t.Fatalf("empty filter should match a video without probing: %+v", match)
 	}

@@ -6,8 +6,8 @@ import (
 	"slices"
 
 	"nabe/internal/deps"
-	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 	"nabe/internal/scanner"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -23,18 +23,16 @@ type scanSession struct {
 }
 
 type directoryScan struct {
-	files   map[string]fileindex.File
+	files   map[string]media.File
 	folders []string
 	err     error
 }
 
 type scanMsg struct {
-	session  *scanSession
-	snapshot map[string]fileindex.File
-	probed   fileindex.File
-	folders  []string
-	done     bool
-	err      error
+	session *scanSession
+	scanner.Update
+	done bool
+	err  error
 }
 
 func (m *model) syncDirectories() tea.Cmd {
@@ -89,23 +87,11 @@ func (m *model) startScan(path string) tea.Cmd {
 	index := m.scanner
 	go func() {
 		defer close(session.events)
-		publish := func(msg scanMsg) {
-			msg.session = session
+		err := index.Refresh(ctx, path, session.probe, func(update scanner.Update) {
 			select {
-			case session.events <- msg:
+			case session.events <- scanMsg{session: session, Update: update}:
 			case <-ctx.Done():
 			}
-		}
-		err := index.Refresh(ctx, path, session.probe, scanner.Updates{
-			Cached: func(files map[string]fileindex.File) {
-				publish(scanMsg{snapshot: files})
-			},
-			Discovered: func(files map[string]fileindex.File, folders []string) {
-				publish(scanMsg{snapshot: files, folders: folders})
-			},
-			Probed: func(file fileindex.File) {
-				publish(scanMsg{probed: file})
-			},
 		})
 		// Even a cancelled session must release the path for re-registration.
 		session.events <- scanMsg{session: session, done: true, err: err}
@@ -185,10 +171,10 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if dir != session.owner || session.canceled {
 		return waitScan(session)
 	}
-	if msg.probed.RelativePath != "" {
-		dir.files[msg.probed.RelativePath] = msg.probed
+	if msg.Key != "" {
+		dir.files[msg.Key] = msg.Probed
 	} else {
-		dir.files, dir.folders = msg.snapshot, msg.folders
+		dir.files, dir.folders = msg.Files, msg.Folders
 		m.rebuildTree()
 	}
 	return waitScan(session)

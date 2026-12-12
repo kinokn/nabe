@@ -64,9 +64,9 @@ func buildDirectoryTree(root *node, dir *directoryScan) {
 	for _, path := range dir.folders {
 		folder(path)
 	}
-	for _, f := range dir.files {
+	for key, f := range dir.files {
 		parent := folder(filepath.Dir(f.Path))
-		parent.children = append(parent.children, &node{path: f.Path, name: filepath.Base(f.Path), fileKey: f.RelativePath, dir: dir, parent: parent})
+		parent.children = append(parent.children, &node{path: f.Path, name: filepath.Base(f.Path), fileKey: key, dir: dir, parent: parent})
 	}
 	for _, dir := range folders {
 		sort.Slice(dir.children, func(i, j int) bool {

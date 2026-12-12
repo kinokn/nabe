@@ -9,7 +9,7 @@ import (
 	"unicode"
 
 	"nabe/internal/deps"
-	"nabe/internal/fileindex"
+	"nabe/internal/media"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -134,11 +134,17 @@ func (m *model) menuLine(selected bool, value string) string {
 	return "  " + value
 }
 
-func (m *model) probeLabel(f fileindex.File) string {
-	if f.Kind == fileindex.XML {
+func (m *model) probeLabel(f media.File) string {
+	if media.KindOf(f.Path) == media.XML {
 		return "XML"
 	}
-	return m.text("probe." + string(f.ProbeStatus()))
+	if f.Media != nil {
+		return m.text("probe.ready")
+	}
+	if f.ProbeError != "" {
+		return m.text("probe.failed")
+	}
+	return m.text("probe.pending")
 }
 
 func (m *model) treeLines(width int) []string {
@@ -154,7 +160,7 @@ func (m *model) treeLines(width int) []string {
 		prefix := strings.Repeat("  ", min(r.depth, width/4))
 		name := safe(r.node.name)
 		label := ""
-		f := fileindex.File{}
+		f := media.File{}
 		if r.node.fileKey != "" {
 			f = r.node.dir.files[r.node.fileKey]
 		}

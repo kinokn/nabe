@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nabe/internal/fileindex"
+	"nabe/internal/media"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,7 +18,7 @@ func TestFIFOIsNotAnOverwriteTarget(t *testing.T) {
 	if err := unix.Mkfifo(target, 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{root}, []fileindex.File{input}, input)
+	r := testRequest([]string{root}, []media.File{input}, input)
 	preview, err := r.Preview()
 	if err != nil {
 		t.Fatal(err)

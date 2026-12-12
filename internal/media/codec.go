@@ -1,5 +1,7 @@
 package media
 
+import "slices"
+
 type VideoCodec string
 
 const (
@@ -11,10 +13,6 @@ const (
 func VideoCodecs() [3]VideoCodec { return [3]VideoCodec{AV1, HEVC, H264} }
 
 func (c VideoCodec) Valid() bool {
-	for _, codec := range VideoCodecs() {
-		if c == codec {
-			return true
-		}
-	}
-	return false
+	codecs := VideoCodecs()
+	return slices.Contains(codecs[:], c)
 }

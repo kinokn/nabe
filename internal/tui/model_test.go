@@ -11,10 +11,8 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
-	"nabe/internal/fileindex"
 	"nabe/internal/media"
 	"nabe/internal/scanner"
-	"nabe/internal/store"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -92,9 +90,9 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	m.config.WorkingDirs = []string{root}
 	m.syncDirectories()
 	dir := m.directories[root]
-	dir.files = map[string]fileindex.File{
-		"same.mp4": {Path: mp4, Directory: root, RelativePath: "same.mp4", Kind: fileindex.Video, Confirmed: true},
-		"same.xml": {Path: xml, Directory: root, RelativePath: "same.xml", Kind: fileindex.XML, Confirmed: true},
+	dir.files = map[string]media.File{
+		"same.mp4": {Path: mp4, Directory: root, Confirmed: true},
+		"same.xml": {Path: xml, Directory: root, Confirmed: true},
 	}
 	m.rebuildTree()
 	if len(m.rows) != 4 || m.rows[2].node.path != mp4 || m.rows[3].node.path != xml {
@@ -111,7 +109,7 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	selected := m.current().path
 	probed := dir.files["same.mp4"]
 	probed.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720}}}
-	m.Update(scanMsg{session: m.scans[root], probed: probed})
+	m.Update(scanMsg{session: m.scans[root], Update: scanner.Update{Key: "same.mp4", Probed: probed}})
 	if m.current().path != selected || !strings.Contains(m.View(), "av1 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
 	}
@@ -297,11 +295,11 @@ func workspaceModel(t *testing.T, base, data string) *model {
 		t.Fatal(err)
 	}
 	m.config = c
-	db, err := store.Open(t.Context(), filepath.Join(base, "index.db"))
+	db, err := scanner.Open(t.Context(), filepath.Join(base, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.scanner = scanner.NewIndex(db)
+	m.scanner = db
 	t.Cleanup(func() {
 		m.stopScans()
 		db.Close()

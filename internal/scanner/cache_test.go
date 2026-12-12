@@ -1,4 +1,4 @@
-package store
+package scanner
 
 import (
 	"database/sql"

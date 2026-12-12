@@ -14,7 +14,6 @@ import (
 	"nabe/internal/deps"
 	"nabe/internal/filesystem"
 	"nabe/internal/scanner"
-	"nabe/internal/store"
 	"nabe/internal/theme"
 	"nabe/internal/tui"
 )
@@ -133,7 +132,7 @@ func run(args []string, build BuildInfo) error {
 		}
 	}
 
-	db, err := store.Open(context.Background(), c.DatabaseFile)
+	db, err := scanner.Open(context.Background(), c.DatabaseFile)
 	if err != nil {
 		return fmt.Errorf("open SQLite database %s: %w", c.DatabaseFile, err)
 	}
@@ -143,7 +142,7 @@ func run(args []string, build BuildInfo) error {
 		return nil
 	}
 
-	opts.Index = scanner.NewIndex(db)
+	opts.Index = db
 	return tui.Run(opts)
 }
 

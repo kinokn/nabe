@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"nabe/internal/fileindex"
+	"nabe/internal/media"
 )
 
 type InputFilter struct {
@@ -75,10 +75,10 @@ func (f Filter) equal(other Filter) bool {
 	return slices.Equal(f.include, other.include) && slices.Equal(f.exclude, other.exclude) && slices.Equal(f.codec, other.codec)
 }
 
-func (f Filter) Match(file fileindex.File) Match {
+func (f Filter) Match(file media.File) Match {
 	name := foldGlob(filepath.Base(file.Path))
 	switch {
-	case file.Kind != fileindex.Video, matchesAny(f.exclude, name), len(f.include) != 0 && !matchesAny(f.include, name):
+	case media.KindOf(file.Path) != media.Video, matchesAny(f.exclude, name), len(f.include) != 0 && !matchesAny(f.include, name):
 		return Match{Status: Excluded}
 	case len(f.codec) == 0:
 		return Match{Status: Matched}

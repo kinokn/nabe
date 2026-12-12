@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/media"
 )
 
@@ -25,7 +24,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	alias := indexed(archive, "EP01.av1 (2).mp4")
 	alias.Stamp.Identity = source.Stamp.Identity
 	outside := indexed(filepath.Join(base, "outside"), "EP01.av1.mp4")
-	files := []fileindex.File{source, another, preserve, flat, number, beside, alias, outside}
+	files := []media.File{source, another, preserve, flat, number, beside, alias, outside}
 	for _, name := range []string{"EP01.av1 (0).mp4", "EP01.av1 (01).mp4", "EP01.av1 (01).mp4.bak", "EP01.av1 (+1).mp4", "EP01.av1 copy.mp4", "EP01.av1 (3) note.mp4", "EP01.av1 (4) (1).mp4"} {
 		files = append(files, indexed(archive, name))
 	}
@@ -62,7 +61,7 @@ func TestDanmakuAssociation(t *testing.T) {
 	root := t.TempDir()
 	video := indexed(root, "show/movie.mkv")
 	xml := indexed(root, "show/movie.xml")
-	files := []fileindex.File{
+	files := []media.File{
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
 	}
 	ws := NewWorkspace([]string{root}, files)
@@ -92,9 +91,9 @@ func TestDanmakuAssociation(t *testing.T) {
 	}
 }
 
-func assertFiles(t *testing.T, got []fileindex.File, want ...fileindex.File) {
+func assertFiles(t *testing.T, got []media.File, want ...media.File) {
 	t.Helper()
-	slices.SortFunc(want, func(a, b fileindex.File) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(want, func(a, b media.File) int { return strings.Compare(a.Path, b.Path) })
 	if !slices.Equal(got, want) {
 		t.Fatalf("files = %+v, want %+v", got, want)
 	}

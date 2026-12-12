@@ -9,8 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"nabe/internal/fileindex"
-	"nabe/internal/store"
+	"nabe/internal/media"
 )
 
 const videoProbe = `printf '%s' '{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"format_name":"mp4"}}'`
@@ -31,33 +30,32 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	// SQLite files in the scanned directory are unrelated observations.
-	db, err := store.Open(t.Context(), filepath.Join(root, "index.db"))
+	index, err := Open(t.Context(), filepath.Join(root, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	index := NewIndex(db)
+	defer index.Close()
+
 	tool := filepath.Join(t.TempDir(), "ffprobe")
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 
-	var discovered map[string]fileindex.File
+	var discovered map[string]media.File
 	var probed []string
-	err = index.Refresh(t.Context(), root, tool, Updates{
-		Discovered: func(files map[string]fileindex.File, folders []string) {
-			discovered = files
-			if len(files) != 2 || files[xml].Kind != fileindex.XML || !files[video].Confirmed ||
-				!slices.Equal(folders, []string{subdir}) {
-				t.Errorf("discovery: %+v, %v", files, folders)
+	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+		if u.Key != "" {
+			if discovered[u.Key].Media != nil || u.Probed.Media == nil {
+				t.Errorf("probe result: %+v", u.Probed)
 			}
-		},
-		Probed: func(file fileindex.File) {
-			if discovered[file.RelativePath].Media != nil || file.Media == nil {
-				t.Errorf("probe result: %+v", file)
+			probed = append(probed, u.Key)
+		} else if u.Files != nil {
+			discovered = u.Files
+			if len(u.Files) != 2 || u.Files[xml].Path != filepath.Join(root, xml) || !u.Files[video].Confirmed ||
+				!slices.Equal(u.Folders, []string{subdir}) {
+				t.Errorf("discovery: %+v", u)
 			}
-			probed = append(probed, file.RelativePath)
-		},
+		}
 	})
 	if err != nil || !slices.Equal(probed, []string{video}) || discovered[video].Media != nil {
 		t.Fatalf("expected independent discovery and probe updates: %v, %v", probed, err)
@@ -66,18 +64,22 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, xml)); err != nil {
 		t.Fatal(err)
 	}
-	err = index.Refresh(t.Context(), root, tool, Updates{
-		Cached: func(files map[string]fileindex.File) {
-			if len(files) != 2 || files[video].Confirmed || files[video].Media == nil {
-				t.Errorf("cache: %+v", files)
-			}
-		},
-		Probed: func(file fileindex.File) { t.Errorf("probed unchanged file %s", file.Path) },
+	var cache map[string]media.File
+	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+		if u.Key != "" {
+			t.Errorf("probed unchanged file %s", u.Key)
+		}
+		if cache == nil {
+			cache = u.Files
+		}
 	})
+	if len(cache) != 2 || cache[video].Confirmed || cache[video].Media == nil {
+		t.Errorf("cache: %+v", cache)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := db.Load(t.Context(), root)
+	saved, err := index.load(t.Context(), root)
 	if err != nil || len(saved.Files) != 1 || saved.Files[video].Media == nil {
 		t.Fatalf("refreshed cache: %+v, %v", saved, err)
 	}
@@ -90,11 +92,11 @@ func TestChangingFilesDoNotInterruptOtherProbes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
+	index, err := Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer index.Close()
 	tool := filepath.Join(t.TempDir(), "ffprobe")
 	script := `#!/bin/sh
 for arg do path=$arg; done
@@ -107,20 +109,22 @@ esac
 	if err := os.WriteFile(tool, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	index := NewIndex(db)
-	results := make(map[string]fileindex.File)
-	if err := index.Refresh(t.Context(), root, tool, Updates{Probed: func(file fileindex.File) {
-		results[file.RelativePath] = file
-	}}); err != nil {
+
+	results := make(map[string]media.File)
+	if err := index.Refresh(t.Context(), root, tool, func(u Update) {
+		if u.Key != "" {
+			results[u.Key] = u.Probed
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"changing.mp4", "vanishing.mp4"} {
 		file, ok := results[name]
-		if !ok || file.Confirmed || file.ProbeStatus() != fileindex.Pending {
+		if !ok || file.Confirmed || file.Media != nil || file.ProbeError != "" {
 			t.Errorf("%s: %+v", name, file)
 		}
 	}
-	if results["stable.mp4"].Media == nil || results["broken.mp4"].ProbeStatus() != fileindex.Failed {
+	if results["stable.mp4"].Media == nil || results["broken.mp4"].ProbeError == "" {
 		t.Fatalf("unrelated probes: %+v", results)
 	}
 
@@ -128,13 +132,15 @@ esac
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(t.Context(), root, tool, Updates{}); err != nil {
+	if err := index.Refresh(t.Context(), root, tool, func(u Update) {
+		if u.Key != "" {
+			results[u.Key] = u.Probed
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := db.Load(t.Context(), root)
-	retried := saved.Files["broken.mp4"]
-	if err != nil || retried.Media == nil || retried.ProbeError != "" {
-		t.Fatalf("failed probe did not recover: %+v, %v", retried, err)
+	if retried := results["broken.mp4"]; retried.Media == nil || retried.ProbeError != "" {
+		t.Fatalf("failed probe did not recover: %+v", retried)
 	}
 }
 
@@ -150,13 +156,13 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 			if err := os.WriteFile(old, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			db, err := store.Open(t.Context(), filepath.Join(base, "index.db"))
+			index, err := Open(t.Context(), filepath.Join(base, "index.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
-			index := NewIndex(db)
-			if err := index.Refresh(t.Context(), root, "", Updates{}); err != nil {
+			defer index.Close()
+
+			if err := index.Refresh(t.Context(), root, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(old); err != nil {
@@ -165,11 +171,7 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			updates := Updates{Cached: func(files map[string]fileindex.File) {
-				if files["old.xml"].Path != old {
-					t.Errorf("missing previous cache: %+v", files)
-				}
-			}}
+			var update func(Update)
 			var tool string
 			var want error
 			switch scenario {
@@ -189,12 +191,12 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 				}
 				want = fs.ErrPermission
 			case "mount mismatch":
-				cached, err := db.Load(ctx, root)
+				cached, err := index.load(ctx, root)
 				if err != nil {
 					t.Fatal(err)
 				}
 				cached.Volume = "another mount"
-				if err := db.Save(ctx, root, cached); err != nil {
+				if err := index.save(ctx, root, cached); err != nil {
 					t.Fatal(err)
 				}
 				want = ErrVolumeChanged
@@ -206,10 +208,17 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 				if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				updates.Probed = func(fileindex.File) { cancel() }
+				update = func(u Update) {
+					if u.Key != "" {
+						cancel()
+					}
+				}
 				want = context.Canceled
 			case "root replaced during scan":
-				updates.Discovered = func(map[string]fileindex.File, []string) {
+				update = func(u Update) {
+					if len(u.Files) > 0 {
+						return
+					}
 					if err := os.Rename(root, root+"-previous"); err != nil {
 						t.Errorf("move root: %v", err)
 					}
@@ -218,10 +227,10 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 					}
 				}
 			}
-			if err := index.Refresh(ctx, root, tool, updates); err == nil || want != nil && !errors.Is(err, want) {
+			if err := index.Refresh(ctx, root, tool, update); err == nil || want != nil && !errors.Is(err, want) {
 				t.Fatalf("expected scan to fail, got %v", err)
 			}
-			saved, err := db.Load(t.Context(), root)
+			saved, err := index.load(t.Context(), root)
 			if err != nil || len(saved.Files) != 1 || saved.Files["old.xml"].Path != old {
 				t.Fatalf("failed scan replaced the cache: %+v, %v", saved, err)
 			}

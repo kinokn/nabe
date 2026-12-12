@@ -7,44 +7,31 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"unicode/utf8"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
-	"nabe/internal/store"
 )
-
-const probeConcurrency = 2
 
 var ErrVolumeChanged = errors.New("working directory filesystem changed")
 
-type Index struct {
-	db    *store.Store
-	slots chan struct{}
+// An update replaces the directory listing, or just one probed file when
+// Key is set. The recipient owns the maps. Media metadata is read-only.
+type Update struct {
+	Files   map[string]media.File
+	Folders []string
+	Key     string
+	Probed  media.File
 }
 
-func NewIndex(db *store.Store) *Index {
-	return &Index{db: db, slots: make(chan struct{}, probeConcurrency)}
-}
-
-// Updates run serially. Callback maps belong to the recipient and media
-// metadata is shared read-only. Only a completed scan replaces the cache.
-type Updates struct {
-	Cached     func(map[string]fileindex.File)
-	Discovered func(map[string]fileindex.File, []string)
-	Probed     func(fileindex.File)
-}
-
-func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Updates) error {
-	old, err := i.db.Load(ctx, directory)
+func (i *Index) Refresh(ctx context.Context, directory, tool string, publish func(Update)) error {
+	old, err := i.load(ctx, directory)
 	if err != nil {
 		return err
 	}
-	if updates.Cached != nil {
-		updates.Cached(maps.Clone(old.Files))
+	if publish != nil {
+		publish(Update{Files: maps.Clone(old.Files)})
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -71,12 +58,24 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 	if err != nil {
 		return err
 	}
-	if updates.Discovered != nil {
-		updates.Discovered(maps.Clone(found), folders)
+	if publish != nil {
+		publish(Update{Files: maps.Clone(found), Folders: folders})
 	}
 
 	if tool != "" {
-		i.probeVideos(ctx, tool, found, updates.Probed)
+		for key, file := range found {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if media.KindOf(key) != media.Video || file.Media != nil {
+				continue
+			}
+			file = i.probeFile(ctx, tool, file)
+			found[key] = file
+			if publish != nil && ctx.Err() == nil {
+				publish(Update{Key: key, Probed: file})
+			}
+		}
 	}
 
 	// A failed walk, cancellation, or a changed root/mount must not replace the
@@ -98,20 +97,17 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, updates Upd
 	if latest != mounts {
 		return ErrVolumeChanged
 	}
-	// JSON normalizes invalid UTF-8 keys. Keep those observations in the
-	// live view only, so they cannot be cached under another file's name.
-	maps.DeleteFunc(found, func(path string, _ fileindex.File) bool {
-		return !utf8.ValidString(path)
-	})
+	// JSON would normalize invalid UTF-8 keys, possibly merging different files.
+	maps.DeleteFunc(found, func(key string, _ media.File) bool { return !utf8.ValidString(key) })
 	// An empty first scan cannot establish that this is the intended volume.
 	if len(found) == 0 && old.Volume == "" {
 		return nil
 	}
-	return i.db.Save(ctx, directory, store.Snapshot{Volume: mounts.Stable, Files: found})
+	return i.save(ctx, directory, snapshot{Volume: mounts.Stable, Files: found})
 }
 
-func discover(ctx context.Context, directory string, cachedFiles map[string]fileindex.File) (map[string]fileindex.File, []string, error) {
-	found := make(map[string]fileindex.File, len(cachedFiles))
+func discover(ctx context.Context, directory string, cachedFiles map[string]media.File) (map[string]media.File, []string, error) {
+	found := make(map[string]media.File, len(cachedFiles))
 	var folders []string
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -133,8 +129,7 @@ func discover(ctx context.Context, directory string, cachedFiles map[string]file
 			folders = append(folders, path)
 			return nil
 		}
-		kind := fileindex.KindOf(path)
-		if kind == "" || !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || media.KindOf(path) == "" {
 			return nil
 		}
 		info, err := entry.Info()
@@ -159,8 +154,8 @@ func discover(ctx context.Context, directory string, cachedFiles map[string]file
 			return err
 		}
 		key := filepath.ToSlash(relative)
-		file := fileindex.File{
-			Path: path, Directory: directory, RelativePath: key, Kind: kind, Stamp: stamp, Confirmed: true,
+		file := media.File{
+			Path: path, Directory: directory, Stamp: stamp, Confirmed: true,
 		}
 		if cached, ok := cachedFiles[key]; ok && cached.Stamp == stamp {
 			file.Media, file.ProbeError = cached.Media, cached.ProbeError
@@ -171,27 +166,7 @@ func discover(ctx context.Context, directory string, cachedFiles map[string]file
 	return found, folders, err
 }
 
-func (i *Index) probeVideos(ctx context.Context, tool string, files map[string]fileindex.File, notify func(fileindex.File)) {
-	executable, err := exec.LookPath(tool)
-	if err != nil {
-		return // A missing tool leaves videos pending.
-	}
-	for key, file := range files {
-		if ctx.Err() != nil {
-			return
-		}
-		if file.Kind != fileindex.Video || file.Media != nil {
-			continue
-		}
-		file = i.probeFile(ctx, executable, file)
-		files[key] = file
-		if notify != nil && ctx.Err() == nil {
-			notify(file)
-		}
-	}
-}
-
-func (i *Index) probeFile(ctx context.Context, tool string, file fileindex.File) fileindex.File {
+func (i *Index) probeFile(ctx context.Context, tool string, file media.File) media.File {
 	select {
 	case i.slots <- struct{}{}:
 		defer func() { <-i.slots }()

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"nabe/internal/fileindex"
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
 )
@@ -75,7 +74,7 @@ func (o Options) filename(input string) (string, error) {
 	return name, nil
 }
 
-func (o Options) target(file fileindex.File) (string, error) {
+func (o Options) target(file media.File) (string, error) {
 	relative, err := relativeInput(file)
 	if err != nil {
 		return "", err
@@ -99,10 +98,9 @@ func (o Options) target(file fileindex.File) (string, error) {
 	return target, nil
 }
 
-func relativeInput(file fileindex.File) (string, error) {
-	relative := filepath.FromSlash(file.RelativePath)
-	if !filepath.IsAbs(file.Directory) || filepath.Clean(file.Directory) != file.Directory ||
-		!filepath.IsLocal(relative) || relative == "." || filepath.ToSlash(filepath.Clean(relative)) != file.RelativePath ||
+func relativeInput(file media.File) (string, error) {
+	relative, err := filepath.Rel(file.Directory, file.Path)
+	if err != nil || !filepath.IsLocal(relative) || relative == "." ||
 		filepath.Join(file.Directory, relative) != file.Path {
 		return "", fmt.Errorf("input path is outside its working directory: %s", file.Path)
 	}
