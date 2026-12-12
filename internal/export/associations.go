@@ -1,10 +1,11 @@
 package export
 
 import (
+	"maps"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 
 	"nabe/internal/fileindex"
@@ -38,15 +39,25 @@ func NewAssociations(workspace Workspace, template Template) *Associations {
 		files: indexedFiles(workspace), template: template,
 		sources: make(map[string][]fileindex.File), outputs: make(map[string][]fileindex.File),
 	}
-	a.danmaku = indexDanmaku(a.files)
-	for _, file := range a.files {
-		if file.Kind != fileindex.Video {
+	a.danmaku = make(map[string]DanmakuLinks)
+	for _, file := range slices.SortedFunc(maps.Values(a.files), comparePaths) {
+		groupKey := indexPath(stem(file.Path))
+		group := a.danmaku[groupKey]
+		switch file.Kind {
+		case fileindex.XML:
+			group.XML = append(group.XML, file)
+			a.danmaku[groupKey] = group
+			continue
+		case fileindex.Video:
+			group.Videos = append(group.Videos, file)
+			a.danmaku[groupKey] = group
+		default:
 			continue
 		}
 		filename := filepath.Base(file.Path)
 		key := indexPath(filename)
 		a.outputs[key] = append(a.outputs[key], file)
-		if standard, ok := unnumberedName(filename); ok {
+		if standard := unnumberedName(filename); standard != filename {
 			key := indexPath(standard)
 			a.outputs[key] = append(a.outputs[key], file)
 		}
@@ -85,9 +96,7 @@ func (a *Associations) PossibleOutputs(source string) []fileindex.File {
 	if err != nil {
 		return nil
 	}
-	found := make(map[string]fileindex.File)
-	collectRelated(found, file, a.outputs[indexPath(name)])
-	return sortedFiles(found)
+	return related(file, a.outputs[indexPath(name)])
 }
 
 func (a *Associations) PossibleInputs(output string) []fileindex.File {
@@ -95,36 +104,28 @@ func (a *Associations) PossibleInputs(output string) []fileindex.File {
 	if !ok || file.Kind != fileindex.Video {
 		return nil
 	}
-	found := make(map[string]fileindex.File)
 	filename := filepath.Base(output)
-	collectRelated(found, file, a.sources[indexPath(filename)])
-	if standard, ok := unnumberedName(filename); ok {
-		collectRelated(found, file, a.sources[indexPath(standard)])
+	sources := a.sources[indexPath(filename)]
+	if standard := unnumberedName(filename); standard != filename {
+		// Each source generates just one name, so the two groups are disjoint.
+		sources = slices.Concat(sources, a.sources[indexPath(standard)])
+		slices.SortFunc(sources, comparePaths)
 	}
-	return sortedFiles(found)
+	return related(file, sources)
 }
 
-func collectRelated(found map[string]fileindex.File, file fileindex.File, candidates []fileindex.File) {
+func related(file fileindex.File, candidates []fileindex.File) []fileindex.File {
+	var result []fileindex.File
 	for _, candidate := range candidates {
 		if file.Path != candidate.Path &&
 			(file.Stamp.Identity == "" || file.Stamp.Identity != candidate.Stamp.Identity) {
-			found[candidate.Path] = candidate
+			result = append(result, candidate)
 		}
 	}
-}
-
-func sortedFiles(files map[string]fileindex.File) []fileindex.File {
-	result := make([]fileindex.File, 0, len(files))
-	for _, file := range files {
-		result = append(result, file)
-	}
-	sortFiles(result)
 	return result
 }
 
-func sortFiles(files []fileindex.File) {
-	slices.SortFunc(files, func(a, b fileindex.File) int { return strings.Compare(a.Path, b.Path) })
-}
+func comparePaths(a, b fileindex.File) int { return strings.Compare(a.Path, b.Path) }
 
 func indexPath(path string) string {
 	if runtime.GOOS == "windows" {
@@ -133,47 +134,13 @@ func indexPath(path string) string {
 	return path
 }
 
-func unnumberedName(filename string) (string, bool) {
-	ext := filepath.Ext(filename)
-	if !strings.EqualFold(ext, ".mp4") {
-		return "", false
-	}
-	base, ok := strings.CutSuffix(stem(filename), ")")
-	if !ok {
-		return "", false
-	}
-	i := strings.LastIndex(base, " (")
-	if i < 0 {
-		return "", false
-	}
-	number := base[i+2:]
-	n, err := strconv.Atoi(number)
-	if err != nil || n < 1 || strconv.Itoa(n) != number {
-		return "", false
-	}
-	return base[:i] + ext, true
-}
+var numberedSuffix = regexp.MustCompile(` \([1-9][0-9]*\)(?i:\.mp4)$`)
 
-func indexDanmaku(files map[string]fileindex.File) map[string]DanmakuLinks {
-	groups := make(map[string]DanmakuLinks)
-	for _, file := range files {
-		key := indexPath(stem(file.Path))
-		group := groups[key]
-		switch file.Kind {
-		case fileindex.Video:
-			group.Videos = append(group.Videos, file)
-		case fileindex.XML:
-			group.XML = append(group.XML, file)
-		default:
-			continue
-		}
-		groups[key] = group
+func unnumberedName(filename string) string {
+	if suffix := numberedSuffix.FindStringIndex(filename); suffix != nil {
+		return filename[:suffix[0]] + filepath.Ext(filename)
 	}
-	for _, group := range groups {
-		sortFiles(group.Videos)
-		sortFiles(group.XML)
-	}
-	return groups
+	return filename
 }
 
 func (a *Associations) Danmaku(path string) DanmakuLinks {

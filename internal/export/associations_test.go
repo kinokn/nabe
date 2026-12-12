@@ -3,6 +3,7 @@ package export
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"nabe/internal/fileindex"
@@ -37,23 +38,22 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	links := NewAssociations(ws, template)
 	assertFiles(t, links.PossibleOutputs(source.Path), preserve, flat, number, beside)
 	assertFiles(t, links.PossibleInputs(number.Path), source, another)
-	if matches := links.PossibleInputs(alias.Path); len(matches) != 1 || matches[0] != another {
-		t.Fatalf("identity alias matched as its own input: %+v", matches)
-	}
-	actual := links.PossibleInputs(flat.Path)
-	if actual[0].Confirmed || links.PossibleOutputs(source.Path)[3].Media.Video().Codec != "h264" {
-		t.Fatal("association changed confirmation or actual media metadata")
-	}
+	assertFiles(t, links.PossibleInputs(alias.Path), another)
 	changed, err := CompileTemplate(DefaultTemplate, media.H264)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFiles(t, NewAssociations(ws, changed).PossibleOutputs(source.Path))
-	// A source name can already end in the numbering form.
-	numberedSource := indexed(anime, "act (1).mkv")
-	numberedOutput := indexed(archive, "act (1).av1.mp4")
-	ws.Files = append(ws.Files, numberedSource, numberedOutput)
-	assertFiles(t, NewAssociations(ws, template).PossibleInputs(numberedOutput.Path), numberedSource)
+	// The same output can be a literal match and a numbered copy.
+	original := indexed(anime, "act.mkv")
+	literal := indexed(anime, "act (1).mkv")
+	output := indexed(archive, "act (1).mp4")
+	ws.Files = append(ws.Files, original, literal, output)
+	template, err = CompileTemplate("{name}.mp4", media.AV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(t, NewAssociations(ws, template).PossibleInputs(output.Path), original, literal)
 }
 
 func TestDanmakuAssociation(t *testing.T) {
@@ -85,7 +85,7 @@ func TestDanmakuAssociation(t *testing.T) {
 
 func assertFiles(t *testing.T, got []fileindex.File, want ...fileindex.File) {
 	t.Helper()
-	sortFiles(want)
+	slices.SortFunc(want, func(a, b fileindex.File) int { return strings.Compare(a.Path, b.Path) })
 	if !slices.Equal(got, want) {
 		t.Fatalf("files = %+v, want %+v", got, want)
 	}

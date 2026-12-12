@@ -17,8 +17,8 @@ type Selection struct {
 }
 
 type FileRef struct {
-	Path, Directory string
-	Stamp           filesystem.Stamp
+	Selection
+	Directory string
 }
 
 type Decision string
@@ -58,12 +58,11 @@ type Target struct {
 }
 
 type Entry struct {
-	Selection
+	FileRef
 	Match        Match
 	StandardPath string
 	Standard     Target
 	Conflicts    []Conflict
-	Allowed      []Decision
 	Decision     Decision
 	Problem      string
 }
@@ -80,7 +79,11 @@ type Task struct {
 
 type Plan struct {
 	Entries []Entry
-	Tasks   []Task // Populated only by Finalize.
+	Tasks   []Task
+}
+
+type Preview struct {
+	Entries []Entry
 	options Options
 	filter  Filter
 }
@@ -92,94 +95,124 @@ type Request struct {
 	Options   Options
 }
 
-func (r Request) Preview() (Plan, error) {
-	return r.plan(nil, Decisions{})
+func (r Request) Preview() (Preview, error) {
+	selected, err := sortedSelections(r.Selected, Decisions{})
+	if err != nil {
+		return Preview{}, err
+	}
+	entries, _, err := r.review(selected, false)
+	if err != nil {
+		return Preview{}, err
+	}
+	return Preview{Entries: entries, options: r.Options, filter: r.Filter}, nil
 }
 
-// Finalize observes the current files once. Only Replace uses an earlier
-// target observation as approval, and it must still refer to the same file.
-func (r Request) Finalize(preview Plan, decisions Decisions) (Plan, error) {
+// Finalize rechecks the whole batch. Only an overwrite requires approval
+// of the very same file and directory entry seen at preview time.
+func (r Request) Finalize(preview Preview, decisions Decisions) (Plan, error) {
 	if preview.options != r.Options || !preview.filter.equal(r.Filter) {
 		return Plan{}, fmt.Errorf("preview the current export settings before finalizing")
-	}
-	return r.plan(&preview, decisions)
-}
-
-func (r Request) plan(preview *Plan, decisions Decisions) (Plan, error) {
-	template, err := r.Options.compile()
-	if err != nil {
-		return Plan{}, err
 	}
 	selected, err := sortedSelections(r.Selected, decisions)
 	if err != nil {
 		return Plan{}, err
 	}
-	final := preview != nil
-	if final {
-		if len(preview.Entries) != len(selected) {
-			return Plan{}, fmt.Errorf("preview the current selection before finalizing")
-		}
-		for i, selection := range selected {
-			if selection != preview.Entries[i].Selection {
-				return Plan{}, fmt.Errorf("preview the current selection before finalizing: %s", selection.Path)
-			}
+	if len(preview.Entries) != len(selected) {
+		return Plan{}, fmt.Errorf("preview the current selection before finalizing")
+	}
+	for i, selection := range selected {
+		if selection != preview.Entries[i].Selection {
+			return Plan{}, fmt.Errorf("preview the current selection before finalizing: %s", selection.Path)
 		}
 	}
 
-	plan := Plan{Entries: make([]Entry, len(selected))}
-	if !final {
-		plan.options, plan.filter = r.Options, r.Filter
+	entries, batch, err := r.review(selected, true)
+	if err != nil {
+		return Plan{}, err
 	}
-	index := indexedFiles(r.Workspace)
-	var paths filesystem.OutputPaths
-	inputs := inputGuards{make(map[string]bool), make(map[string]bool), make(map[string]bool)}
-	reserved := targetReservations{make(map[string]int), make(map[string]int), make(map[string]bool)}
-	for i, selection := range selected {
-		inputs.paths[selection.Path] = true
-		if identity := selection.Stamp.Identity; identity != "" {
-			inputs.identities[identity] = true
-		}
-		file := index[selection.Path]
-		entry := &plan.Entries[i]
-		entry.Selection, entry.Match = selection, r.Filter.Match(file)
-		switch {
-		case file.Kind != fileindex.Video:
-			entry.Problem = "selected video is no longer in the workspace index"
-		case !file.Confirmed:
-			entry.Problem = "selected video is unconfirmed"
-		case selection.Stamp.Identity == "" || file.Stamp != selection.Stamp:
-			entry.Problem = "selected video has changed"
-		case entry.Match.Status != Matched:
-			entry.Problem = entry.Match.Detail
-			if entry.Problem == "" {
-				entry.Problem = "selected video does not match the input filter"
-			}
-		}
-		if final {
-			// Protect all selected inputs, even if they are skipped or changed.
-			observed, err := paths.Inspect(selection.Path)
-			if observed.Slot != "" {
-				inputs.slots[observed.Slot] = true
-			}
-			if identity := observed.Stamp.Identity; identity != "" {
-				inputs.identities[identity] = true
-			}
-			if entry.Problem == "" && (err != nil || observed.Stamp != selection.Stamp) {
-				entry.Problem = "selected video changed or could not be checked: " + selection.Path
-			}
-		}
+	plan := Plan{Entries: entries}
+	batch.numbered = make(map[string]int)
+	for i := range entries {
+		entry := &entries[i]
 		if entry.Problem != "" {
 			continue
 		}
+		choice := decisions.ByInput[entry.Selection]
+		if choice == "" {
+			choice = entry.Decision
+			if len(entry.Conflicts) > 0 && decisions.Default != "" {
+				choice = decisions.Default
+			}
+		}
+		path, output := entry.StandardPath, entry.Standard.observed
+		entry.Decision = Skip
+		switch choice {
+		case Skip:
+			continue
+		case Replace:
+			previous := preview.Entries[i]
+			approval := previous.Standard.observed
+			if !entry.CanReplace() || !previous.CanReplace() || previous.StandardPath != path ||
+				approval.Stamp != output.Stamp || approval.Slot != output.Slot || approval.Mounts != output.Mounts {
+				entry.Problem = "overwrite unavailable or target changed since preview: " + path
+				continue
+			}
+		case KeepBoth:
+			path, output, err = batch.allocateNumber(path, output.Slot)
+			if err != nil {
+				entry.Problem = err.Error()
+				continue
+			}
+		}
+		entry.Decision = choice
+		plan.Tasks = append(plan.Tasks, Task{
+			Input:      entry.FileRef,
+			OutputPath: path, Output: output, Decision: entry.Decision, Options: r.Options,
+		})
+	}
+	return plan, nil
+}
 
+func (e Entry) CanReplace() bool {
+	return e.Problem == "" && len(e.Conflicts) == 1 && e.Conflicts[0] == ExistingTarget
+}
+
+// Reserve every selected input and standard target before assigning any
+// decisions. A skipped selection still protects its paths from other tasks.
+func (r Request) review(selected []Selection, final bool) ([]Entry, *batchTargets, error) {
+	template, err := r.Options.compile()
+	if err != nil {
+		return nil, nil, err
+	}
+	index := indexedFiles(r.Workspace)
+	entries := make([]Entry, len(selected))
+	batch := &batchTargets{}
+	batch.inputs = inputGuards{make(map[string]bool), make(map[string]bool), make(map[string]bool)}
+	batch.reserved = targetReservations{make(map[string]int), make(map[string]int), make(map[string]bool)}
+	for i, selection := range selected {
+		file := index[selection.Path]
+		entry := &entries[i]
+		entry.Selection, entry.Match = selection, r.Filter.Match(file)
+		entry.Directory = file.Directory
+		entry.Decision = Skip
+		entry.Problem = entry.inputProblem(file)
+		err := batch.protectInput(selection, final)
+		if entry.Problem != "" {
+			continue
+		}
+		if err != nil {
+			entry.Problem = err.Error()
+			continue
+		}
 		entry.StandardPath, err = r.Options.target(template, file)
 		if err != nil {
 			entry.Standard.State = Unsafe
 			entry.Problem = err.Error()
 			continue
 		}
-		observed, err := paths.InspectTarget(entry.StandardPath, final)
-		entry.Standard = Target{observed: observed}
+		observed, err := batch.paths.InspectTarget(entry.StandardPath, final)
+		entry.Standard.observed = observed
+		batch.reserved.reserve(observed)
 		switch {
 		case errors.Is(err, filesystem.ErrUnsafeOutput):
 			entry.Standard.State = Unsafe
@@ -190,77 +223,47 @@ func (r Request) plan(preview *Plan, decisions Decisions) (Plan, error) {
 		default:
 			entry.Standard.State = Missing
 		}
-		reserved.reserve(observed)
 		if err != nil {
 			entry.Problem = err.Error()
 		}
 	}
-
-	numbered := make(map[string]int)
-	for i := range plan.Entries {
-		entry := &plan.Entries[i]
-		outputPath, output := entry.StandardPath, entry.Standard.observed
-		entry.Allowed = []Decision{Skip}
-		entry.Decision = Skip
+	for i := range entries {
+		entry := &entries[i]
 		if entry.Problem != "" {
 			continue
 		}
+		output := entry.Standard.observed
 		if output.Exists {
 			entry.Conflicts = append(entry.Conflicts, ExistingTarget)
 		}
-		if reserved.conflicts(output) {
+		if batch.reserved.conflicts(output) {
 			entry.Conflicts = append(entry.Conflicts, BatchTarget)
 		}
-		if inputs.conflicts(outputPath, output) {
+		if batch.inputs.conflicts(entry.StandardPath, output) {
 			entry.Conflicts = append(entry.Conflicts, InputTarget)
 		}
-		if len(entry.Conflicts) != 0 {
-			if len(entry.Conflicts) == 1 && entry.Conflicts[0] == ExistingTarget {
-				entry.Allowed = append(entry.Allowed, Replace)
-			}
-			entry.Allowed = append(entry.Allowed, KeepBoth)
-		}
-
-		choice := decisions.ByInput[entry.Selection]
-		if choice == "" && len(entry.Conflicts) > 0 {
-			choice = decisions.Default
-		}
-		switch {
-		case choice == Skip:
-			continue
-		case choice == "" && len(entry.Conflicts) == 0:
+		if len(entry.Conflicts) == 0 {
 			entry.Decision = Create
-		case choice == "":
-			continue
-		case choice == Replace && slices.Contains(entry.Allowed, Replace):
-			previous := preview.Entries[i]
-			approval := previous.Standard.observed
-			if !slices.Contains(previous.Allowed, Replace) || previous.StandardPath != outputPath ||
-				approval.Stamp != output.Stamp || approval.Slot != output.Slot || approval.Mounts != output.Mounts {
-				entry.Problem = "overwrite target changed since preview: " + outputPath
-				continue
-			}
-			entry.Decision = Replace
-		case choice == KeepBoth:
-			outputPath, output, err = allocateNumber(outputPath, output.Slot, &paths, inputs, reserved, numbered)
-			if err != nil {
-				entry.Problem = err.Error()
-				continue
-			}
-			entry.Decision = KeepBoth
-		default:
-			entry.Problem = fmt.Sprintf("%s is unavailable for this target", choice)
-			continue
-		}
-		if final {
-			input := index[entry.Path]
-			plan.Tasks = append(plan.Tasks, Task{
-				Input:      FileRef{Path: input.Path, Directory: input.Directory, Stamp: input.Stamp},
-				OutputPath: outputPath, Output: output, Decision: entry.Decision, Options: r.Options,
-			})
 		}
 	}
-	return plan, nil
+	return entries, batch, nil
+}
+
+func (e Entry) inputProblem(file fileindex.File) string {
+	switch {
+	case file.Kind != fileindex.Video:
+		return "selected video is no longer in the workspace index"
+	case !file.Confirmed:
+		return "selected video is unconfirmed"
+	case e.Stamp.Identity == "" || file.Stamp != e.Stamp:
+		return "selected video has changed"
+	case e.Match.Status == Matched:
+		return ""
+	case e.Match.Detail != "":
+		return e.Match.Detail
+	default:
+		return "selected video does not match the input filter"
+	}
 }
 
 func sortedSelections(values []Selection, decisions Decisions) ([]Selection, error) {

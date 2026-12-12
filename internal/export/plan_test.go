@@ -42,10 +42,10 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview, err := r.Preview()
-	if err != nil || len(preview.Tasks) != 0 || len(preview.Entries) != 4 {
+	if err != nil || len(preview.Entries) != 4 {
 		t.Fatalf("preview should show only selected index entries: %+v, %v", preview, err)
 	}
-	if got := entryFor(t, preview, changed.Path); got.Decision != Create {
+	if got := preview.Entries[1]; got.Path != changed.Path || got.Decision != Create {
 		t.Fatalf("preview unexpectedly rechecked the video: %+v", got)
 	}
 	plan, err := r.Finalize(preview, Decisions{})
@@ -54,6 +54,12 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 		t.Fatalf("finalize should use only the current, matching video: %+v, %v", plan, err)
 	}
 	assertMissing(t, plan.Tasks[0].OutputPath)
+	selected := r.Selected
+	r.Selected = selected[1:]
+	if _, err := r.Finalize(preview, Decisions{}); err == nil {
+		t.Fatal("finalized a different selection")
+	}
+	r.Selected = selected
 	r.Options.Codec = media.HEVC
 	if _, err := r.Finalize(preview, Decisions{}); err == nil {
 		t.Fatal("finalized a preview with obsolete settings")
@@ -98,9 +104,6 @@ func TestOverwriteApprovalDoesNotTransferToNewFiles(t *testing.T) {
 	stale, err := r.Finalize(preview, overwrite)
 	if err != nil || len(stale.Tasks) != 0 {
 		t.Fatalf("approval transferred to a new occupant: %+v, %v", stale, err)
-	}
-	if _, err := r.Finalize(stale, overwrite); err == nil {
-		t.Fatal("a failed final plan is not a new preview")
 	}
 	assertContents(t, toA, "after!")
 	assertContents(t, toB, "appeared")
@@ -184,9 +187,10 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := entryFor(t, preview, input.Path)
-			if !slices.Contains(entry.Conflicts, InputTarget) || slices.Contains(entry.Allowed, Replace) {
-				t.Fatalf("input protection missing: %+v", entry)
+			for _, entry := range preview.Entries {
+				if !slices.Contains(entry.Conflicts, InputTarget) || entry.CanReplace() {
+					t.Fatalf("input protection missing: %+v", entry)
+				}
 			}
 			plan, err := r.Finalize(preview, choices)
 			if err != nil {
@@ -285,17 +289,6 @@ func testRequest(roots []string, files []fileindex.File, selected ...fileindex.F
 	return r
 }
 
-func entryFor(t *testing.T, plan Plan, path string) Entry {
-	t.Helper()
-	for _, entry := range plan.Entries {
-		if entry.Selection.Path == path {
-			return entry
-		}
-	}
-	t.Fatalf("missing entry for %s", path)
-	return Entry{}
-}
-
 func writeIndexed(t *testing.T, root, rel string) fileindex.File {
 	t.Helper()
 	file := indexed(root, rel)
@@ -377,7 +370,7 @@ func TestExistingTargetsWithSharedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range preview.Entries {
-		if !slices.Contains(entry.Conflicts, BatchTarget) || slices.Contains(entry.Allowed, Replace) {
+		if !slices.Contains(entry.Conflicts, BatchTarget) || entry.CanReplace() {
 			t.Fatalf("hard-linked targets accepted replacement: %+v", entry)
 		}
 	}

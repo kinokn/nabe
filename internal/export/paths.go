@@ -48,14 +48,9 @@ func (o Options) Validate() error {
 	return err
 }
 
-type templatePart struct {
-	text     string
-	variable bool
-}
-
 type Template struct {
-	parts []templatePart
-	codec media.VideoCodec
+	pattern string
+	codec   media.VideoCodec
 }
 
 func CompileTemplate(pattern string, codec media.VideoCodec) (Template, error) {
@@ -68,54 +63,22 @@ func CompileTemplate(pattern string, codec media.VideoCodec) (Template, error) {
 	if err := filesystem.ValidateFilename(pattern); err != nil {
 		return Template{}, fmt.Errorf("export.name: %w", err)
 	}
-	t := Template{codec: codec}
-	for pattern != "" {
-		i := strings.IndexAny(pattern, "{}")
-		if i == -1 {
-			t.parts = append(t.parts, templatePart{text: pattern})
-			break
-		}
-		if i != 0 {
-			t.parts = append(t.parts, templatePart{text: pattern[:i]})
-		}
-		if pattern[i] == '}' {
-			return Template{}, fmt.Errorf("export.name: unexpected closing brace")
-		}
-		name, rest, ok := strings.Cut(pattern[i+1:], "}")
-		if !ok {
-			return Template{}, fmt.Errorf("export.name: missing closing brace")
-		}
-		switch name {
-		case "name", "ext", "filename", "codec":
-			t.parts = append(t.parts, templatePart{text: name, variable: true})
-		default:
-			return Template{}, fmt.Errorf("export.name: unknown variable %q", name)
-		}
-		pattern = rest
+	t := Template{pattern: pattern, codec: codec}
+	// With an empty input, only unknown or unmatched braces can survive.
+	if strings.ContainsAny(t.render(""), "{}") {
+		return Template{}, fmt.Errorf("export.name: invalid placeholder in %q", pattern)
 	}
 	return t, nil
 }
 
 func (t Template) render(filename string) string {
-	ext := filepath.Ext(filename)
-	var out strings.Builder
-	for _, part := range t.parts {
-		if !part.variable {
-			out.WriteString(part.text)
-			continue
-		}
-		switch part.text {
-		case "name":
-			out.WriteString(strings.TrimSuffix(filename, ext))
-		case "ext":
-			out.WriteString(strings.TrimPrefix(ext, "."))
-		case "filename":
-			out.WriteString(filename)
-		case "codec":
-			out.WriteString(string(t.codec))
-		}
-	}
-	return out.String()
+	// Replace once. Braces in the source filename are literal characters.
+	return strings.NewReplacer(
+		"{name}", stem(filename),
+		"{ext}", strings.TrimPrefix(filepath.Ext(filename), "."),
+		"{filename}", filename,
+		"{codec}", string(t.codec),
+	).Replace(t.pattern)
 }
 
 func (t Template) Filename(input string) (string, error) {
@@ -143,16 +106,13 @@ func (o Options) target(t Template, file fileindex.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := o.Directory
-	switch {
-	case dir == "":
-		dir = filepath.Dir(file.Path)
-	case o.Structure == Preserve:
-		dir = filepath.Join(dir, filepath.Dir(relative))
-	}
 	root := o.Directory
 	if root == "" {
 		root = filepath.Dir(file.Path)
+	}
+	dir := root
+	if o.Directory != "" && o.Structure == Preserve {
+		dir = filepath.Join(root, filepath.Dir(relative))
 	}
 	target := filepath.Join(dir, name)
 	if !filesystem.Contains(root, target) || target == root {
