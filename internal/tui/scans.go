@@ -18,7 +18,7 @@ type scanSession struct {
 	owner     *directoryScan
 	probe     string
 	cancel    context.CancelFunc
-	canceled  bool
+	ctx       context.Context
 	events    chan scanMsg
 }
 
@@ -39,7 +39,7 @@ func (m *model) syncDirectories() tea.Cmd {
 	for path := range m.directories {
 		if !slices.Contains(m.config.WorkingDirs, path) {
 			if scan := m.scans[path]; scan != nil {
-				scan.stop()
+				scan.cancel()
 			}
 			delete(m.directories, path)
 			removed := func(folder string, _ bool) bool {
@@ -66,7 +66,7 @@ func (m *model) refreshAll() tea.Cmd {
 	for _, path := range m.config.WorkingDirs {
 		commands = append(commands, m.startScan(path))
 	}
-	m.rebuildTree()
+	m.refreshRows()
 	return tea.Batch(commands...)
 }
 
@@ -79,7 +79,7 @@ func (m *model) startScan(path string) tea.Cmd {
 	dir.unconfirmFiles()
 	dir.err = nil
 	ctx, cancel := context.WithCancel(context.Background())
-	session := &scanSession{directory: path, owner: dir, cancel: cancel, events: make(chan scanMsg, 4)}
+	session := &scanSession{directory: path, owner: dir, ctx: ctx, cancel: cancel, events: make(chan scanMsg, 4)}
 	if probe := m.dependencies[deps.FFprobe]; probe.Ready {
 		session.probe = probe.Path
 	}
@@ -99,11 +99,6 @@ func (m *model) startScan(path string) tea.Cmd {
 	return waitScan(session)
 }
 
-func (s *scanSession) stop() {
-	s.canceled = true
-	s.cancel()
-}
-
 func (d *directoryScan) unconfirmFiles() {
 	for key, file := range d.files {
 		file.Confirmed = false
@@ -113,7 +108,7 @@ func (d *directoryScan) unconfirmFiles() {
 
 func (m *model) scanning() bool {
 	for _, scan := range m.scans {
-		if !scan.canceled {
+		if scan.ctx.Err() == nil {
 			return true
 		}
 	}
@@ -122,7 +117,7 @@ func (m *model) scanning() bool {
 
 func (m *model) cancelScans() {
 	for path, scan := range m.scans {
-		scan.stop()
+		scan.cancel()
 		if dir := m.directories[path]; dir != nil {
 			dir.unconfirmFiles()
 		}
@@ -144,40 +139,38 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 		return nil
 	}
 	dir := m.directories[path]
-	if msg.done {
-		delete(m.scans, path)
-		session.cancel()
-		if dir == nil {
-			return nil
+	if !msg.done {
+		if dir == session.owner && session.ctx.Err() == nil {
+			if msg.Key != "" {
+				dir.files[msg.Key] = msg.Probed
+			} else {
+				dir.files, dir.folders = msg.Files, msg.Folders
+				m.rebuildTree()
+			}
 		}
-		if dir != session.owner {
-			return m.startScan(path)
-		}
-		if session.canceled {
-			return nil
-		}
-		if msg.err != nil {
-			dir.err = msg.err
-			dir.unconfirmFiles()
-			m.rebuildTree()
-		}
-		if probe := m.dependencies[deps.FFprobe]; probe.Ready && probe.Path != session.probe {
-			cmd := m.startScan(path)
-			m.rebuildTree()
-			return cmd
-		}
-		return nil
-	}
-	if dir != session.owner || session.canceled {
 		return waitScan(session)
 	}
-	if msg.Key != "" {
-		dir.files[msg.Key] = msg.Probed
-	} else {
-		dir.files, dir.folders = msg.Files, msg.Folders
-		m.rebuildTree()
+
+	delete(m.scans, path)
+	defer session.cancel()
+	if dir == nil {
+		return nil
 	}
-	return waitScan(session)
+	if dir != session.owner {
+		return m.startScan(path)
+	}
+	if session.ctx.Err() != nil {
+		return nil
+	}
+	if probe := m.dependencies[deps.FFprobe]; probe.Ready && probe.Path != session.probe {
+		return m.startScan(path)
+	}
+	if msg.err != nil {
+		dir.err = msg.err
+		dir.unconfirmFiles()
+		m.refreshRows()
+	}
+	return nil
 }
 
 func waitScan(session *scanSession) tea.Cmd {

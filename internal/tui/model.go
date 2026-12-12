@@ -27,12 +27,13 @@ type model struct {
 	rows                      []row
 	cursor, top, detailScroll int
 	expanded, searchCollapsed map[string]bool
-	details, searching, help  bool
+	details, help             bool
 	search                    textinput.Model
-	query, status             string
+	status                    string
 	dependencyManager         *deps.Manager
 	dependencies              deps.Report
 	cancelDependencies        context.CancelFunc
+	toolEvents                <-chan tea.Msg
 	setup                     *setupModel
 	settings                  *settingsDialog
 	picker                    *directoryPicker
@@ -51,9 +52,9 @@ func newModel() *model {
 
 func (m *model) Init() tea.Cmd {
 	if m.setup != nil {
-		return m.setupOperation(nil, nil)
+		return m.checkTools(nil, nil)
 	}
-	return tea.Batch(m.syncDirectories(), m.checkDependencies())
+	return tea.Batch(m.syncDirectories(), m.checkTools(nil, nil))
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -63,29 +64,28 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case scanMsg:
 		cmd = m.onScan(msg)
-	case dependenciesChecked:
-		cmd = m.onDependenciesChecked(msg)
 	case foldersMsg:
-		if m.picker == msg.picker && m.picker.path == msg.path {
-			m.picker.dirs, m.picker.err, m.picker.loading = msg.dirs, msg.err, false
+		if m.picker == msg.picker {
+			m.picker.dirs = append(m.picker.dirs, msg.dirs...)
+			m.picker.err, m.picker.loading = msg.err, false
 		}
 	case settingsSaved:
 		cmd = m.onSettingsSaved(msg)
-	case setupDone:
-		cmd = m.onSetupDone(msg)
+	case toolsChecked:
+		cmd = m.onToolsChecked(msg)
 	case deps.Progress:
 		m.setup.progress = msg
-		cmd = waitSetup(m.setup.events)
+		cmd = waitTool(m.toolEvents)
 	case tea.KeyMsg:
 		cmd = m.key(msg)
 	default:
 		switch {
 		case m.setup != nil && m.setup.page == setupEdit:
 			m.setup.input, cmd = m.setup.input.Update(msg)
-		case m.picker != nil && m.picker.editing:
+		case m.picker != nil && m.picker.input.Focused():
 			m.picker.input, cmd = m.picker.input.Update(msg)
-		case m.searching:
-			m.search, cmd = m.search.Update(msg)
+		case m.search.Focused():
+			cmd = m.updateSearch(msg)
 		}
 	}
 	m.top = windowTop(m.top, m.cursor, m.treePage())
@@ -108,19 +108,17 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 			m.help = false
 		}
 		return nil
-	case m.searching:
+	case m.search.Focused():
 		switch key {
 		case "enter", "esc":
 			m.search.Blur()
-			m.searching = false
 			if key == "esc" {
-				m.setQuery("")
+				m.search.Reset()
+				clear(m.searchCollapsed)
+				m.refreshRows()
 			}
 		default:
-			var cmd tea.Cmd
-			m.search, cmd = m.search.Update(msg)
-			m.setQuery(m.search.Value())
-			return cmd
+			return m.updateSearch(msg)
 		}
 		return nil
 	}
@@ -129,13 +127,14 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return tea.Quit
 	case "esc":
 		switch {
-		case m.query != "":
-			m.setQuery("")
+		case m.query() != "":
+			m.search.Reset()
+			clear(m.searchCollapsed)
+			m.refreshRows()
 		case m.details:
 			m.details = false
 		case m.scanning():
 			m.cancelScans()
-			m.rebuildTree()
 			m.notify("status.scan_cancelled")
 		}
 	case "r":
@@ -144,13 +143,13 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "?":
 		m.help = true
 	case "/":
-		m.searching = true
+
 		return m.search.Focus()
 	case "s":
 		m.openSettings()
 	case "d":
 		m.openSettings()
-		return m.openPicker()
+		return m.browseTo(m.config.Base)
 	case "tab":
 		m.details = !m.details
 	case "1", "2", " ", "e", "delete":
@@ -158,7 +157,7 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "left", "h", "right", "l", "enter":
 		if key == "enter" && len(m.config.WorkingDirs) == 0 {
 			m.openSettings()
-			return m.openPicker()
+			return m.browseTo(m.config.Base)
 		}
 		m.treeKey(key)
 	default:
@@ -176,7 +175,7 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *model) isOpen(path string) bool {
-	if m.query != "" {
+	if m.query() != "" {
 		return !m.searchCollapsed[path]
 	}
 	return m.expanded[path]
@@ -205,7 +204,7 @@ func (m *model) treeKey(key string) {
 		return
 	}
 	next := key == "right" || key == "l" || (key == "enter" && !open)
-	if m.query != "" {
+	if m.query() != "" {
 		m.searchCollapsed[n.path] = !next
 	} else {
 		m.expanded[n.path] = next
@@ -241,7 +240,7 @@ func (m *model) rebuildTree() {
 func (m *model) refreshRows() {
 	current := m.current()
 	detailScroll := m.detailScroll
-	m.rows = treeRows(m.tree, m.expanded, m.searchCollapsed, m.query)
+	m.rows = treeRows(m.tree, m.expanded, m.searchCollapsed, m.query())
 	m.cursor = max(0, min(m.cursor, len(m.rows)-1))
 	if current != nil {
 		for candidate := current; candidate != nil; candidate = candidate.parent {
@@ -257,17 +256,17 @@ func (m *model) refreshRows() {
 	}
 }
 
-func (m *model) setQuery(query string) {
-	if query == "" {
-		m.search.SetValue("")
+func (m *model) query() string { return strings.TrimSpace(m.search.Value()) }
+
+func (m *model) updateSearch(msg tea.Msg) tea.Cmd {
+	before := m.query()
+	var cmd tea.Cmd
+	m.search, cmd = m.search.Update(msg)
+	if before != m.query() {
+		clear(m.searchCollapsed)
+		m.refreshRows()
 	}
-	query = strings.TrimSpace(query)
-	if m.query == query {
-		return
-	}
-	m.query = query
-	clear(m.searchCollapsed)
-	m.refreshRows()
+	return cmd
 }
 
 func (m *model) text(key string, args ...any) string { return i18n.Text(m.language, key, args...) }

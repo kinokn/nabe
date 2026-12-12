@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,31 +22,38 @@ const (
 )
 
 type settingsDialog struct {
-	draft  config.Settings
-	cursor int
-	saving bool
-	err    error
+	dirs     []string
+	language string
+	cursor   int
+	saving   bool
+	err      error
 }
 
 type directoryPicker struct {
-	path             string
-	dirs             []string
-	cursor           int
-	editing, loading bool
-	input            textinput.Model
-	err              error
+	path    string
+	dirs    []string
+	cursor  int
+	loading bool
+	input   textinput.Model
+	err     error
 }
 
 type foldersMsg struct {
 	picker *directoryPicker
-	path   string
 	dirs   []string
 	err    error
 }
 
-func readFolders(picker *directoryPicker, path string) tea.Cmd {
+// A new picker identifies this read even when the user returns to the
+// same path before an earlier read completes.
+func (m *model) browseTo(path string) tea.Cmd {
+	picker := &directoryPicker{path: path, loading: true}
+	m.picker = picker
+	if parent := filepath.Dir(path); parent != path {
+		picker.dirs = []string{parent}
+	}
 	return func() tea.Msg {
-		result := foldersMsg{picker: picker, path: path}
+		result := foldersMsg{picker: picker}
 		if err := filesystem.CheckPath(path); err != nil {
 			result.err = err
 			return result
@@ -68,28 +75,15 @@ type settingsSaved struct {
 }
 
 func (m *model) openSettings() {
-	m.settings = &settingsDialog{draft: m.config}
-	m.settings.draft.WorkingDirs = slices.Clone(m.config.WorkingDirs)
-}
-
-func (m *model) openPicker() tea.Cmd {
-	m.picker = &directoryPicker{}
-	return m.browseTo(m.settings.draft.Base)
-}
-
-func (m *model) browseTo(path string) tea.Cmd {
-	p := m.picker
-	p.path, p.dirs, p.cursor, p.err, p.loading = path, nil, 0, nil, true
-	return readFolders(p, path)
+	m.settings = &settingsDialog{dirs: slices.Clone(m.config.WorkingDirs), language: m.config.Language}
 }
 
 func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 	p, key := m.picker, msg.String()
-	if p.editing {
+	if p.input.Focused() {
 		switch key {
 		case "esc":
 			p.input.Blur()
-			p.editing = false
 		case "enter":
 			value := p.input.Value()
 			if value == "" {
@@ -101,7 +95,6 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			p.input.Blur()
-			p.editing = false
 			return m.browseTo(path)
 		default:
 			var cmd tea.Cmd
@@ -114,7 +107,6 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 	case "esc", "ctrl+c":
 		m.picker = nil
 	case "p":
-		p.editing, p.err = true, nil
 		p.input = textinput.New()
 		p.input.Prompt = "> "
 		p.input.Width = max(1, m.width-8)
@@ -126,45 +118,19 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			return m.browseTo(parent)
 		}
 	case "enter", "l", "right":
-		entry := m.pickerEntries()[p.cursor]
-		switch entry.kind {
-		case pickerFolder:
-			return m.browseTo(entry.path)
-		case pickerUse:
-			if key != "enter" || p.err != nil || p.loading {
-				return nil
-			}
+		if p.cursor > 0 {
+			return m.browseTo(p.dirs[p.cursor-1])
+		}
+		if key == "enter" && p.err == nil && !p.loading {
 			s := m.settings
-			s.draft.WorkingDirs = append(s.draft.WorkingDirs, entry.path)
-			s.cursor, s.err = len(s.draft.WorkingDirs), nil
+			s.dirs = append(s.dirs, p.path)
+			s.cursor, s.err = len(s.dirs), nil
 			m.picker = nil
 		}
 	default:
-		p.cursor = moveCursor(key, p.cursor, len(m.pickerEntries()), m.dialogPage())
+		p.cursor = moveCursor(key, p.cursor, len(p.dirs)+1, m.dialogPage())
 	}
 	return nil
-}
-
-type pickerEntry struct {
-	kind        int
-	label, path string
-}
-
-const (
-	pickerUse = iota
-	pickerFolder
-)
-
-func (m *model) pickerEntries() []pickerEntry {
-	p := m.picker
-	entries := []pickerEntry{{pickerUse, m.text("picker.use"), p.path}}
-	if parent := filepath.Dir(p.path); parent != p.path {
-		entries = append(entries, pickerEntry{pickerFolder, m.text("picker.parent"), parent})
-	}
-	for _, path := range p.dirs {
-		entries = append(entries, pickerEntry{pickerFolder, safe(filepath.Base(path)) + string(os.PathSeparator), path})
-	}
-	return entries
 }
 
 func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
@@ -179,13 +145,13 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	}
-	dirs := len(s.draft.WorkingDirs)
+	dirs := len(s.dirs)
 	switch key {
 	case "a":
-		return m.openPicker()
+		return m.browseTo(m.config.Base)
 	case "delete", "backspace":
 		if s.cursor < dirs {
-			s.draft.WorkingDirs = slices.Delete(s.draft.WorkingDirs, s.cursor, s.cursor+1)
+			s.dirs = slices.Delete(s.dirs, s.cursor, s.cursor+1)
 			s.err = nil
 		}
 	case "enter", " ", "left", "right", "h", "l":
@@ -193,21 +159,20 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 		switch s.cursor - dirs {
 		case setAddDirectory:
 			if change {
-				return m.openPicker()
+				return m.browseTo(m.config.Base)
 			}
 		case setLanguage:
-			if s.draft.Language == "en" {
-				s.draft.Language = "zh"
+			if s.language == "en" {
+				s.language = "zh"
 			} else {
-				s.draft.Language = "en"
+				s.language = "en"
 			}
 		case setDependencies:
 			if change && m.dependencyManager != nil {
 				if m.cancelDependencies != nil {
-					s.err = fmt.Errorf("%s", m.text("status.checking_dependencies"))
+					s.err = errors.New(m.text("status.checking_dependencies"))
 				} else {
-					paths, err := m.dependencyManager.SearchPaths()
-					m.setup = &setupModel{paths: paths, err: err}
+					m.setup = &setupModel{}
 				}
 			}
 		case setSave:
@@ -223,7 +188,8 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *model) saveSettings() tea.Cmd {
 	s := m.settings
-	before, next := m.config, s.draft
+	before, next := m.config, m.config
+	next.WorkingDirs, next.Language = s.dirs, s.language
 	s.saving, s.err = true, nil
 	return func() tea.Msg {
 		saved, err := config.Save(before, next)
@@ -248,7 +214,7 @@ func (m *model) dialogPage() int { return max(1, m.treePage()-2) }
 
 func (m *model) settingsLines(width int) []string {
 	s := m.settings
-	dirs := s.draft.WorkingDirs
+	dirs := s.dirs
 	page := m.dialogPage()
 	top := windowTop(0, s.cursor, page)
 	var lines []string
@@ -258,7 +224,7 @@ func (m *model) settingsLines(width int) []string {
 			lines = append(lines, m.menuLine(i == s.cursor, m.text("settings.add_directory")))
 		case setLanguage:
 			language := "English"
-			if s.draft.Language == "zh" {
+			if s.language == "zh" {
 				language = "简体中文"
 			}
 			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.language"), language, width-2)))
@@ -283,14 +249,22 @@ func (m *model) settingsLines(width int) []string {
 func (m *model) pickerLines(width int) []string {
 	p := m.picker
 	lines := []string{m.skin.Muted.Render(tail(safe(p.path), width))}
-	if p.editing {
+	if p.input.Focused() {
 		return append(lines, p.input.View(), m.text("picker.path_hint"))
 	}
-	entries := m.pickerEntries()
 	page := m.dialogPage()
 	top := windowTop(0, p.cursor, page)
-	for i := top; i < min(len(entries), top+page); i++ {
-		lines = append(lines, m.menuLine(i == p.cursor, entries[i].label))
+	for i := top; i < min(len(p.dirs)+1, top+page); i++ {
+		label := m.text("picker.use")
+		if i > 0 {
+			path := p.dirs[i-1]
+			if path == filepath.Dir(p.path) {
+				label = m.text("picker.parent")
+			} else {
+				label = safe(filepath.Base(path)) + string(os.PathSeparator)
+			}
+		}
+		lines = append(lines, m.menuLine(i == p.cursor, label))
 	}
 	if p.loading {
 		lines = append(lines, m.text("picker.loading"))

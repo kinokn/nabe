@@ -42,13 +42,10 @@ func Run(options Options) error {
 		m.notify("status.theme_failed", options.ThemeErr)
 	}
 	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
-	if m.setup != nil && m.setup.cancel != nil {
-		m.setup.cancel()
-		for range m.setup.events {
-		}
-	}
 	if m.cancelDependencies != nil {
 		m.cancelDependencies()
+		for range m.toolEvents {
+		}
 	}
 	m.stopScans()
 	return err

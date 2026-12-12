@@ -48,11 +48,7 @@ func tone(label string, color lipgloss.Color) string {
 	return lipgloss.NewStyle().Foreground(color).Render(label)
 }
 
-func (m *model) panel(title string, lines []string, width, height int, focused bool) string {
-	return m.panelWithStatus(title, "", lines, width, height, focused)
-}
-
-func (m *model) panelWithStatus(title, status string, lines []string, width, height int, focused bool) string {
+func (m *model) panel(title, status string, lines []string, width, height int, focused bool) string {
 	inner := max(1, width-4)
 	border := m.skin.Colors.Border
 	if focused {
@@ -170,7 +166,7 @@ func (m *model) treeLines(width int) []string {
 				name = m.text("paths.workspace")
 			} else if r.node.dir != nil && r.node.dir.err != nil {
 				label = m.text("status.directory_scan_failed")
-			} else if scan := m.scans[r.node.path]; scan != nil && !scan.canceled {
+			} else if scan := m.scans[r.node.path]; scan != nil && scan.ctx.Err() == nil {
 				label = m.text("status.directory_scanning")
 			}
 			marker := "▸ "
@@ -255,7 +251,7 @@ func (m *model) detailView(width int) string {
 	if n := m.current(); n != nil && n.fileKey != "" {
 		status = m.probeLabel(n.dir.files[n.fileKey])
 	}
-	return m.panelWithStatus(m.text("panel.details"), status, lines[top:], width, m.treeHeight(), m.details)
+	return m.panel(m.text("panel.details"), status, lines[top:], width, m.treeHeight(), m.details)
 }
 
 func (m *model) modal(width int) (string, []string) {
@@ -291,15 +287,15 @@ func (m *model) View() string {
 	title, contents := m.modal(width - 4)
 	switch {
 	case title != "":
-		lines = append(lines, m.panel(title, contents, width, m.treeHeight(), true))
+		lines = append(lines, m.panel(title, "", contents, width, m.treeHeight(), true))
 	case m.wide():
 		left := width * 60 / 100
-		tree := m.panel(m.text("panel.files"), m.treeLines(left-4), left, m.treeHeight(), !m.details)
+		tree := m.panel(m.text("panel.files"), "", m.treeLines(left-4), left, m.treeHeight(), !m.details)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, tree, m.detailView(width-left)))
 	case m.details:
 		lines = append(lines, m.detailView(width))
 	default:
-		lines = append(lines, m.panel(m.text("panel.files"), m.treeLines(width-4), width, m.treeHeight(), true))
+		lines = append(lines, m.panel(m.text("panel.files"), "", m.treeLines(width-4), width, m.treeHeight(), true))
 	}
 	status := m.status
 	if m.scanning() {
@@ -308,7 +304,7 @@ func (m *model) View() string {
 	if status == "" && m.dependencyManager != nil && m.cancelDependencies == nil && !m.dependencies[deps.FFprobe].Ready {
 		status = m.text("status.probe_unavailable")
 	}
-	if m.searching {
+	if m.search.Focused() {
 		status = m.search.View()
 	} else {
 		status = safe(status)

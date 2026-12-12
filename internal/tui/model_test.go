@@ -11,7 +11,6 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
-	"nabe/internal/media"
 	"nabe/internal/scanner"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -41,14 +40,23 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 		t.Fatal("expected the workspace with an empty-state entry")
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
+	late := m.browseTo(first)()
+	m.Update(m.browseTo(other)())
+	if err := os.Mkdir(filepath.Join(first, "new-folder"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	m.Update(m.browseTo(first)())
+	m.Update(late)
+	if !slices.Contains(m.picker.dirs, filepath.Join(first, "new-folder")) {
+		t.Fatal("late listing replaced the current folder")
+	}
 	m.key(tea.KeyMsg{Type: tea.KeyPgDown})
 	picker := m.picker
-	if picker.cursor < 2 || !strings.Contains(strings.Join(m.pickerLines(80), "\n"), "› "+m.pickerEntries()[picker.cursor].label) {
+	if picker.cursor < 2 || !strings.Contains(strings.Join(m.pickerLines(80), "\n"), "› "+filepath.Base(picker.dirs[picker.cursor-1])) {
 		t.Fatal("page down did not bring the selected folder into view")
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
-	if picker.path == first || picker.cursor != 0 || len(m.settings.draft.WorkingDirs) != 0 {
+	if m.picker.path == first || m.picker.cursor != 0 || len(m.settings.dirs) != 0 {
 		t.Fatal("browsing should reset the cursor and leave the draft alone")
 	}
 	m.Update(m.browseTo(first)())
@@ -56,7 +64,7 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})())
 	m.Update(m.browseTo(other)())
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
-	if len(m.config.WorkingDirs) != 0 || !slices.Equal(m.settings.draft.WorkingDirs, []string{first, other}) {
+	if len(m.config.WorkingDirs) != 0 || !slices.Equal(m.settings.dirs, []string{first, other}) {
 		t.Fatal("choosing directories did not preserve the ordered draft")
 	}
 	m.Update(m.saveSettings()())
@@ -80,21 +88,15 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 }
 
 func TestFileBrowsingAndDisabledOperations(t *testing.T) {
-	root := t.TempDir()
+	base := t.TempDir()
+	root := filepath.Join(base, "work")
 	mp4 := filepath.Join(root, "same.mp4")
 	xml := filepath.Join(root, "same.xml")
-	if err := os.WriteFile(mp4, []byte("media"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	m := newModel()
-	m.config.WorkingDirs = []string{root}
-	m.syncDirectories()
-	dir := m.directories[root]
-	dir.files = map[string]media.File{
-		"same.mp4": {Path: mp4, Directory: root, Confirmed: true},
-		"same.xml": {Path: xml, Directory: root, Confirmed: true},
-	}
-	m.rebuildTree()
+	writeFixture(t, mp4, "media")
+	writeFixture(t, xml, "xml")
+	m := workspaceModel(t, base, "working_dirs = ['work']\n")
+	m.Init()
+	m.finishScan(t, root)
 	if len(m.rows) != 4 || m.rows[2].node.path != mp4 || m.rows[3].node.path != xml {
 		t.Fatalf("same-stem files were not shown independently: %+v", m.rows)
 	}
@@ -103,17 +105,19 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	if !m.details || !strings.Contains(m.View(), "Pending probe") {
 		t.Fatal("file details did not show the pending probe")
 	}
-	// While a scan is in progress, a probe update changes the selected file's
-	// details without moving the selection.
-	m.scans[root] = &scanSession{directory: root, owner: dir}
-	selected := m.current().path
-	probed := dir.files["same.mp4"]
-	probed.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720}}}
-	m.Update(scanMsg{session: m.scans[root], Update: scanner.Update{Key: "same.mp4", Probed: probed}})
-	if m.current().path != selected || !strings.Contains(m.View(), "av1 1280×720") {
+	// When the tool becomes available the selected file gains details in place.
+	tool := filepath.Join(base, "ffprobe")
+	if err := os.WriteFile(tool, []byte(`#!/bin/sh
+echo '{"streams":[{"codec_type":"video","codec_name":"av1","width":1280,"height":720}],"format":{"format_name":"mp4"}}'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.dependencies = deps.Report{deps.FFprobe: {Ready: true, Path: tool}}
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.finishScan(t, root)
+	if m.current().path != mp4 || !strings.Contains(m.View(), "av1 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
 	}
-	delete(m.scans, root)
 	for _, key := range []tea.KeyMsg{
 		{Type: tea.KeyRunes, Runes: []rune("1")}, {Type: tea.KeyRunes, Runes: []rune("2")},
 		{Type: tea.KeyDelete}, {Type: tea.KeySpace}, {Type: tea.KeyRunes, Runes: []rune("e")},
@@ -159,7 +163,9 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 		m.tree.children[0].children[0].path != emptyFolder {
 		t.Fatalf("workspace order, root labels or internal hierarchy changed: %+v", m.tree.children)
 	}
-	m.setQuery("Season01 EP01")
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Season01 EP01")})
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	if len(m.rows) != 7 {
 		t.Fatalf("search did not show both independent subtrees: %+v", m.rows)
 	}
@@ -209,7 +215,7 @@ func TestRemoveAndReaddWhileScanning(t *testing.T) {
 	}
 	writeFixture(t, filepath.Join(root, "new.xml"), "new")
 	m.openSettings()
-	m.Update(m.openPicker()())
+	m.Update(m.browseTo(m.config.Base)())
 	m.Update(m.browseTo(root)())
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(m.saveSettings()())
@@ -234,11 +240,14 @@ func TestStandaloneSetupChecksToolsAndCanRemoveLastSearchPath(t *testing.T) {
 	m := newModel()
 	m.dependencyManager, m.setup = manager, &setupModel{}
 	m.Update(m.Init()())
-	if !slices.Equal(m.setup.paths, []string{"custom"}) || !strings.Contains(m.View(), "Missing") {
+	if !strings.Contains(m.View(), "Missing") {
 		t.Fatalf("initial check failed: %s", m.View())
 	}
 	m.key(tea.KeyMsg{Type: tea.KeyDown})
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(m.View(), "custom") {
+		t.Fatal("saved search path is missing")
+	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyDelete})())
 	if paths, err := manager.SearchPaths(); err != nil || len(paths) != 0 || m.setup.err != nil {
 		t.Fatalf("remaining paths: %v, %v, %v", paths, err, m.setup.err)
