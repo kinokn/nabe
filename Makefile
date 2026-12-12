@@ -25,9 +25,9 @@ help:
 	  'make package      Assemble a lightweight package in build/package/nabe/' \
 	  'make package-offline   Assemble a personal offline archive in build/offline/' \
 	  'make smoke-test   Check a portable package in isolation' \
-	  'make release VERSION=0.1.0   Build and verify the archive for Git tag v0.1.0' \
-	  'make preview VERSION=0.1.0   Build a local preview archive in dist/preview/' \
-	  'make clean        Remove build/ intermediates'
+	  'make release VERSION=X.Y.Z   Build and verify the archive for Git tag vX.Y.Z' \
+	  'make preview VERSION=0.0.0-local   Build a local preview archive in dist/preview/' \
+	  'make clean        Remove staged packages and binaries'
 
 tooling:
 	@mkdir -p -- "$(TMPDIR)"
@@ -75,17 +75,11 @@ package-offline: deps
 smoke-test: package
 	@bash scripts/package.sh smoke-test
 
-release: tooling
-	@bash scripts/build.sh validate-release
+release preview: tooling
+	@bash scripts/build.sh validate-$@
 	+$(MAKE) check
 	+$(MAKE) build
-	@bash scripts/package.sh release
-
-preview: tooling
-	@bash scripts/build.sh validate-preview
-	+$(MAKE) check
-	+$(MAKE) build
-	@bash scripts/package.sh preview
+	@bash scripts/package.sh $@
 
 clean:
 	@bash scripts/package.sh clean

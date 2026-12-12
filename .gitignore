@@ -9,6 +9,7 @@
 /.agents/
 /.aws/
 /.codex/
+/.codegraph/
 
 nabe.conf
 nabe.local.conf

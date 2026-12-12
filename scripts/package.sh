@@ -12,31 +12,23 @@ packaged_lock=metadata/dependencies.lock
 package_files=(README.md LICENSE conf/nabe.example.toml "${license_files[@]}" "$build_info" "$packaged_lock")
 dirs=(bin conf data fonts logs tmp licenses metadata)
 
+# A staged binary may have been run in place. Only remove entries that
+# match the type and path of a file or directory we ship.
 assert_disposable() {
-    local root=$1 file relative
-    [[ -e "$root" || -L "$root" ]] || return 0
-    if [[ -d "$root" && ! -L "$root" ]]; then
-        find "$root" -mindepth 1 -print0 | while IFS= read -r -d '' file; do
-            relative=${file#"$root/"}
-            case "$relative" in
-                bin|conf|data|fonts|logs|tmp|licenses|metadata|docs)
-                    [[ -d "$file" && ! -L "$file" ]] && continue ;;
-                nabe|LICENSE|README.md|bin/ffmpeg|bin/ffprobe|bin/DanmakuFactory|conf/nabe.example.toml|\
-                licenses/THIRD_PARTY_NOTICES.md|licenses/Go-dependencies.txt|licenses/FFmpeg-GPL-3.0.txt|\
-                licenses/DanmakuFactory-MIT.txt|metadata/BUILD-INFO|metadata/dependencies.lock)
-                    [[ -f "$file" && ! -L "$file" ]] && continue ;;
-                # Accept only the known files from older staging layouts.
-                THIRD_PARTY_NOTICES.md|VERSION|BUILD-INFO|docs/distribution.md|docs/usage.md|\
-                licenses/README.md|licenses/Nabe.txt|licenses/dependencies.lock)
-                    [[ -f "$file" && ! -L "$file" ]] && continue ;;
-            esac
-            printf 'Package contains runtime files or unexpected paths. Preserve them before replacing %s.\n' "$root" >&2
-            return 1
-        done
-        return $?
+    local root=$1 entry expected
+    local files=(nabe "${package_files[@]}" "${bin_files[@]/#/bin/}")
+    if [[ -L build || -L "${root%/*}" || -L "$root" || ( -e "$root" && ! -d "$root" ) ]]; then
+        printf 'Unexpected package path %s\n' "$root" >&2
+        return 1
     fi
-    printf 'Unexpected package path %s\n' "$root" >&2
-    return 1
+    [[ -d "$root" ]] || return 0
+    find "$root" -mindepth 1 -printf '%y %P\0' | while IFS= read -r -d '' entry; do
+        for expected in "${dirs[@]/#/d }" "${files[@]/#/f }"; do
+            [[ "$entry" == "$expected" ]] && continue 2
+        done
+        printf 'Unexpected entry %q in %s. Preserve it before replacing this package.\n' "$entry" "$root" >&2
+        return 1
+    done
 }
 
 if [[ "$mode" == clean ]]; then
@@ -143,9 +135,7 @@ smoke() {
             fi
             [[ "$report" == *"3 dependencies unavailable"* ]]
             env -i PATH= "$sample/nabe" setup --manual > "$work/manual.txt"
-            [[ -s "$work/manual.txt" ]]
-        fi
-        if [[ "$bundle" != offline ]]; then
+            grep -Fq "sha256sum -c" "$work/manual.txt"
             cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
         fi
         printf 'working_dirs = [\n    "input",\n    "other",\n]\n' > "$sample/conf/nabe.toml"
