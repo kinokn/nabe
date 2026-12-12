@@ -111,11 +111,12 @@ esac
 	}
 
 	results := make(map[string]media.File)
-	if err := index.Refresh(t.Context(), root, tool, func(u Update) {
+	record := func(u Update) {
 		if u.Key != "" {
 			results[u.Key] = u.Probed
 		}
-	}); err != nil {
+	}
+	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"changing.mp4", "vanishing.mp4"} {
@@ -128,15 +129,22 @@ esac
 		t.Fatalf("unrelated probes: %+v", results)
 	}
 
+	// A selected tool that disappeared must produce a visible, retryable error.
+	if err := os.Remove(tool); err != nil {
+		t.Fatal(err)
+	}
+	clear(results)
+	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
+		t.Fatal(err)
+	}
+	if results["broken.mp4"].ProbeError == "" {
+		t.Fatal("missing ffprobe left the video pending")
+	}
 	// Retry a failed probe even when the fingerprint is unchanged.
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(t.Context(), root, tool, func(u Update) {
-		if u.Key != "" {
-			results[u.Key] = u.Probed
-		}
-	}); err != nil {
+	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
 		t.Fatal(err)
 	}
 	if retried := results["broken.mp4"]; retried.Media == nil || retried.ProbeError != "" {

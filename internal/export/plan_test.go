@@ -24,8 +24,10 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 	waiting := writeIndexed(t, root, "waiting.mkv")
 	xml := writeIndexed(t, root, "movie.xml")
 	unselected := writeIndexed(t, root, "unselected.mkv")
-	files := []media.File{ready, changed, cached, waiting, xml, unselected}
-	r := testRequest([]string{root}, files, ready, changed, cached, waiting)
+	r := testRequest(ready, changed, cached, waiting, xml, unselected)
+	delete(r.Selected, xml.Path)
+	delete(r.Selected, unselected.Path)
+	r.Options.Directory = filepath.Join(root, "export")
 	var err error
 	r.Filter, err = (InputFilter{Codec: []string{"av1"}}).Compile()
 	if err != nil {
@@ -47,12 +49,20 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 	if got := preview.Entries[1]; got.Input.Path != changed.Path || got.Decision != Create {
 		t.Fatalf("preview unexpectedly rechecked the video: %+v", got)
 	}
+	if err := os.Mkdir(r.Options.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := r.Finalize(preview, Decisions{})
-	if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Input.Path != ready.Path ||
+	if err != nil || len(plan.Skipped) != 3 || len(plan.Tasks) != 1 || plan.Tasks[0].Input.Path != ready.Path ||
 		plan.Tasks[0].Input.Stamp != ready.Stamp || plan.Tasks[0].Decision != Create {
 		t.Fatalf("finalize should use only the current, matching video: %+v, %v", plan, err)
 	}
-	assertMissing(t, plan.Tasks[0].Output.Path)
+	out := plan.Tasks[0].Output
+	if old := preview.Entries[2]; old.Input.Path != ready.Path || len(old.Output.ParentSlots) != 1 ||
+		out.Slot == old.Output.Slot || len(out.ParentSlots) != 0 {
+		t.Fatalf("new parent was not rechecked: %+v", out)
+	}
+	assertMissing(t, out.Path)
 	delete(r.Selected, ready.Path)
 	if _, err := r.Finalize(preview, Decisions{}); err == nil {
 		t.Fatal("finalized a different selection")
@@ -74,7 +84,7 @@ func TestOverwriteApprovalDoesNotTransferToNewFiles(t *testing.T) {
 	a, b := writeIndexed(t, root, "a.mkv"), writeIndexed(t, root, "b.mkv")
 	toA, toB := filepath.Join(out, "a.av1.mp4"), filepath.Join(out, "b.av1.mp4")
 	writeFile(t, toA, "before")
-	r := testRequest([]string{root}, []media.File{a, b}, a, b)
+	r := testRequest(a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -122,7 +132,7 @@ func TestKeepBothReservesDiskInputsAndStandardTargets(t *testing.T) {
 	if err := os.Symlink("missing.mp4", filepath.Join(out, "movie (1).mp4")); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{one, two, out}, []media.File{a, b, c, d}, b, c, a, d)
+	r := testRequest(b, c, a, d)
 	r.Options.Directory, r.Options.Name, r.Options.Structure = out, "{name}.mp4", Flat
 	preview, err := r.Preview()
 	if err != nil {
@@ -161,7 +171,8 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			root := t.TempDir()
 			input := writeIndexed(t, root, "video.mkv")
 			out := filepath.Join(root, "video.mp4")
-			var extra []media.File
+			var selected []media.File
+			choices := Decisions{Default: KeepBoth}
 			switch mode {
 			case "self":
 				input = writeIndexed(t, root, "video.mp4")
@@ -175,16 +186,12 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 				}
 				input.Stamp = stamp
 			case "other selected input":
-				extra = append(extra, writeIndexed(t, root, "video.mp4"))
+				other := writeIndexed(t, root, "video.mp4")
+				selected = append(selected, other)
+				choices.ByInput = map[Selection]Decision{{Path: other.Path, Stamp: other.Stamp}: Skip}
 			}
-			r := testRequest([]string{root}, append(slices.Clone(extra), input), input)
+			r := testRequest(append(selected, input)...)
 			r.Options.Name = "{name}.mp4"
-			choices := Decisions{Default: KeepBoth, ByInput: make(map[Selection]Decision)}
-			if mode == "other selected input" {
-				s := Selection{Path: extra[0].Path, Stamp: extra[0].Stamp}
-				r.Selected[s.Path] = s.Stamp
-				choices.ByInput[s] = Skip
-			}
 			preview, err := r.Preview()
 			if err != nil {
 				t.Fatal(err)
@@ -195,11 +202,8 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 				}
 			}
 			plan, err := r.Finalize(preview, choices)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(plan.Tasks) != 1 || plan.Tasks[0].Output.Path != filepath.Join(root, "video (1).mp4") {
-				t.Fatalf("could not choose safe numbered path: %+v", plan)
+			if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Output.Path != filepath.Join(root, "video (1).mp4") {
+				t.Fatalf("could not choose safe numbered path: %+v, %v", plan, err)
 			}
 			assertContents(t, out, "media")
 		})
@@ -211,7 +215,7 @@ func TestPlannedFileAndDirectoryConflict(t *testing.T) {
 	one, out := filepath.Join(base, "library"), filepath.Join(base, "out")
 	a := writeIndexed(t, one, "archive.mkv")
 	b := writeIndexed(t, one, "archive.mp4/inner.mkv")
-	r := testRequest([]string{one}, []media.File{a, b}, a, b)
+	r := testRequest(a, b)
 	r.Options.Directory, r.Options.Name = out, "{name}.mp4"
 	preview, err := r.Preview()
 	if err != nil {
@@ -242,7 +246,7 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 			if err := os.Mkdir(out, 0700); err != nil {
 				t.Fatal(err)
 			}
-			r := testRequest([]string{root}, []media.File{input}, input)
+			r := testRequest(input)
 			r.Options.Directory = out
 			switch mode {
 			case "dangling output symlink":
@@ -280,15 +284,17 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 	}
 }
 
-func testRequest(roots []string, files []media.File, selected ...media.File) Request {
+func testRequest(files ...media.File) Request {
+	var roots []string
 	r := Request{
-		Workspace: NewWorkspace(roots, files),
-		Selected:  make(map[string]filesystem.Stamp),
-		Options:   Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1},
+		Selected: make(map[string]filesystem.Stamp),
+		Options:  Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1},
 	}
-	for _, file := range selected {
+	for _, file := range files {
+		roots = append(roots, file.Directory)
 		r.Selected[file.Path] = file.Stamp
 	}
+	r.Workspace = NewWorkspace(roots, files)
 	return r
 }
 
@@ -340,7 +346,7 @@ func TestTargetFilesystemCaseSemantics(t *testing.T) {
 	if !folded && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{one, two}, []media.File{a, b}, a, b)
+	r := testRequest(a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -366,7 +372,7 @@ func TestExistingTargetsWithSharedIdentity(t *testing.T) {
 	if err := os.Link(toA, toB); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{root}, []media.File{a, b}, a, b)
+	r := testRequest(a, b)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {
@@ -379,26 +385,6 @@ func TestExistingTargetsWithSharedIdentity(t *testing.T) {
 	}
 	if plan, err := r.Finalize(preview, Decisions{Default: KeepBoth}); err != nil || len(plan.Tasks) != 2 {
 		t.Fatalf("could not plan distinct targets: %+v", plan)
-	}
-}
-
-func TestNewOutputUsesTheCurrentParent(t *testing.T) {
-	base := t.TempDir()
-	root, out := filepath.Join(base, "input"), filepath.Join(base, "out")
-	video := writeIndexed(t, root, "movie.mkv")
-	r := testRequest([]string{root}, []media.File{video}, video)
-	r.Options.Directory = out
-	preview, err := r.Preview()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(out, 0700); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := r.Finalize(preview, Decisions{})
-	if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Decision != Create ||
-		plan.Tasks[0].Output.Slot == preview.Entries[0].Output.Slot || len(plan.Tasks[0].Output.ParentSlots) != 0 {
-		t.Fatalf("final plan did not use the newly created parent: %+v, %v", plan, err)
 	}
 }
 
@@ -415,7 +401,7 @@ func TestOverwriteCannotCrossAReplacedParent(t *testing.T) {
 	if err := os.Link(target, filepath.Join(other, "movie.av1.mp4")); err != nil {
 		t.Fatal(err)
 	}
-	r := testRequest([]string{root}, []media.File{video}, video)
+	r := testRequest(video)
 	r.Options.Directory = out
 	preview, err := r.Preview()
 	if err != nil {

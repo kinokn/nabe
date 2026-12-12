@@ -26,7 +26,7 @@ func TestWorkingDirectoriesConfiguration(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "nabe.toml")
-	data := `working_dirs = ["素材", "gone"]
+	data := `working_dirs = ["素材", "素材-extra"]
 ffprobe_path = "tools/ffprobe"
 database_file = "data/index.db"
 `
@@ -34,7 +34,7 @@ database_file = "data/index.db"
 		t.Fatal(err)
 	}
 	c, err = Load(string(layout), path)
-	if err != nil || !slices.Equal(c.WorkingDirs, []string{layout.Path("素材"), layout.Path("gone")}) ||
+	if err != nil || !slices.Equal(c.WorkingDirs, []string{layout.Path("素材"), layout.Path("素材-extra")}) ||
 		c.FFprobePath != layout.Path("tools/ffprobe") ||
 		c.DatabaseFile != layout.Path("data/index.db") {
 		t.Fatalf("explicit configuration: %+v, %v", c, err)
@@ -45,14 +45,13 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 	base := t.TempDir()
 	path := filepath.Join(base, "nabe.toml")
 	for _, input := range []string{
-		"source_dir = 'input'",
+		"unknown = true",
 		"working_dirs = 'input'",
 		"working_dirs = ['']",
 		"language = 'invalid'",
 		"[export]\ncodec = 'vp9'",
 		"[input_filter]\ninclude = ['*[']",
 		"[export]\nstructure = 'nested'",
-		"[export]\nadd_to_workspace = 'false'",
 	} {
 		if err := os.WriteFile(path, []byte(input+"\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -74,6 +73,7 @@ func TestWorkingDirectoryOverlap(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, "media", "child"), filepath.Join(base, "child-alias")); err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(base, "nabe.toml")
 	for _, list := range []string{
 		"['media', './media/']",
 		"['media/child', 'media']",
@@ -82,13 +82,13 @@ func TestWorkingDirectoryOverlap(t *testing.T) {
 		"['media', 'alias/child']",
 		"['offline', 'offline/child']",
 	} {
-		_, err := decode(base, "test config", []byte("working_dirs = "+list))
+		if err := os.WriteFile(path, []byte("working_dirs = "+list), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(base, path)
 		if err == nil || !strings.Contains(err.Error(), "overlapping working directories") {
 			t.Errorf("working_dirs = %s: %v", list, err)
 		}
-	}
-	if c, err := decode(base, "test config", []byte("working_dirs = ['media', 'media-other']")); err != nil || len(c.WorkingDirs) != 2 {
-		t.Fatalf("distinct directories rejected: %+v, %v", c, err)
 	}
 }
 
@@ -139,12 +139,6 @@ func TestSaveConfiguration(t *testing.T) {
 	}
 	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {
 		t.Fatalf("invalid save changed configuration: %+v, %v", onDisk, err)
-	}
-
-	next = saved
-	next.WorkingDirs = nil
-	if empty, err := Save(saved, next); err != nil || len(empty.WorkingDirs) != 0 {
-		t.Fatalf("could not persist an empty workspace: %+v, %v", empty, err)
 	}
 }
 

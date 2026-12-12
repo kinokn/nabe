@@ -30,13 +30,14 @@ func TestIndexHasOneOwnerUntilClosed(t *testing.T) {
 }
 
 func TestExistingUnrecognizedDatabasesArePreserved(t *testing.T) {
-	for _, version := range []int{3, 4} {
+	// Reject an old Nabe schema and an unrelated database at our version.
+	for _, meta := range []struct{ id, version int }{{applicationID, schemaVersion - 1}, {0, schemaVersion}} {
 		path := filepath.Join(t.TempDir(), "previous.db")
 		previous, err := sql.Open("sqlite", path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = previous.Exec(fmt.Sprintf("CREATE TABLE previous (name TEXT); INSERT INTO previous VALUES ('keep'); PRAGMA user_version=%d", version))
+		_, err = previous.Exec(fmt.Sprintf("CREATE TABLE previous (name TEXT); INSERT INTO previous VALUES ('keep'); PRAGMA application_id=%d; PRAGMA user_version=%d", meta.id, meta.version))
 		if err != nil {
 			previous.Close()
 			t.Fatal(err)
@@ -45,7 +46,7 @@ func TestExistingUnrecognizedDatabasesArePreserved(t *testing.T) {
 
 		if db, err := Open(t.Context(), path); err == nil {
 			db.Close()
-			t.Fatalf("index accepted foreign database with schema version %d", version)
+			t.Fatalf("index accepted database %+v", meta)
 		}
 		previous, err = sql.Open("sqlite", path)
 		if err != nil {
@@ -64,8 +65,7 @@ func TestOpenProtectsMediaPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "clip.MP4")
 	// SQLite would initialize an empty file if the path guard were bypassed.
-	const contents = ""
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(root, "index.db")
@@ -78,7 +78,7 @@ func TestOpenProtectsMediaPath(t *testing.T) {
 			t.Fatalf("opened media as SQLite via %s", candidate)
 		}
 	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != contents {
+	if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
 		t.Fatalf("media was modified: %q, %v", data, err)
 	}
 }

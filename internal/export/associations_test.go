@@ -3,7 +3,6 @@ package export
 import (
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"nabe/internal/media"
@@ -35,8 +34,8 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFiles(t, links.PossibleOutputs(source.Path), preserve, flat, number, beside)
-	assertFiles(t, links.PossibleInputs(number.Path), source, another)
+	assertFiles(t, links.PossibleOutputs(source.Path), beside, number, flat, preserve)
+	assertFiles(t, links.PossibleInputs(number.Path), another, source)
 	assertFiles(t, links.PossibleInputs(alias.Path), another)
 	options.Codec = media.H264
 	links, err = NewAssociations(ws, options)
@@ -54,7 +53,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFiles(t, links.PossibleInputs(output.Path), original, literal)
+	assertFiles(t, links.PossibleInputs(output.Path), literal, original)
 }
 
 func TestDanmakuAssociation(t *testing.T) {
@@ -93,7 +92,6 @@ func TestDanmakuAssociation(t *testing.T) {
 
 func assertFiles(t *testing.T, got []media.File, want ...media.File) {
 	t.Helper()
-	slices.SortFunc(want, func(a, b media.File) int { return strings.Compare(a.Path, b.Path) })
 	if !slices.Equal(got, want) {
 		t.Fatalf("files = %+v, want %+v", got, want)
 	}
