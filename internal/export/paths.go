@@ -31,78 +31,56 @@ type Options struct {
 	Codec media.VideoCodec
 }
 
-func (o Options) compile() (Template, error) {
+func (o Options) Validate() error {
 	if o.Structure != Preserve && o.Structure != Flat {
-		return Template{}, fmt.Errorf("export.structure must be preserve or flat")
+		return fmt.Errorf("export.structure must be preserve or flat")
 	}
 	if o.Directory != "" {
 		if err := filesystem.ValidateAbsolutePath(o.Directory); err != nil {
-			return Template{}, fmt.Errorf("export.directory: %w", err)
+			return fmt.Errorf("export.directory: %w", err)
 		}
 	}
-	return CompileTemplate(o.Name, o.Codec)
-}
-
-func (o Options) Validate() error {
-	_, err := o.compile()
-	return err
-}
-
-type Template struct {
-	pattern string
-	codec   media.VideoCodec
-}
-
-func CompileTemplate(pattern string, codec media.VideoCodec) (Template, error) {
+	pattern, codec := o.Name, o.Codec
 	if !codec.Valid() {
-		return Template{}, fmt.Errorf("target_codec must be av1, hevc or h264: %q", codec)
+		return fmt.Errorf("target_codec must be av1, hevc or h264: %q", codec)
 	}
 	if !strings.HasSuffix(pattern, ".mp4") {
-		return Template{}, fmt.Errorf("export.name: template must end in literal .mp4")
+		return fmt.Errorf("export.name: template must end in literal .mp4")
 	}
 	if err := filesystem.ValidateFilename(pattern); err != nil {
-		return Template{}, fmt.Errorf("export.name: %w", err)
+		return fmt.Errorf("export.name: %w", err)
 	}
-	t := Template{pattern: pattern, codec: codec}
 	// With an empty input, only unknown or unmatched braces can survive.
-	if strings.ContainsAny(t.render(""), "{}") {
-		return Template{}, fmt.Errorf("export.name: invalid placeholder in %q", pattern)
+	if strings.ContainsAny(o.render(""), "{}") {
+		return fmt.Errorf("export.name: invalid placeholder in %q", pattern)
 	}
-	return t, nil
+	return nil
 }
 
-func (t Template) render(filename string) string {
+func (o Options) render(filename string) string {
 	// Replace once. Braces in the source filename are literal characters.
 	return strings.NewReplacer(
 		"{name}", stem(filename),
 		"{ext}", strings.TrimPrefix(filepath.Ext(filename), "."),
 		"{filename}", filename,
-		"{codec}", string(t.codec),
-	).Replace(t.pattern)
+		"{codec}", string(o.Codec),
+	).Replace(o.Name)
 }
 
-func (t Template) Filename(input string) (string, error) {
-	name := t.render(filepath.Base(input))
+func (o Options) filename(input string) (string, error) {
+	name := o.render(filepath.Base(input))
 	if err := filesystem.ValidateFilename(name); err != nil {
 		return "", err
 	}
 	return name, nil
 }
 
-func (o Options) Target(file fileindex.File) (string, error) {
-	t, err := o.compile()
-	if err != nil {
-		return "", err
-	}
-	return o.target(t, file)
-}
-
-func (o Options) target(t Template, file fileindex.File) (string, error) {
+func (o Options) target(file fileindex.File) (string, error) {
 	relative, err := relativeInput(file)
 	if err != nil {
 		return "", err
 	}
-	name, err := t.Filename(file.Path)
+	name, err := o.filename(file.Path)
 	if err != nil {
 		return "", err
 	}

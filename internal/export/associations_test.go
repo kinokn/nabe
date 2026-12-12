@@ -29,42 +29,48 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	for _, name := range []string{"EP01.av1 (0).mp4", "EP01.av1 (01).mp4", "EP01.av1 (01).mp4.bak", "EP01.av1 (+1).mp4", "EP01.av1 copy.mp4", "EP01.av1 (3) note.mp4", "EP01.av1 (4) (1).mp4"} {
 		files = append(files, indexed(archive, name))
 	}
-	ws := Workspace{Directories: []string{anime, archive, enc}, Files: files}
-	template, err := CompileTemplate(DefaultTemplate, media.AV1)
+	roots := []string{anime, archive, enc}
+	ws := NewWorkspace(roots, files)
+	options := Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1}
+	links, err := NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	links := NewAssociations(ws, template)
 	assertFiles(t, links.PossibleOutputs(source.Path), preserve, flat, number, beside)
 	assertFiles(t, links.PossibleInputs(number.Path), source, another)
 	assertFiles(t, links.PossibleInputs(alias.Path), another)
-	changed, err := CompileTemplate(DefaultTemplate, media.H264)
+	options.Codec = media.H264
+	links, err = NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFiles(t, NewAssociations(ws, changed).PossibleOutputs(source.Path))
+	assertFiles(t, links.PossibleOutputs(source.Path))
 	// The same output can be a literal match and a numbered copy.
 	original := indexed(anime, "act.mkv")
 	literal := indexed(anime, "act (1).mkv")
 	output := indexed(archive, "act (1).mp4")
-	ws.Files = append(ws.Files, original, literal, output)
-	template, err = CompileTemplate("{name}.mp4", media.AV1)
+	ws = NewWorkspace(roots, append(files, original, literal, output))
+	options.Name = "{name}.mp4"
+	links, err = NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFiles(t, NewAssociations(ws, template).PossibleInputs(output.Path), original, literal)
+	assertFiles(t, links.PossibleInputs(output.Path), original, literal)
 }
 
 func TestDanmakuAssociation(t *testing.T) {
 	root := t.TempDir()
 	video := indexed(root, "show/movie.mkv")
 	xml := indexed(root, "show/movie.xml")
-	ws := Workspace{Directories: []string{root}, Files: []fileindex.File{
+	files := []fileindex.File{
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
-	}}
-	template, _ := CompileTemplate(DefaultTemplate, media.AV1)
-	links := NewAssociations(ws, template)
+	}
+	ws := NewWorkspace([]string{root}, files)
+	options := Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1}
+	links, err := NewAssociations(ws, options)
+	if err != nil {
+		t.Fatal(err)
+	}
 	one := links.Danmaku(video.Path)
 	assertFiles(t, one.XML, xml)
 	assertFiles(t, one.Videos, video)
@@ -73,8 +79,11 @@ func TestDanmakuAssociation(t *testing.T) {
 		t.Fatal("unique link reported as ambiguous")
 	}
 	plain := indexed(root, "plain.flv")
-	ws.Files = append(ws.Files, plain, indexed(root, "show/movie.mp4"), indexed(root, "show/movie.XML"))
-	many := NewAssociations(ws, template)
+	files = append(files, plain, indexed(root, "show/movie.mp4"), indexed(root, "show/movie.XML"))
+	many, err := NewAssociations(NewWorkspace([]string{root}, files), options)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if group := many.Danmaku(video.Path); !group.Ambiguous() || len(group.XML) != 2 || len(group.Videos) != 2 {
 		t.Fatalf("missing ambiguous candidates: %+v", group)
 	}

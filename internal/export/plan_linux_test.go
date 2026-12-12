@@ -1,6 +1,8 @@
 package export
 
 import (
+	"errors"
+	"nabe/internal/filesystem"
 	"path/filepath"
 	"testing"
 
@@ -25,8 +27,8 @@ func TestFIFOIsNotAnOverwriteTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Tasks) != 0 || plan.Entries[0].CanReplace() ||
-		plan.Entries[0].Standard.State != Unsafe {
+	if len(plan.Tasks) != 0 || len(plan.Skipped) != 1 || plan.Skipped[0].CanReplace() ||
+		!errors.Is(plan.Skipped[0].Problem, filesystem.ErrUnsafeOutput) {
 		t.Fatalf("a FIFO was treated as an ordinary target: %+v", plan)
 	}
 }

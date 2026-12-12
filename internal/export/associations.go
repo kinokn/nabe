@@ -13,8 +13,7 @@ import (
 )
 
 type Workspace struct {
-	Directories []string
-	Files       []fileindex.File
+	files map[string]fileindex.File
 }
 
 type DanmakuLinks struct {
@@ -29,14 +28,17 @@ func (d DanmakuLinks) Ambiguous() bool {
 // snapshot. Neither building nor querying it reads files from disk.
 type Associations struct {
 	files            map[string]fileindex.File
-	template         Template
+	options          Options
 	sources, outputs map[string][]fileindex.File
 	danmaku          map[string]DanmakuLinks
 }
 
-func NewAssociations(workspace Workspace, template Template) *Associations {
+func NewAssociations(workspace Workspace, options Options) (*Associations, error) {
+	if err := options.Validate(); err != nil {
+		return nil, err
+	}
 	a := &Associations{
-		files: indexedFiles(workspace), template: template,
+		files: workspace.files, options: options,
 		sources: make(map[string][]fileindex.File), outputs: make(map[string][]fileindex.File),
 	}
 	a.danmaku = make(map[string]DanmakuLinks)
@@ -61,30 +63,30 @@ func NewAssociations(workspace Workspace, template Template) *Associations {
 			key := indexPath(standard)
 			a.outputs[key] = append(a.outputs[key], file)
 		}
-		name, err := template.Filename(file.Path)
+		name, err := options.filename(file.Path)
 		if err != nil {
 			continue // This source cannot generate a valid name with the current template.
 		}
 		key = indexPath(name)
 		a.sources[key] = append(a.sources[key], file)
 	}
-	return a
+	return a, nil
 }
 
-func indexedFiles(workspace Workspace) map[string]fileindex.File {
-	roots := make(map[string]bool, len(workspace.Directories))
-	for _, root := range workspace.Directories {
+func NewWorkspace(directories []string, entries []fileindex.File) Workspace {
+	roots := make(map[string]bool, len(directories))
+	for _, root := range directories {
 		roots[root] = filesystem.ValidateAbsolutePath(root) == nil
 	}
-	files := make(map[string]fileindex.File, len(workspace.Files))
-	for _, file := range workspace.Files {
+	files := make(map[string]fileindex.File, len(entries))
+	for _, file := range entries {
 		if roots[file.Directory] {
 			if _, err := relativeInput(file); err == nil {
 				files[file.Path] = file
 			}
 		}
 	}
-	return files
+	return Workspace{files: files}
 }
 
 func (a *Associations) PossibleOutputs(source string) []fileindex.File {
@@ -92,7 +94,7 @@ func (a *Associations) PossibleOutputs(source string) []fileindex.File {
 	if !ok || file.Kind != fileindex.Video {
 		return nil
 	}
-	name, err := a.template.Filename(source)
+	name, err := a.options.filename(source)
 	if err != nil {
 		return nil
 	}

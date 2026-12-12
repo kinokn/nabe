@@ -17,7 +17,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	}, Codec: media.AV1}
 	check := func(o Options, file fileindex.File, want string) {
 		t.Helper()
-		out, err := o.Target(file)
+		out, err := o.target(file)
 		if err != nil || out != want {
 			t.Fatalf("target = %q, %v, want %q", out, err, want)
 		}
@@ -38,7 +38,8 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 		"", "{unknown}.mp4", "{name.mp4", "name}.mp4", "../{name}.mp4", "/{name}.mp4", `dir\name.mp4`,
 		"file.txt", "{filename}", "{name}4", "movie.MP4", "CON.mp4", "LPT².mp4", "out:name.mp4", "trail.mp4 ", "a\x00.mp4",
 	} {
-		if _, err := CompileTemplate(name, settings.Codec); err == nil {
+		settings.Name = name
+		if err := settings.Validate(); err == nil {
 			t.Errorf("accepted invalid template %q", name)
 		}
 	}
@@ -48,12 +49,12 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 		indexed(input.Directory, "../outside.mkv"),
 		{Path: input.Path, Directory: input.Directory, RelativePath: "other.mkv", Kind: fileindex.Video},
 	} {
-		if _, err := settings.Target(bad); err == nil {
+		if _, err := settings.target(bad); err == nil {
 			t.Errorf("accepted invalid input %+v", bad)
 		}
 	}
 	settings.Directory = "relative"
-	if _, err := settings.Target(input); err == nil {
+	if err := settings.Validate(); err == nil {
 		t.Fatal("accepted unresolved output directory")
 	}
 }

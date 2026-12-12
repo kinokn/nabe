@@ -45,7 +45,7 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 	if err != nil || len(preview.Entries) != 4 {
 		t.Fatalf("preview should show only selected index entries: %+v, %v", preview, err)
 	}
-	if got := preview.Entries[1]; got.Path != changed.Path || got.Decision != Create {
+	if got := preview.Entries[1]; got.Input.Path != changed.Path || got.Decision != Create {
 		t.Fatalf("preview unexpectedly rechecked the video: %+v", got)
 	}
 	plan, err := r.Finalize(preview, Decisions{})
@@ -53,13 +53,16 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 		plan.Tasks[0].Input.Stamp != ready.Stamp || plan.Tasks[0].Decision != Create {
 		t.Fatalf("finalize should use only the current, matching video: %+v, %v", plan, err)
 	}
-	assertMissing(t, plan.Tasks[0].OutputPath)
-	selected := r.Selected
-	r.Selected = selected[1:]
+	assertMissing(t, plan.Tasks[0].Output.Path)
+	delete(r.Selected, ready.Path)
 	if _, err := r.Finalize(preview, Decisions{}); err == nil {
 		t.Fatal("finalized a different selection")
 	}
-	r.Selected = selected
+	r.Selected[ready.Path] = changed.Stamp
+	if _, err := r.Finalize(preview, Decisions{}); err == nil {
+		t.Fatal("finalized a different file version at the same path")
+	}
+	r.Selected[ready.Path] = ready.Stamp
 	r.Options.Codec = media.HEVC
 	if _, err := r.Finalize(preview, Decisions{}); err == nil {
 		t.Fatal("finalized a preview with obsolete settings")
@@ -84,7 +87,7 @@ func TestOverwriteApprovalDoesNotTransferToNewFiles(t *testing.T) {
 	overwrite := Decisions{Default: Replace}
 	plan, err := r.Finalize(preview, overwrite)
 	if err != nil || len(plan.Tasks) != 2 || plan.Tasks[0].Decision != Replace ||
-		plan.Tasks[0].OutputPath != toA || plan.Tasks[0].Output.Stamp != preview.Entries[0].Standard.observed.Stamp {
+		plan.Tasks[0].Output.Path != toA || plan.Tasks[0].Output.Stamp != preview.Entries[0].Output.Stamp {
 		t.Fatalf("the reviewed output should be replaceable: %+v, %v", plan, err)
 	}
 
@@ -140,10 +143,10 @@ func TestKeepBothReservesDiskInputsAndStandardTargets(t *testing.T) {
 		t.Fatalf("final tasks: %+v", plan.Tasks)
 	}
 	for _, task := range plan.Tasks {
-		if task.OutputPath != filepath.Join(out, want[task.Input.Path]) {
+		if task.Output.Path != filepath.Join(out, want[task.Input.Path]) {
 			t.Errorf("incorrect numbered target: %+v", task)
 		}
-		assertMissing(t, task.OutputPath)
+		assertMissing(t, task.Output.Path)
 	}
 	skipped := Decisions{ByInput: map[Selection]Decision{{Path: b.Path, Stamp: b.Stamp}: Skip}}
 	plan, err = r.Finalize(preview, skipped)
@@ -180,7 +183,7 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			choices := Decisions{Default: KeepBoth, ByInput: make(map[Selection]Decision)}
 			if mode == "other selected input" {
 				s := Selection{Path: extra[0].Path, Stamp: extra[0].Stamp}
-				r.Selected = append(r.Selected, s)
+				r.Selected[s.Path] = s.Stamp
 				choices.ByInput[s] = Skip
 			}
 			preview, err := r.Preview()
@@ -196,7 +199,7 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(plan.Tasks) != 1 || plan.Tasks[0].OutputPath != filepath.Join(root, "video (1).mp4") {
+			if len(plan.Tasks) != 1 || plan.Tasks[0].Output.Path != filepath.Join(root, "video (1).mp4") {
 				t.Fatalf("could not choose safe numbered path: %+v", plan)
 			}
 			assertContents(t, out, "media")
@@ -224,8 +227,8 @@ func TestPlannedFileAndDirectoryConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Tasks) != 2 || plan.Tasks[0].OutputPath != filepath.Join(out, "archive (1).mp4") ||
-		plan.Tasks[1].OutputPath != filepath.Join(out, "archive.mp4", "inner (1).mp4") {
+	if len(plan.Tasks) != 2 || plan.Tasks[0].Output.Path != filepath.Join(out, "archive (1).mp4") ||
+		plan.Tasks[1].Output.Path != filepath.Join(out, "archive.mp4", "inner (1).mp4") {
 		t.Fatalf("could not resolve file/directory collision: %+v", plan)
 	}
 	assertMissing(t, out)
@@ -268,7 +271,7 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "read-only directory" && preview.Entries[0].Standard.State != Missing {
+			if mode == "read-only directory" && (preview.Entries[0].Output.Exists || preview.Entries[0].Problem != nil) {
 				t.Fatalf("preview should report occupancy without checking write access: %+v", preview)
 			}
 			if plan, err := r.Finalize(preview, Decisions{Default: KeepBoth}); err != nil || len(plan.Tasks) != 0 {
@@ -280,11 +283,12 @@ func TestFinalizeRejectsUnsafeDestinations(t *testing.T) {
 
 func testRequest(roots []string, files []fileindex.File, selected ...fileindex.File) Request {
 	r := Request{
-		Workspace: Workspace{Directories: roots, Files: files},
+		Workspace: NewWorkspace(roots, files),
+		Selected:  make(map[string]filesystem.Stamp),
 		Options:   Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1},
 	}
 	for _, file := range selected {
-		r.Selected = append(r.Selected, Selection{Path: file.Path, Stamp: file.Stamp})
+		r.Selected[file.Path] = file.Stamp
 	}
 	return r
 }
@@ -394,7 +398,7 @@ func TestNewOutputUsesTheCurrentParent(t *testing.T) {
 	}
 	plan, err := r.Finalize(preview, Decisions{})
 	if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Decision != Create ||
-		plan.Tasks[0].Output.Slot == preview.Entries[0].Standard.observed.Slot || len(plan.Tasks[0].Output.ParentSlots) != 0 {
+		plan.Tasks[0].Output.Slot == preview.Entries[0].Output.Slot || len(plan.Tasks[0].Output.ParentSlots) != 0 {
 		t.Fatalf("final plan did not use the newly created parent: %+v, %v", plan, err)
 	}
 }
@@ -425,7 +429,7 @@ func TestOverwriteCannotCrossAReplacedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plan, err := r.Finalize(preview, Decisions{Default: Replace}); err != nil || len(plan.Tasks) != 0 ||
-		!strings.Contains(plan.Entries[0].Problem, "changed since preview") {
+		len(plan.Skipped) != 1 || plan.Skipped[0].Problem == nil || !strings.Contains(plan.Skipped[0].Problem.Error(), "changed since preview") {
 		t.Fatalf("existing approval crossed directories: %+v, %v", plan, err)
 	}
 }

@@ -4,31 +4,33 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"nabe/internal/filesystem"
 )
 
 type batchTargets struct {
-	paths    filesystem.OutputPaths
-	inputs   inputGuards
-	reserved targetReservations
-	numbered map[string]int
+	paths                filesystem.OutputPaths
+	inputs               map[string]filesystem.Stamp
+	inputSlots, inputIDs map[string]bool
+	slots, identities    map[string]int
+	parents              map[string]bool
+	numbered             map[string]int
 }
 
 func (b *batchTargets) protectInput(sel Selection, final bool) error {
-	b.inputs.paths[sel.Path] = true
 	if sel.Stamp.Identity != "" {
-		b.inputs.identities[sel.Stamp.Identity] = true
+		b.inputIDs[sel.Stamp.Identity] = true
 	}
 	if !final {
 		return nil
 	}
 	current, err := b.paths.Inspect(sel.Path)
 	if current.Slot != "" {
-		b.inputs.slots[current.Slot] = true
+		b.inputSlots[current.Slot] = true
 	}
 	if current.Stamp.Identity != "" {
-		b.inputs.identities[current.Stamp.Identity] = true
+		b.inputIDs[current.Stamp.Identity] = true
 	}
 	if err != nil || current.Stamp != sel.Stamp {
 		return fmt.Errorf("selected video changed or could not be checked: %s", sel.Path)
@@ -36,57 +38,53 @@ func (b *batchTargets) protectInput(sel Selection, final bool) error {
 	return nil
 }
 
-type inputGuards struct {
-	paths, slots, identities map[string]bool
+func (b *batchTargets) isInput(out filesystem.OutputPath) bool {
+	_, selected := b.inputs[out.Path]
+	return selected || b.inputSlots[out.Slot] || b.inputIDs[out.Stamp.Identity]
 }
 
-func (g inputGuards) conflicts(path string, output filesystem.OutputPath) bool {
-	return g.paths[path] || g.slots[output.Slot] || g.identities[output.Stamp.Identity]
-}
-
-type targetReservations struct {
-	slots, identities map[string]int
-	parents           map[string]bool
-}
-
-func (r targetReservations) reserve(output filesystem.OutputPath) {
+func (b *batchTargets) reserve(output filesystem.OutputPath) {
 	if output.Slot == "" {
 		return
 	}
-	r.slots[output.Slot]++
+	b.slots[output.Slot]++
 	if output.Stamp.Identity != "" {
-		r.identities[output.Stamp.Identity]++
+		b.identities[output.Stamp.Identity]++
 	}
 	for _, dir := range output.ParentSlots {
-		r.parents[dir] = true
+		b.parents[dir] = true
 	}
 }
 
-func (r targetReservations) conflicts(output filesystem.OutputPath) bool {
-	if r.slots[output.Slot] > 1 || r.identities[output.Stamp.Identity] > 1 || r.parents[output.Slot] {
-		return true
+func (b *batchTargets) conflicts(out filesystem.OutputPath) []Conflict {
+	var conflicts []Conflict
+	if out.Exists {
+		conflicts = append(conflicts, ExistingTarget)
 	}
-	for _, dir := range output.ParentSlots {
-		if r.slots[dir] != 0 {
-			return true
-		}
+	if b.slots[out.Slot] > 1 || b.identities[out.Stamp.Identity] > 1 || b.parents[out.Slot] ||
+		slices.ContainsFunc(out.ParentSlots, func(dir string) bool { return b.slots[dir] > 0 }) {
+		conflicts = append(conflicts, BatchTarget)
 	}
-	return false
+	if b.isInput(out) {
+		conflicts = append(conflicts, InputTarget)
+	}
+	return conflicts
 }
 
-func (b *batchTargets) allocateNumber(path, slot string) (string, filesystem.OutputPath, error) {
-	for n := b.numbered[slot] + 1; n > 0; n++ {
-		candidate := filepath.Join(filepath.Dir(path), numberedName(filepath.Base(path), n))
+func (b *batchTargets) allocateNumber(standard filesystem.OutputPath) (filesystem.OutputPath, error) {
+	dir, name := filepath.Split(standard.Path)
+	for n := b.numbered[standard.Slot] + 1; n > 0; n++ {
+		candidate := filepath.Join(dir, numberedName(name, n))
 		out, err := b.paths.InspectTarget(candidate, true)
 		if err != nil && !(out.Exists && errors.Is(err, filesystem.ErrUnsafeOutput)) {
-			return "", filesystem.OutputPath{}, fmt.Errorf("cannot use numbered target %s: %w", candidate, err)
+			return standard, fmt.Errorf("cannot use numbered target %s: %w", candidate, err)
 		}
-		if out.Exists || b.inputs.conflicts(candidate, out) || b.reserved.slots[out.Slot] != 0 || b.reserved.parents[out.Slot] {
+		if out.Exists || b.isInput(out) || b.slots[out.Slot] != 0 || b.parents[out.Slot] {
 			continue
 		}
-		b.reserved.reserve(out)
-		b.numbered[slot] = n
-		return candidate, out, nil
+		b.reserve(out)
+		b.numbered[standard.Slot] = n
+		return out, nil
 	}
-	return "", filesystem.OutputPath{}, fmt.Errorf("no available numbered target for %s", path)
+	return standard, fmt.Errorf("no available numbered target for %s", standard.Path)
 }
