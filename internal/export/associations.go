@@ -16,6 +16,26 @@ type Workspace struct {
 	files map[string]media.File
 }
 
+// NewWorkspace keeps only normalized candidates under registered roots.
+// Planning and association lookups share this read-only file table.
+func NewWorkspace(directories []string, entries []media.File) Workspace {
+	roots := make(map[string]bool, len(directories))
+	for _, root := range directories {
+		roots[root] = filesystem.ValidateAbsolutePath(root) == nil
+	}
+	files := make(map[string]media.File, len(entries))
+	for _, file := range entries {
+		if !roots[file.Directory] || media.KindOf(file.Path) == "" || filesystem.ValidateAbsolutePath(file.Path) != nil {
+			continue
+		}
+		relative, err := filepath.Rel(file.Directory, file.Path)
+		if err == nil && filepath.IsLocal(relative) && relative != "." && filepath.Join(file.Directory, relative) == file.Path {
+			files[file.Path] = file
+		}
+	}
+	return Workspace{files: files}
+}
+
 type DanmakuLinks struct {
 	Videos, XML []media.File
 }
@@ -27,10 +47,9 @@ func (d DanmakuLinks) Ambiguous() bool {
 // Associations indexes potential file associations in memory for one workspace
 // snapshot. Neither building nor querying it reads files from disk.
 type Associations struct {
-	files            map[string]media.File
-	options          Options
-	sources, outputs map[string][]media.File
-	danmaku          map[string]DanmakuLinks
+	files                     map[string]media.File
+	options                   Options
+	sources, outputs, danmaku map[string][]string
 }
 
 func NewAssociations(workspace Workspace, options Options) (*Associations, error) {
@@ -38,55 +57,32 @@ func NewAssociations(workspace Workspace, options Options) (*Associations, error
 		return nil, err
 	}
 	a := &Associations{
-		files: workspace.files, options: options,
-		sources: make(map[string][]media.File), outputs: make(map[string][]media.File),
+		files:   workspace.files,
+		options: options,
+		sources: make(map[string][]string),
+		outputs: make(map[string][]string),
+		danmaku: make(map[string][]string),
 	}
-	a.danmaku = make(map[string]DanmakuLinks)
-	for _, file := range slices.SortedFunc(maps.Values(a.files), comparePaths) {
-		groupKey := indexPath(stem(file.Path))
-		group := a.danmaku[groupKey]
-		switch media.KindOf(file.Path) {
-		case media.XML:
-			group.XML = append(group.XML, file)
-			a.danmaku[groupKey] = group
-			continue
-		case media.Video:
-			group.Videos = append(group.Videos, file)
-			a.danmaku[groupKey] = group
-		default:
+	for _, path := range slices.Sorted(maps.Keys(a.files)) {
+		key := indexPath(stem(path))
+		a.danmaku[key] = append(a.danmaku[key], path)
+		if media.KindOf(path) != media.Video {
 			continue
 		}
-		filename := filepath.Base(file.Path)
-		key := indexPath(filename)
-		a.outputs[key] = append(a.outputs[key], file)
+
+		filename := filepath.Base(path)
+		key = indexPath(filename)
+		a.outputs[key] = append(a.outputs[key], path)
 		if standard := unnumberedName(filename); standard != filename {
-			key := indexPath(standard)
-			a.outputs[key] = append(a.outputs[key], file)
+			key = indexPath(standard)
+			a.outputs[key] = append(a.outputs[key], path)
 		}
-		name, err := options.filename(file.Path)
-		if err != nil {
-			continue // This source cannot generate a valid name with the current template.
+		if name, err := options.filename(path); err == nil {
+			key = indexPath(name)
+			a.sources[key] = append(a.sources[key], path)
 		}
-		key = indexPath(name)
-		a.sources[key] = append(a.sources[key], file)
 	}
 	return a, nil
-}
-
-func NewWorkspace(directories []string, entries []media.File) Workspace {
-	roots := make(map[string]bool, len(directories))
-	for _, root := range directories {
-		roots[root] = filesystem.ValidateAbsolutePath(root) == nil
-	}
-	files := make(map[string]media.File, len(entries))
-	for _, file := range entries {
-		if roots[file.Directory] {
-			if _, err := relativeInput(file); err == nil {
-				files[file.Path] = file
-			}
-		}
-	}
-	return Workspace{files: files}
 }
 
 func (a *Associations) PossibleOutputs(source string) []media.File {
@@ -98,7 +94,7 @@ func (a *Associations) PossibleOutputs(source string) []media.File {
 	if err != nil {
 		return nil
 	}
-	return related(file, a.outputs[indexPath(name)])
+	return a.related(file, a.outputs[indexPath(name)])
 }
 
 func (a *Associations) PossibleInputs(output string) []media.File {
@@ -111,14 +107,15 @@ func (a *Associations) PossibleInputs(output string) []media.File {
 	if standard := unnumberedName(filename); standard != filename {
 		// Each source generates just one name, so the two groups are disjoint.
 		sources = slices.Concat(sources, a.sources[indexPath(standard)])
-		slices.SortFunc(sources, comparePaths)
+		slices.Sort(sources)
 	}
-	return related(file, sources)
+	return a.related(file, sources)
 }
 
-func related(file media.File, candidates []media.File) []media.File {
+func (a *Associations) related(file media.File, candidates []string) []media.File {
 	var result []media.File
-	for _, candidate := range candidates {
+	for _, path := range candidates {
+		candidate := a.files[path]
 		if file.Path != candidate.Path &&
 			(file.Stamp.Identity == "" || file.Stamp.Identity != candidate.Stamp.Identity) {
 			result = append(result, candidate)
@@ -126,8 +123,6 @@ func related(file media.File, candidates []media.File) []media.File {
 	}
 	return result
 }
-
-func comparePaths(a, b media.File) int { return strings.Compare(a.Path, b.Path) }
 
 func indexPath(path string) string {
 	if runtime.GOOS == "windows" {
@@ -146,9 +141,17 @@ func unnumberedName(filename string) string {
 }
 
 func (a *Associations) Danmaku(path string) DanmakuLinks {
-	if file, ok := a.files[path]; ok && (media.KindOf(file.Path) == media.Video || media.KindOf(file.Path) == media.XML) {
-		group := a.danmaku[indexPath(stem(path))]
-		return DanmakuLinks{Videos: slices.Clone(group.Videos), XML: slices.Clone(group.XML)}
+	var group DanmakuLinks
+	if _, ok := a.files[path]; !ok {
+		return group
 	}
-	return DanmakuLinks{}
+	for _, candidate := range a.danmaku[indexPath(stem(path))] {
+		file := a.files[candidate]
+		if media.KindOf(candidate) == media.XML {
+			group.XML = append(group.XML, file)
+		} else {
+			group.Videos = append(group.Videos, file)
+		}
+	}
+	return group
 }

@@ -70,10 +70,6 @@ func (o Options) filename(input string) (string, error) {
 }
 
 func (o Options) target(file media.File) (string, error) {
-	relative, err := relativeInput(file)
-	if err != nil {
-		return "", err
-	}
 	name, err := o.filename(file.Path)
 	if err != nil {
 		return "", err
@@ -84,22 +80,17 @@ func (o Options) target(file media.File) (string, error) {
 	}
 	dir := root
 	if o.Directory != "" && o.Structure == Preserve {
-		dir = filepath.Join(root, filepath.Dir(relative))
+		relative, err := filepath.Rel(file.Directory, filepath.Dir(file.Path))
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(root, relative)
 	}
 	target := filepath.Join(dir, name)
 	if !filesystem.Contains(root, target) || target == root {
 		return "", fmt.Errorf("target escapes output directory: %s", target)
 	}
 	return target, nil
-}
-
-func relativeInput(file media.File) (string, error) {
-	relative, err := filepath.Rel(file.Directory, file.Path)
-	if err != nil || !filepath.IsLocal(relative) || relative == "." ||
-		filepath.Join(file.Directory, relative) != file.Path {
-		return "", fmt.Errorf("input path is outside its working directory: %s", file.Path)
-	}
-	return relative, nil
 }
 
 func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(name)) }

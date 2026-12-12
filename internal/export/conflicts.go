@@ -32,8 +32,11 @@ func (b *batchTargets) protectInput(sel Selection, final bool) error {
 	if current.Stamp.Identity != "" {
 		b.inputIDs[current.Stamp.Identity] = true
 	}
-	if err != nil || current.Stamp != sel.Stamp {
-		return fmt.Errorf("selected video changed or could not be checked: %s", sel.Path)
+	if err != nil {
+		return fmt.Errorf("check selected video %s: %w", sel.Path, err)
+	}
+	if current.Stamp != sel.Stamp {
+		return fmt.Errorf("selected video changed: %s", sel.Path)
 	}
 	return nil
 }
