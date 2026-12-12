@@ -3,14 +3,16 @@
 ## 轻量便携包
 
 1. 启用正式发行工作流前，在 GitHub 仓库的 **Settings → Releases** 启用发行不可变性，并为 `v*` 标签限制修改和删除。启用后发布的归档及关联标签由 GitHub 保护。[GitHub 发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
-2. 从通过完整检查且完成下方实机验收的 `main` 提交创建带注释的版本标签，例如 `git tag -a v0.1.0 -m 'Nabe v0.1.0' <已验收提交>`，然后推送该标签。GitHub Actions 校验标签与提交，生成 Linux amd64 便携归档、单包 SHA256 和 GitHub Release Notes。
-3. 如需本地复核，在指向标签且干净的工作区运行 `docker compose exec dev make release VERSION=0.1.0`。`dist/` 保留归档、各归档的 `.sha256` 文件。校验时使用与归档同名的侧车文件。
+2. 从通过完整检查且完成下方实机验收的 `main` 提交创建带注释的版本标签，例如 `git tag -a v0.2.0 -m 'Nabe v0.2.0' <已验收提交>`，然后推送该标签。GitHub Actions 校验标签与提交，生成 Linux amd64 便携归档、单包 SHA256 和 GitHub Release Notes。
+3. 如需本地复核，在指向标签且干净的工作区运行 `docker compose exec dev make release VERSION=0.2.0`。`dist/` 保留归档、各归档的 `.sha256` 文件。校验时使用与归档同名的侧车文件。
 
 本地构建遇到同版本归档或校验文件会失败。发布工作流遇到现有同标签的 Release 或草稿会失败。上传中断时，维护者检查草稿和资产状态后处理。已发布版本如需修正应使用新版本标签。
 
 版本含构建元数据时，归档文件名用 `_` 表示 SemVer 中的 `+`，使下载后的文件名与校验文件一致。标签和程序版本保留原始 SemVer。[GitHub 发行资产说明](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
 
-`docker compose exec dev make preview VERSION=0.0.0-local` 运行完整检查，在 `dist/preview/` 生成带 `-preview` 的归档。预览可用于验收尚未提交的修改。
+`docker compose exec dev make preview VERSION=0.0.0-local` 运行完整检查，在 `dist/preview/` 生成带 `-preview` 的归档。预览允许未提交的修改，同名预览会被替换。
+
+构建目录里的便携包也可能被用户直接运行过。重新打包或清理时，若暂存目录含运行配置、链接或旧布局中的额外文件，脚本会停止。保留整个目录并核实内容后再处理。
 
 ## 包内文件与校验
 
@@ -28,7 +30,7 @@
 
 使用候选提交生成预览包。在支持的 Linux amd64 或 WSL2 机器上独立解包，使用可丢弃的视频与 XML 副本和专供验收的目录。
 
-| 项目 | Phase 2A 操作与通过条件 |
+| 项目 | 操作与通过条件 |
 | --- | --- |
 | 依赖安装 | 检查空 `bin/` 时的扫描和待探测状态。在独立目录分别验证 `setup --download` 和手动安装指引，确认锁定哈希校验。 |
 | 文件索引 | 在多个工作目录中使用多种真实视频容器及 XML，验证独立子树、路径搜索、编解码器及音视频流。重复启动时确认先显示缓存，且未变化的视频继续使用已有元数据。 |

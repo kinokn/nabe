@@ -8,8 +8,10 @@ ffmpeg_path = ""
 danmaku_factory_path = ""
 database_file = "data/nabe-index.db"
 language = "en" # en or zh
-theme_file = "" # Optional JSON palette override.
+theme_file = "" # Optional JSON palette override, e.g. {"focus":"#94E2D5"}.
 
+# The remaining settings describe export plans. They do not filter the browser
+# or start an encode. For clip.mkv the default output name is clip.av1.mp4.
 target_codec = "av1" # av1, hevc (H.265) or h264 (H.264).
 
 [input_filter]
@@ -18,7 +20,8 @@ exclude = [] # Filename globs that take precedence over include.
 codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
 
 [export]
-directory = "" # Empty exports beside each input. Other values are paths.
-name = "{name}.{codec}.mp4" # Must end in literal .mp4. Variables: {name}, {ext}, {filename}, {codec}.
+directory = "" # Leave empty to export beside each input.
+# For clip.mkv, {name} is clip, {ext} is mkv and {filename} is clip.mkv.
+name = "{name}.{codec}.mp4" # Must end in literal .mp4.
 structure = "preserve" # preserve or flat. Ignored when directory is empty.
 add_to_workspace = true # Preference for future registration of external output directories.

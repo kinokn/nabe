@@ -8,9 +8,7 @@ docker compose up -d dev
 docker compose exec dev make help
 ```
 
-用 `docker compose exec dev bash` 进入容器后可直接运行 `make test`、`make check build` 或 `make dev`。整棵工作区都在挂载内，已有的 `.dev/`、`build/` 与 `.tmp/` 可继续使用。
-
-镜像固定到 Go 1.24.13，包含 GNU Make、GCC 和打包工具。工作区在容器内挂载为 `/workspace`，Go 缓存和工具临时文件位于 `.tmp/`。非交互环境使用 `docker compose exec -T dev`。结束开发时可用 `docker compose stop dev`。
+仓库挂载在容器的 `/workspace`。Compose 固定 Go 1.24.13，并将工具缓存和临时目录指向 `.tmp/`。可以用 `docker compose exec dev bash` 进入容器。非交互环境使用 `exec -T`，结束开发时用 `docker compose stop dev`。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -23,14 +21,12 @@ docker compose exec dev make help
 
 `make test` 可单独运行 Go 测试。`make coverage` 生成 `build/coverage.out` 和函数级报告 `build/coverage.txt`。`make race` 启用原生 Linux amd64 CGO，生产二进制仍使用 `CGO_ENABLED=0`。
 
-| 测试 | 负责验证 |
-| --- | --- |
-| 单元 | 配置、输入匹配、路径映射、潜在关联、路径边界、翻译键、主题和 SQLite 独占打开及旧库保护。 |
-| 集成 | 使用临时目录、SQLite 和替身工具验证阶段发现、探测期间的普通文件变化、缓存复用、中断保护及依赖完整性。导出测试使用合成文件覆盖冲突处理、过期选择和计划的只读行为。独立扫描入口可用 `docker compose exec dev go test ./internal/scanner` 验证。 |
-| TUI | 验证多工作目录注册与持久化、扫描期间增删、离线缓存、独立子树、宽窄布局及压制和删除禁用。 |
-| 发行包 | 从最终归档解包，核对内容并执行独立环境的冒烟测试。 |
-| 实机 | 在适用环境验证实际媒体、终端和文件系统故障恢复。见 [发行与分发](distribution.md)。 |
+## 定位问题
 
-GitHub Actions 的 Linux 检查使用 `make preview VERSION=0.0.0-ci`，覆盖完整检查、构建和归档冒烟测试，随后交叉构建 Windows amd64。
+- 单独复现某个行为时，在容器里运行 `go test -v -count=1 ./internal/scanner -run TestFailedScanKeepsLastUsableCache`。检查扫描交接可用 `go test -race -count=10 ./internal/tui -run TestRemoveAndReaddWhileScanning`。
+- 用 `make dev ARGS='--check'` 验证开发目录的配置、主题、工作目录和 SQLite。若索引被占用，先退出使用同一索引的实例。
+- 媒体信息缺失时，用 `make dev ARGS='setup --rescan'` 查看候选路径和兼容性。缺少任一工具会返回非零状态。只有 ffprobe 影响当前的媒体探测。容器内的工具和设备可见性取决于挂载及运行环境。
 
-[架构](architecture.md) · [开发约束](../AGENTS.md) · [v0.2.0 Roadmap](roadmap.md)
+CI 在 Linux 上运行 `make preview VERSION=0.0.0-ci`，覆盖完整检查、构建和归档冒烟测试，再交叉构建 Windows amd64。实机项目和发布步骤见[发行与分发](distribution.md)。
+
+[架构](architecture.md) · [开发约束](../AGENTS.md) · [路线图](roadmap.md)
