@@ -162,17 +162,13 @@ func (m *model) treeLines(width int) []string {
 		case r.node.fileKey == "":
 			if r.node.path == "" {
 				name = m.text("paths.workspace")
-			} else if r.node.scanErr != nil {
+			} else if r.node.dir != nil && r.node.dir.err != nil {
 				label = m.text("status.directory_scan_failed")
 			} else if scan := m.scans[r.node.path]; scan != nil && !scan.canceled {
 				label = m.text("status.directory_scanning")
 			}
-			open := m.expanded[r.node.path]
-			if m.query != "" {
-				open = !m.searchCollapsed[r.node.path]
-			}
 			marker := "▸ "
-			if open {
+			if m.isOpen(r.node.path) {
 				marker = "▾ "
 			}
 			name = marker + name
@@ -197,9 +193,9 @@ func (m *model) detailLines(width int) []string {
 	}
 	lines := wrap(safe(n.path), width)
 	if n.fileKey == "" {
-		if n.scanErr != nil {
+		if n.dir != nil && n.dir.err != nil {
 			lines = append(lines, "", m.text("status.directory_scan_failed"))
-			lines = append(lines, wrap(safe(n.scanErr.Error()), width)...)
+			lines = append(lines, wrap(safe(n.dir.err.Error()), width)...)
 		}
 		return lines
 	}
@@ -224,9 +220,9 @@ func (m *model) detailLines(width int) []string {
 			rate = fmt.Sprintf("%.3g fps", n/d)
 		}
 	}
-	lines = append(lines, "", columns(m.text("detail.container"), info.Format.Name, width),
-		columns(m.text("detail.video"), fmt.Sprintf("%s %d×%d", video.Codec, video.Width, video.Height), width),
-		columns(m.text("detail.fps"), rate, width),
+	lines = append(lines, "", columns(m.text("detail.container"), safe(info.Format.Name), width),
+		columns(m.text("detail.video"), fmt.Sprintf("%s %d×%d", safe(video.Codec), video.Width, video.Height), width),
+		columns(m.text("detail.fps"), safe(rate), width),
 		columns(m.text("detail.duration"), clock(info.Duration()), width))
 	if bps, err := strconv.ParseFloat(info.Format.Bitrate, 64); err == nil {
 		lines = append(lines, columns(m.text("detail.bitrate"), fmt.Sprintf("%.0f kb/s", bps/1000), width))
@@ -240,7 +236,7 @@ func (m *model) detailLines(width int) []string {
 			if stream.SampleRate != "" {
 				description += " · " + stream.SampleRate + " Hz"
 			}
-			lines = append(lines, columns(m.text("detail.audio"), description, width))
+			lines = append(lines, columns(m.text("detail.audio"), safe(description), width))
 		}
 	}
 	return lines

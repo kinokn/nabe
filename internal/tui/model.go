@@ -176,6 +176,13 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+func (m *model) isOpen(path string) bool {
+	if m.query != "" {
+		return !m.searchCollapsed[path]
+	}
+	return m.expanded[path]
+}
+
 func (m *model) treeKey(key string) {
 	n := m.current()
 	if n == nil {
@@ -191,10 +198,7 @@ func (m *model) treeKey(key string) {
 		}
 		return
 	}
-	open := m.expanded[n.path]
-	if m.query != "" {
-		open = !m.searchCollapsed[n.path]
-	}
+	open := m.isOpen(n.path)
 	if (key == "left" || key == "h") && !open {
 		if n.parent != nil {
 			m.selectPath(n.parent.path)

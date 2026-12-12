@@ -123,6 +123,19 @@ esac
 	if results["stable.mp4"].Media == nil || results["broken.mp4"].ProbeStatus() != fileindex.Failed {
 		t.Fatalf("unrelated probes: %+v", results)
 	}
+
+	// Retry a failed probe even when the fingerprint is unchanged.
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Refresh(t.Context(), root, tool, Updates{}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := db.Load(t.Context(), root)
+	retried := saved.Files["broken.mp4"]
+	if err != nil || retried.Media == nil || retried.ProbeError != "" {
+		t.Fatalf("failed probe did not recover: %+v, %v", retried, err)
+	}
 }
 
 func TestFailedScanKeepsLastUsableCache(t *testing.T) {

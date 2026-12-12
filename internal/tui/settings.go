@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"nabe/internal/config"
+	"nabe/internal/filesystem"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,6 +35,31 @@ type directoryPicker struct {
 	editing, loading bool
 	input            textinput.Model
 	err              error
+}
+
+type foldersMsg struct {
+	picker *directoryPicker
+	path   string
+	dirs   []string
+	err    error
+}
+
+func readFolders(picker *directoryPicker, path string) tea.Cmd {
+	return func() tea.Msg {
+		result := foldersMsg{picker: picker, path: path}
+		if err := filesystem.CheckPath(path); err != nil {
+			result.err = err
+			return result
+		}
+		entries, err := os.ReadDir(path)
+		result.err = err
+		for _, entry := range entries {
+			if entry.IsDir() {
+				result.dirs = append(result.dirs, filepath.Join(path, entry.Name()))
+			}
+		}
+		return result
+	}
 }
 
 type settingsSaved struct {
@@ -101,16 +127,15 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "enter", "l", "right":
 		entry := m.pickerEntries()[p.cursor]
-		kind, path := entry.kind, entry.path
-		switch kind {
+		switch entry.kind {
 		case pickerFolder:
-			return m.browseTo(path)
+			return m.browseTo(entry.path)
 		case pickerUse:
 			if key != "enter" || p.err != nil || p.loading {
 				return nil
 			}
 			s := m.settings
-			s.draft.WorkingDirs = append(s.draft.WorkingDirs, path)
+			s.draft.WorkingDirs = append(s.draft.WorkingDirs, entry.path)
 			s.cursor, s.err = len(s.draft.WorkingDirs), nil
 			m.picker = nil
 		}

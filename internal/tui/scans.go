@@ -2,8 +2,7 @@ package tui
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
 
 	"nabe/internal/deps"
@@ -14,31 +13,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type foldersMsg struct {
-	picker *directoryPicker
-	path   string
-	dirs   []string
-	err    error
-}
-
-func readFolders(picker *directoryPicker, path string) tea.Cmd {
-	return func() tea.Msg {
-		result := foldersMsg{picker: picker, path: path}
-		if err := filesystem.CheckPath(path); err != nil {
-			result.err = err
-			return result
-		}
-		entries, err := os.ReadDir(path)
-		result.err = err
-		for _, entry := range entries {
-			if entry.IsDir() {
-				result.dirs = append(result.dirs, filepath.Join(path, entry.Name()))
-			}
-		}
-		return result
-	}
-}
-
 type scanSession struct {
 	directory string
 	owner     *directoryScan
@@ -46,7 +20,6 @@ type scanSession struct {
 	cancel    context.CancelFunc
 	canceled  bool
 	events    chan scanMsg
-	err       error // Read after events closes.
 }
 
 type directoryScan struct {
@@ -71,16 +44,11 @@ func (m *model) syncDirectories() tea.Cmd {
 				scan.stop()
 			}
 			delete(m.directories, path)
-			for folder := range m.expanded {
-				if folder != "" && filesystem.Contains(path, folder) {
-					delete(m.expanded, folder)
-				}
+			removed := func(folder string, _ bool) bool {
+				return folder != "" && filesystem.Contains(path, folder)
 			}
-			for folder := range m.searchCollapsed {
-				if folder != "" && filesystem.Contains(path, folder) {
-					delete(m.searchCollapsed, folder)
-				}
-			}
+			maps.DeleteFunc(m.expanded, removed)
+			maps.DeleteFunc(m.searchCollapsed, removed)
 		}
 	}
 	var commands []tea.Cmd
@@ -122,12 +90,13 @@ func (m *model) startScan(path string) tea.Cmd {
 	go func() {
 		defer close(session.events)
 		publish := func(msg scanMsg) {
+			msg.session = session
 			select {
 			case session.events <- msg:
 			case <-ctx.Done():
 			}
 		}
-		session.err = index.Refresh(ctx, path, session.probe, scanner.Updates{
+		err := index.Refresh(ctx, path, session.probe, scanner.Updates{
 			Cached: func(files map[string]fileindex.File) {
 				publish(scanMsg{snapshot: files})
 			},
@@ -138,6 +107,8 @@ func (m *model) startScan(path string) tea.Cmd {
 				publish(scanMsg{probed: file})
 			},
 		})
+		// Even a cancelled session must release the path for re-registration.
+		session.events <- scanMsg{session: session, done: true, err: err}
 	}()
 	return waitScan(session)
 }
@@ -168,6 +139,14 @@ func (m *model) cancelScans() {
 		scan.stop()
 		if dir := m.directories[path]; dir != nil {
 			dir.unconfirmFiles()
+		}
+	}
+}
+
+func (m *model) stopScans() {
+	m.cancelScans()
+	for _, scan := range m.scans {
+		for range scan.events {
 		}
 	}
 }
@@ -216,12 +195,5 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 }
 
 func waitScan(session *scanSession) tea.Cmd {
-	return func() tea.Msg {
-		msg, ok := <-session.events
-		if !ok {
-			return scanMsg{session: session, done: true, err: session.err}
-		}
-		msg.session = session
-		return msg
-	}
+	return func() tea.Msg { return <-session.events }
 }

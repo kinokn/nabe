@@ -53,10 +53,6 @@ func Run(options Options) error {
 	if m.cancelDependencies != nil {
 		m.cancelDependencies()
 	}
-	m.cancelScans()
-	for _, scan := range m.scans {
-		for range scan.events {
-		}
-	}
+	m.stopScans()
 	return err
 }

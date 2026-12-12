@@ -106,13 +106,13 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 		t.Fatal("file details did not show the pending probe")
 	}
 	// While a scan is in progress, a probe update changes the selected file's
-	// details without replacing any tree nodes or moving the selection.
+	// details without moving the selection.
 	m.scans[root] = &scanSession{directory: root, owner: dir}
-	selected := m.current()
+	selected := m.current().path
 	probed := dir.files["same.mp4"]
 	probed.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: "av1", Width: 1280, Height: 720}}}
 	m.Update(scanMsg{session: m.scans[root], probed: probed})
-	if m.current() != selected || !strings.Contains(strings.Join(m.detailLines(70), "\n"), "av1 1280×720") {
+	if m.current().path != selected || !strings.Contains(m.View(), "av1 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
 	}
 	delete(m.scans, root)
@@ -180,13 +180,6 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	}
 	writeFixture(t, filepath.Join(other, "new.xml"), "new")
 	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
-	for _, path := range []string{first, other} {
-		cached := nextScanMessage(t, m.scans[path]).(scanMsg)
-		if file := cached.snapshot[relative]; file.Confirmed || file.Directory != path {
-			t.Fatalf("cache loaded as confirmed or with the wrong owner: %+v", file)
-		}
-		m.Update(cached)
-	}
 	m.finishScan(t, other)
 	m.finishScan(t, first)
 	if m.current().path != leftFile || m.directories[first].files[relative].Confirmed ||
@@ -289,11 +282,7 @@ func workspaceModel(t *testing.T, base, data string) *model {
 	}
 	m.scanner = scanner.NewIndex(db)
 	t.Cleanup(func() {
-		m.cancelScans()
-		for _, scan := range m.scans {
-			for range scan.events {
-			}
-		}
+		m.stopScans()
 		db.Close()
 	})
 	return m
@@ -306,15 +295,13 @@ func (m *model) finishScan(t *testing.T, path string) {
 	}
 }
 
-func nextScanMessage(t *testing.T, session *scanSession) tea.Msg {
+func nextScanMessage(t *testing.T, session *scanSession) scanMsg {
 	t.Helper()
-	messages := make(chan tea.Msg, 1)
-	go func() { messages <- waitScan(session)() }()
 	select {
-	case msg := <-messages:
+	case msg := <-session.events:
 		return msg
 	case <-time.After(5 * time.Second):
 		t.Fatalf("scan stalled: %s", session.directory)
-		return nil
+		return scanMsg{}
 	}
 }

@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"nabe/internal/fileindex"
+	"nabe/internal/filesystem"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -23,6 +27,15 @@ type Store struct{ db *sql.DB }
 func Open(ctx context.Context, path string) (*Store, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
+		return nil, err
+	}
+	if fileindex.KindOf(absolute) != "" {
+		return nil, fmt.Errorf("database path uses a media file extension: %s", absolute)
+	}
+	if err := filesystem.CheckPath(absolute); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(absolute), 0700); err != nil {
 		return nil, err
 	}
 	name := filepath.ToSlash(absolute)

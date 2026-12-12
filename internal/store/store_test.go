@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,5 +57,28 @@ func TestExistingUnrecognizedDatabasesArePreserved(t *testing.T) {
 		if err != nil || value != "keep" {
 			t.Fatalf("old data: %q, %v", value, err)
 		}
+	}
+}
+
+func TestOpenProtectsMediaPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "clip.MP4")
+	// SQLite would initialize an empty file if the path guard were bypassed.
+	const contents = ""
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "index.db")
+	if err := os.Symlink(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{path, alias} {
+		if db, err := Open(t.Context(), candidate); err == nil {
+			db.Close()
+			t.Fatalf("opened media as SQLite via %s", candidate)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != contents {
+		t.Fatalf("media was modified: %q, %v", data, err)
 	}
 }

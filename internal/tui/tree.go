@@ -13,7 +13,6 @@ type node struct {
 	dir      *directoryScan
 	children []*node
 	parent   *node
-	scanErr  error
 }
 
 type row struct {
@@ -34,7 +33,7 @@ func makeTree(paths []string, directories map[string]*directoryScan) *node {
 		}
 		child := &node{path: path, name: name, parent: root}
 		if dir := directories[path]; dir != nil {
-			child.scanErr = dir.err
+			child.dir = dir
 			buildDirectoryTree(child, dir)
 		}
 		root.children = append(root.children, child)
@@ -104,7 +103,7 @@ func treeRows(root *node, expanded, searchCollapsed map[string]bool, query strin
 			}
 		}
 		if searching {
-			if len(rows) == start+1 && n.scanErr == nil {
+			if len(rows) == start+1 && (n.dir == nil || n.dir.err == nil) {
 				rows = rows[:start]
 			} else if searchCollapsed[n.path] {
 				rows = rows[:start+1]
