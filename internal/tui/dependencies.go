@@ -14,7 +14,7 @@ type dependenciesChecked struct {
 }
 
 func (m *model) checkDependencies() tea.Cmd {
-	if !m.checkingDependencies {
+	if m.dependencyManager == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -27,7 +27,6 @@ func (m *model) checkDependencies() tea.Cmd {
 }
 
 func (m *model) onDependenciesChecked(msg dependenciesChecked) tea.Cmd {
-	m.checkingDependencies = false
 	m.cancelDependencies()
 	m.cancelDependencies = nil
 	if msg.err != nil {

@@ -9,18 +9,10 @@ import (
 	"strings"
 
 	"nabe/internal/deps"
-	"nabe/internal/filesystem"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-)
-
-type setupMode int
-
-const (
-	setupSettings setupMode = iota
-	setupStandalone
 )
 
 type setupPage int
@@ -35,7 +27,6 @@ const (
 )
 
 type setupModel struct {
-	mode                    setupMode
 	page                    setupPage
 	cursor, scroll, editing int
 	paths                   []string
@@ -53,22 +44,16 @@ type setupDone struct {
 	err    error
 }
 
-func (m *model) newSetup(mode setupMode, err error) *setupModel {
-	paths, pathErr := m.dependencyManager.SearchPaths()
-	if err == nil {
-		err = pathErr
-	}
-	return &setupModel{mode: mode, paths: paths, err: err}
-}
-
 func (s *setupModel) goTo(page setupPage) {
 	s.page, s.cursor, s.scroll = page, 0, 0
 	s.err, s.message = nil, ""
 }
 
-func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) tea.Cmd {
+// Each operation ends with a local check. A non-nil paths slice replaces
+// the search list, including when the last directory was removed.
+func (m *model) setupOperation(assets []deps.Asset, paths []string) tea.Cmd {
 	s := m.setup
-	manager, c := *m.dependencyManager, m.config
+	manager := *m.dependencyManager
 	s.goTo(setupWork)
 	s.assets = assets
 	s.progress = deps.Progress{Stage: "scan"}
@@ -80,13 +65,8 @@ func (m *model) setupOperation(assets []deps.Asset, paths []string, save bool) t
 	s.cancel, s.events = cancel, events
 	go func() {
 		defer close(events)
-		if save {
-			lock, err := filesystem.LockBatch(c.Layout().Temp())
-			if err == nil {
-				err = manager.SavePaths(paths)
-				lock.Close()
-			}
-			if err != nil {
+		if paths != nil {
+			if err := manager.SavePaths(paths); err != nil {
 				events <- setupDone{err: err}
 				return
 			}
@@ -141,9 +121,8 @@ func (m *model) onSetupDone(msg setupDone) tea.Cmd {
 }
 
 func (m *model) exitSetup() tea.Cmd {
-	mode := m.setup.mode
 	m.setup = nil
-	if mode == setupStandalone {
+	if m.settings == nil {
 		return tea.Quit
 	}
 	return nil
@@ -190,7 +169,7 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if key == "r" && s.page != setupEdit {
-		return m.setupOperation(nil, nil, false)
+		return m.setupOperation(nil, nil)
 	}
 	switch s.page {
 	case setupHome:
@@ -221,17 +200,14 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case setupPaths:
 		switch key {
-		case "enter", "a", "delete":
-			switch key {
-			case "a":
-				return m.editSetupPath(len(s.paths))
-			case "enter":
-				return m.editSetupPath(s.cursor)
-			case "delete":
-				if len(s.paths) > 0 {
-					paths := slices.Delete(slices.Clone(s.paths), s.cursor, s.cursor+1)
-					return m.setupOperation(nil, paths, true)
-				}
+		case "a":
+			return m.editSetupPath(len(s.paths))
+		case "enter":
+			return m.editSetupPath(s.cursor)
+		case "delete":
+			if len(s.paths) > 0 {
+				paths := slices.Delete(slices.Clone(s.paths), s.cursor, s.cursor+1)
+				return m.setupOperation(nil, paths)
 			}
 		default:
 			s.cursor = moveCursor(key, s.cursor, len(s.paths), 4)
@@ -250,14 +226,14 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			} else {
 				paths[s.editing] = value
 			}
-			return m.setupOperation(nil, paths, true)
+			return m.setupOperation(nil, paths)
 		}
 		var cmd tea.Cmd
 		s.input, cmd = s.input.Update(msg)
 		return cmd
 	case setupConfirm:
 		if key == "enter" {
-			return m.setupOperation(s.assets, nil, false)
+			return m.setupOperation(s.assets, nil)
 		}
 		fallthrough
 	case setupStatus:
@@ -282,14 +258,12 @@ func (m *model) setupContent(width int) []string {
 	case setupHome:
 		for _, name := range deps.Names {
 			status := m.dependencies[name]
-			label, color := "setup.missing", m.skin.Colors.Warning
+			color := m.skin.Colors.Warning
 			if status.Ready {
-				label, color = "setup.compatible", m.skin.Colors.Success
-			} else if status.Path != "" {
-				label, color = "setup.incompatible", m.skin.Colors.Warning
+				color = m.skin.Colors.Success
 			}
 			left := fmt.Sprintf("%-15s %s", name, safe(status.Version))
-			lines = append(lines, columns(left, tone(m.text(label), color), min(width, 65)))
+			lines = append(lines, columns(left, tone(m.text("setup."+status.State()), color), min(width, 65)))
 		}
 		lines = append(lines, "")
 		for i, key := range []string{"setup.auto", "setup.paths", "setup.manual", "setup.back"} {
@@ -319,13 +293,7 @@ func (m *model) setupContent(width int) []string {
 	case setupStatus:
 		for _, name := range deps.Names {
 			status := m.dependencies[name]
-			state := "setup.missing"
-			if status.Ready {
-				state = "setup.compatible"
-			} else if status.Path != "" {
-				state = "setup.incompatible"
-			}
-			lines = append(lines, m.skin.Accent.Render(name), m.text(state)+"  "+safe(status.Version))
+			lines = append(lines, m.skin.Accent.Render(name), m.text("setup."+status.State())+"  "+safe(status.Version))
 			if status.Path != "" {
 				wrap(safe(status.Path))
 			}

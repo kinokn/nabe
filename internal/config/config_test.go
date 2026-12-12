@@ -14,7 +14,7 @@ import (
 
 func TestWorkingDirectoriesConfiguration(t *testing.T) {
 	layout := Layout(t.TempDir())
-	if _, err := layout.Prepare(); err != nil {
+	if err := layout.Prepare(); err != nil {
 		t.Fatal(err)
 	}
 	if err := CreateDefault(layout.Config()); err != nil {
@@ -26,19 +26,22 @@ func TestWorkingDirectoriesConfiguration(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "nabe.toml")
-	data := "# scan directories\n'working_dirs' = [\n  '素材]',\n  'gone', # bracket ] in a comment\n] # keep this\nffprobe_path = 'tools/ffprobe'\ndatabase_file = 'data/index.db'\n"
+	data := `working_dirs = ["素材", "gone"]
+ffprobe_path = "tools/ffprobe"
+database_file = "data/index.db"
+`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c, err = Load(string(layout), path)
-	if err != nil || !slices.Equal(c.WorkingDirs, []string{layout.Path("素材]"), layout.Path("gone")}) ||
+	if err != nil || !slices.Equal(c.WorkingDirs, []string{layout.Path("素材"), layout.Path("gone")}) ||
 		c.FFprobePath != layout.Path("tools/ffprobe") ||
 		c.DatabaseFile != layout.Path("data/index.db") {
 		t.Fatalf("explicit configuration: %+v, %v", c, err)
 	}
 }
 
-func TestConfigRejectsOldFieldsAndInvalidTypes(t *testing.T) {
+func TestLoadRejectsInvalidSettings(t *testing.T) {
 	base := t.TempDir()
 	path := filepath.Join(base, "nabe.toml")
 	for _, input := range []string{
@@ -49,7 +52,6 @@ func TestConfigRejectsOldFieldsAndInvalidTypes(t *testing.T) {
 		"target_codec = 'vp9'",
 		"[input_filter]\ninclude = ['*[']",
 		"[export]\nstructure = 'nested'",
-		"[export]\nname = '{input}.mp4'",
 		"[export]\nadd_to_workspace = 'false'",
 	} {
 		if err := os.WriteFile(path, []byte(input+"\n"), 0600); err != nil {

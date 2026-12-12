@@ -32,7 +32,6 @@ type model struct {
 	query, status             string
 	dependencyManager         *deps.Manager
 	dependencies              deps.Report
-	checkingDependencies      bool
 	cancelDependencies        context.CancelFunc
 	setup                     *setupModel
 	settings                  *settingsDialog
@@ -52,7 +51,7 @@ func newModel() *model {
 
 func (m *model) Init() tea.Cmd {
 	if m.setup != nil {
-		return nil
+		return m.setupOperation(nil, nil)
 	}
 	return tea.Batch(m.syncDirectories(), m.checkDependencies())
 }

@@ -299,7 +299,7 @@ func (m *model) View() string {
 	if m.scanning() {
 		status = m.text("status.scanning")
 	}
-	if status == "" && m.dependencyManager != nil && !m.checkingDependencies && !m.dependencies[deps.FFprobe].Ready {
+	if status == "" && m.dependencyManager != nil && m.cancelDependencies == nil && !m.dependencies[deps.FFprobe].Ready {
 		status = m.text("status.probe_unavailable")
 	}
 	if m.searching {

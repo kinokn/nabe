@@ -226,6 +226,27 @@ func TestRemoveAndReaddWhileScanning(t *testing.T) {
 	}
 }
 
+func TestStandaloneSetupChecksToolsAndCanRemoveLastSearchPath(t *testing.T) {
+	t.Setenv("PATH", "")
+	root := t.TempDir()
+	manager := &deps.Manager{Base: root, Bin: root, Temp: root, SearchFile: filepath.Join(root, "paths.toml")}
+	if err := manager.SavePaths([]string{"custom"}); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel()
+	m.dependencyManager, m.setup = manager, &setupModel{}
+	m.Update(m.Init()())
+	if !slices.Equal(m.setup.paths, []string{"custom"}) || !strings.Contains(m.View(), "Missing") {
+		t.Fatalf("initial check failed: %s", m.View())
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(m.key(tea.KeyMsg{Type: tea.KeyDelete})())
+	if paths, err := manager.SearchPaths(); err != nil || len(paths) != 0 || m.setup.err != nil {
+		t.Fatalf("remaining paths: %v, %v, %v", paths, err, m.setup.err)
+	}
+}
+
 func TestSetupOffersMissingToolsAndManualInstructions(t *testing.T) {
 	m := newModel()
 	m.dependencyManager = &deps.Manager{Bin: t.TempDir()}
@@ -233,7 +254,7 @@ func TestSetupOffersMissingToolsAndManualInstructions(t *testing.T) {
 	for _, name := range deps.Names {
 		m.dependencies[name] = deps.Status{Ready: true}
 	}
-	m.setup = m.newSetup(setupStandalone, nil)
+	m.setup = &setupModel{}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
 	if cmd := m.setupKey(enter); cmd != nil || m.setup.page != setupHome || len(m.setup.assets) != 0 {
 		t.Fatal("ready tools were offered for installation")

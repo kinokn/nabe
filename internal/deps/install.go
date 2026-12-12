@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"nabe/internal/filesystem"
 	"net/http"
 	"os"
 	"path"
@@ -18,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"nabe/internal/filesystem"
 
 	"github.com/ulikunitz/xz"
 )
@@ -91,6 +92,10 @@ func (m Manager) install(ctx context.Context, client *http.Client, assets []Asse
 	if len(assets) == 0 {
 		return errors.New("no dependency downloads selected for this platform")
 	}
+	active, err := m.active()
+	if err != nil {
+		return err
+	}
 	stage, err := os.MkdirTemp(m.Bin, ".nabe-tools.")
 	if err != nil {
 		return err
@@ -101,7 +106,6 @@ func (m Manager) install(ctx context.Context, client *http.Client, assets []Asse
 			os.RemoveAll(stage)
 		}
 	}()
-	active, _ := m.active()
 	for _, asset := range assets {
 		if err := installAsset(ctx, client, asset, stage, progress); err != nil {
 			return fmt.Errorf("%s: %w", asset.Name, err)

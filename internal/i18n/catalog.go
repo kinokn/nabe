@@ -1,37 +1,28 @@
 package i18n
 
 import (
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"path/filepath"
-	"strings"
 )
 
-//go:embed *.json
-var resources embed.FS
+//go:embed en.json
+var english []byte
 
-var catalogs = readCatalogs()
+//go:embed zh.json
+var chinese []byte
 
-func readCatalogs() map[string]map[string]string {
-	files, err := fs.Glob(resources, "*.json")
-	if err != nil {
+var catalogs = map[string]map[string]string{
+	"en": decode(english),
+	"zh": decode(chinese),
+}
+
+func decode(data []byte) map[string]string {
+	var messages map[string]string
+	if err := json.Unmarshal(data, &messages); err != nil {
 		panic(err)
 	}
-	catalogs := make(map[string]map[string]string, len(files))
-	for _, name := range files {
-		data, err := resources.ReadFile(name)
-		if err != nil {
-			panic(err)
-		}
-		var catalog map[string]string
-		if err := json.Unmarshal(data, &catalog); err != nil {
-			panic(fmt.Errorf("%s: %w", name, err))
-		}
-		catalogs[strings.TrimSuffix(name, filepath.Ext(name))] = catalog
-	}
-	return catalogs
+	return messages
 }
 
 func Text(language, key string, args ...any) string {

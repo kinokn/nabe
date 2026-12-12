@@ -203,10 +203,11 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 			}
 		case setDependencies:
 			if change && m.dependencyManager != nil {
-				if m.checkingDependencies {
+				if m.cancelDependencies != nil {
 					s.err = fmt.Errorf("%s", m.text("status.checking_dependencies"))
 				} else {
-					m.setup = m.newSetup(setupSettings, nil)
+					paths, err := m.dependencyManager.SearchPaths()
+					m.setup = &setupModel{paths: paths, err: err}
 				}
 			}
 		case setSave:

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"nabe/internal/filesystem"
 	"nabe/internal/media"
 
 	"github.com/pelletier/go-toml/v2"
@@ -28,6 +29,16 @@ type Status struct {
 	Path, Version string
 	Ready         bool
 	Issues        []string
+}
+
+func (s Status) State() string {
+	if s.Ready {
+		return "compatible"
+	}
+	if s.Path != "" {
+		return "incompatible"
+	}
+	return "missing"
 }
 
 type Report map[string]Status
@@ -63,6 +74,11 @@ func (m Manager) SavePaths(paths []string) error {
 	if err != nil {
 		return err
 	}
+	lock, err := filesystem.LockBatch(m.Temp)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	return writeAtomic(m.SearchFile, data)
 }
 
@@ -91,31 +107,7 @@ func (m Manager) Check(ctx context.Context) (Report, error) {
 	report := make(Report, len(Names))
 	for _, name := range Names {
 		go func() {
-			var candidates []string
-			if explicit := m.Explicit[name]; explicit != "" {
-				candidates = append(candidates, explicit)
-			}
-			if m.ToolDir != "" && filepath.Clean(m.ToolDir) != filepath.Clean(m.Bin) {
-				candidates = append(candidates, filepath.Join(m.ToolDir, Executable(name)))
-			}
-			if folder := active[name]; folder != "" {
-				candidates = append(candidates, filepath.Join(m.Bin, folder, Executable(name)))
-			}
-			candidates = append(candidates, filepath.Join(m.Bin, Executable(name)))
-			for _, folder := range search {
-				if strings.TrimSpace(folder) == "" {
-					continue
-				}
-				if !filepath.IsAbs(folder) {
-					folder = filepath.Join(m.Base, folder)
-				}
-				candidates = append(candidates, filepath.Join(folder, Executable(name)))
-			}
-			for _, folder := range filepath.SplitList(os.Getenv("PATH")) {
-				if filepath.IsAbs(folder) {
-					candidates = append(candidates, filepath.Join(folder, Executable(name)))
-				}
-			}
+			candidates := m.candidates(name, active[name], search)
 			results <- result{name, checkCandidates(ctx, name, work, candidates)}
 		}()
 	}
@@ -124,6 +116,35 @@ func (m Manager) Check(ctx context.Context) (Report, error) {
 		report[result.name] = result.status
 	}
 	return report, errors.Join(searchErr, activeErr, ctx.Err())
+}
+
+func (m Manager) candidates(name, active string, search []string) []string {
+	var candidates []string
+	if explicit := m.Explicit[name]; explicit != "" {
+		candidates = append(candidates, explicit)
+	}
+	if m.ToolDir != "" && filepath.Clean(m.ToolDir) != filepath.Clean(m.Bin) {
+		candidates = append(candidates, filepath.Join(m.ToolDir, Executable(name)))
+	}
+	if active != "" {
+		candidates = append(candidates, filepath.Join(m.Bin, active, Executable(name)))
+	}
+	candidates = append(candidates, filepath.Join(m.Bin, Executable(name)))
+	for _, folder := range search {
+		if strings.TrimSpace(folder) == "" {
+			continue
+		}
+		if !filepath.IsAbs(folder) {
+			folder = filepath.Join(m.Base, folder)
+		}
+		candidates = append(candidates, filepath.Join(folder, Executable(name)))
+	}
+	for _, folder := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(folder) {
+			candidates = append(candidates, filepath.Join(folder, Executable(name)))
+		}
+	}
+	return candidates
 }
 
 func checkCandidates(ctx context.Context, name, work string, candidates []string) Status {

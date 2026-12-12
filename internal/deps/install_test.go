@@ -77,6 +77,19 @@ func TestFailedInstallPreservesExistingTools(t *testing.T) {
 	}
 }
 
+func TestInstallStopsOnUnreadableToolIndex(t *testing.T) {
+	manager := Manager{Bin: t.TempDir(), Temp: t.TempDir()}
+	if err := os.WriteFile(manager.activePath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := manager.Install(t.Context(), []Asset{{Name: "test"}}, func(Progress) {
+		t.Fatal("started installation with a broken tool index")
+	})
+	if err == nil || !strings.Contains(err.Error(), "read managed dependencies") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestExtractOnlyVerifiedRegularMembers(t *testing.T) {
 	for _, test := range []struct {
 		name   string

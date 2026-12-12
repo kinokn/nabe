@@ -24,20 +24,18 @@ func missingDependencies(report deps.Report) error {
 func printDependencies(report deps.Report) {
 	for _, name := range deps.Names {
 		status := report[name]
-		label := "missing"
-		if status.Ready {
-			label = "compatible"
-		} else if status.Path != "" {
-			label = "incompatible"
-		}
-		fmt.Printf("%-15s %-13s %s %s\n", name, label, status.Version, status.Path)
+		fmt.Printf("%-15s %-13s %s %s\n", name, status.State(), status.Version, status.Path)
 		for _, issue := range status.Issues {
 			fmt.Println("  ", issue)
 		}
 	}
 }
 
-func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager, report deps.Report, checkErr error, doctor, download bool) error {
+func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager, doctor, download bool) error {
+	report, checkErr := manager.Check(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if download && report.Missing() > 0 {
 		assets := deps.MissingAssets(report)
 		if len(assets) == 0 {

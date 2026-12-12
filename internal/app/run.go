@@ -35,10 +35,6 @@ func Run(args []string, build BuildInfo) int {
 }
 
 func run(args []string, build BuildInfo) error {
-	command := ""
-	if len(args) > 0 && (args[0] == "doctor" || args[0] == "setup") {
-		command, args = args[0], args[1:]
-	}
 	flags := flag.NewFlagSet("nabe", flag.ContinueOnError)
 	appRoot := flags.String("app-root", "", "application root (default: executable directory)")
 	configPath := flags.String("config", "", "configuration file (default: conf/nabe.toml)")
@@ -50,13 +46,17 @@ func run(args []string, build BuildInfo) error {
 	manual := flags.Bool("manual", false, "setup: print checksums and manual installation commands")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: nabe [options] | nabe doctor [options] | nabe setup [--download | --rescan | --manual] [options]")
+		fmt.Fprintln(flags.Output(), "  nabe         Browse working directories and inspect videos")
+		fmt.Fprintln(flags.Output(), "  nabe doctor  Check media tools, working directories and NVENC support")
+		fmt.Fprintln(flags.Output(), "  nabe setup   Open the media tool wizard")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if command == "" && (flags.Arg(0) == "doctor" || flags.Arg(0) == "setup") {
-		command = flags.Arg(0)
+	// Parse the options on either side of a subcommand.
+	command := flags.Arg(0)
+	if command == "doctor" || command == "setup" {
 		if err := flags.Parse(flags.Args()[1:]); err != nil {
 			return err
 		}
@@ -85,14 +85,8 @@ func run(args []string, build BuildInfo) error {
 		return err
 	}
 	layout := config.Layout(base)
-	dirs, err := layout.Prepare()
-	if err != nil {
+	if err := layout.Prepare(); err != nil {
 		return err
-	}
-	for _, dir := range dirs {
-		if err := filesystem.DirectoryAccess(dir, dir == layout.Tools()); err != nil {
-			return fmt.Errorf("runtime directory %s: %w", dir, err)
-		}
 	}
 	path := layout.Path(*configPath)
 	if path == "" {
@@ -112,28 +106,16 @@ func run(args []string, build BuildInfo) error {
 	if *manual {
 		return printManual(manager)
 	}
-	backgroundCheck := command == "" && !*check
-	var report deps.Report
-	var reportErr error
-	if command != "" {
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-		report, reportErr = manager.Check(ctx)
-		interrupted := ctx.Err()
-		cancel() // Bubble Tea takes ownership of terminal signals in interactive mode.
-		if interrupted != nil {
-			return interrupted
-		}
-	}
 	if command == "doctor" || *rescan || *download {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
-		return dependencyCLI(ctx, c, manager, report, reportErr, command == "doctor", *download)
+		return dependencyCLI(ctx, c, manager, command == "doctor", *download)
 	}
 
 	palette, themeErr := theme.Load(c.ThemeFile)
 	opts := tui.Options{
-		Settings: c, Styles: palette.Styles(), Manager: &manager, Dependencies: report, DependencyErr: reportErr,
-		Language: *language, Version: build.Version, BackgroundDependencyCheck: backgroundCheck,
+		Settings: c, Styles: palette.Styles(), Manager: &manager,
+		Language: *language, Version: build.Version, ThemeErr: themeErr,
 	}
 	if command == "setup" {
 		opts.SetupOnly = true
@@ -162,7 +144,6 @@ func run(args []string, build BuildInfo) error {
 	}
 
 	opts.Index = scanner.NewIndex(db)
-	opts.ThemeErr = themeErr
 	return tui.Run(opts)
 }
 
