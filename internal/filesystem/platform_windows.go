@@ -11,14 +11,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func LockBatch(dir string) (*os.File, error) {
-	if err := CheckPath(dir); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, "batch.lock")
+func lockFile(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -83,8 +76,8 @@ func InspectMounts(path string) (Mounts, error) {
 	return Mounts{Stable: fmt.Sprintf("%s:%d", strings.ToLower(filepath.VolumeName(path)), info.VolumeSerialNumber)}, nil
 }
 
-func mountedDirectoryLocations(paths []string) []directoryLocation {
-	return make([]directoryLocation, len(paths))
+func mountedDirectoryLocations(paths []string) ([]directoryLocation, error) {
+	return make([]directoryLocation, len(paths)), nil
 }
 
 func openPath(path string, access uint32) (windows.Handle, error) {

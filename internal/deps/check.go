@@ -62,11 +62,14 @@ func (m Manager) SearchPaths() ([]string, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	var config searchConfig
-	if err == nil {
-		err = toml.Unmarshal(data, &config)
+	if err != nil {
+		return nil, err
 	}
-	return config.Paths, err
+	var config searchConfig
+	if err := toml.Unmarshal(data, &config); err != nil {
+		return nil, fmt.Errorf("%s: %w", m.SearchFile, err)
+	}
+	return config.Paths, nil
 }
 
 func (m Manager) SavePaths(paths []string) error {
@@ -79,10 +82,10 @@ func (m Manager) SavePaths(paths []string) error {
 		return err
 	}
 	defer lock.Close()
-	return writeAtomic(m.SearchFile, data)
+	return filesystem.ReplaceFile(m.SearchFile, data, 0600)
 }
 
-func Executable(name string) string {
+func executable(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"
 	}
@@ -124,12 +127,12 @@ func (m Manager) candidates(name, active string, search []string) []string {
 		candidates = append(candidates, explicit)
 	}
 	if m.ToolDir != "" && filepath.Clean(m.ToolDir) != filepath.Clean(m.Bin) {
-		candidates = append(candidates, filepath.Join(m.ToolDir, Executable(name)))
+		candidates = append(candidates, filepath.Join(m.ToolDir, executable(name)))
 	}
 	if active != "" {
-		candidates = append(candidates, filepath.Join(m.Bin, active, Executable(name)))
+		candidates = append(candidates, filepath.Join(m.Bin, active, executable(name)))
 	}
-	candidates = append(candidates, filepath.Join(m.Bin, Executable(name)))
+	candidates = append(candidates, filepath.Join(m.Bin, executable(name)))
 	for _, folder := range search {
 		if strings.TrimSpace(folder) == "" {
 			continue
@@ -137,11 +140,11 @@ func (m Manager) candidates(name, active string, search []string) []string {
 		if !filepath.IsAbs(folder) {
 			folder = filepath.Join(m.Base, folder)
 		}
-		candidates = append(candidates, filepath.Join(folder, Executable(name)))
+		candidates = append(candidates, filepath.Join(folder, executable(name)))
 	}
 	for _, folder := range filepath.SplitList(os.Getenv("PATH")) {
 		if filepath.IsAbs(folder) {
-			candidates = append(candidates, filepath.Join(folder, Executable(name)))
+			candidates = append(candidates, filepath.Join(folder, executable(name)))
 		}
 	}
 	return candidates
@@ -164,13 +167,12 @@ func checkCandidates(ctx context.Context, name, work string, candidates []string
 			status.Issues = result.Issues
 			return status
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		missing := errors.Is(err, os.ErrNotExist)
+		if !missing || i == 0 {
 			result.Issues = append(result.Issues, fmt.Sprintf("%s — %v", path, err))
-			if result.Path == "" {
+			if !missing && result.Path == "" {
 				result.Path, result.Version = path, status.Version
 			}
-		} else if i == 0 {
-			result.Issues = append(result.Issues, fmt.Sprintf("%s — %v", path, err))
 		}
 	}
 	return result
@@ -211,16 +213,16 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 	switch name {
 	case FFmpeg:
 		checks := []struct {
-			args     []string
-			expected string
+			capability string
+			expected   string
 		}{
-			{[]string{"-hide_banner", "-h", "encoder=aac"}, "Encoder aac"},
-			{[]string{"-hide_banner", "-h", "filter=ass"}, "Filter ass"},
-			{[]string{"-hide_banner", "-h", "filter=color"}, "Filter color"},
-			{[]string{"-hide_banner", "-h", "muxer=mp4"}, "Muxer mp4"},
+			{"encoder=aac", "Encoder aac"},
+			{"filter=ass", "Filter ass"},
+			{"filter=color", "Filter color"},
+			{"muxer=mp4", "Muxer mp4"},
 		}
 		for _, check := range checks {
-			out, err := command(ctx, work, path, check.args...)
+			out, err := command(ctx, work, path, "-hide_banner", "-h", check.capability)
 			if err != nil || !strings.Contains(out, check.expected) {
 				return status, fmt.Errorf("required capability unavailable: %s", check.expected)
 			}

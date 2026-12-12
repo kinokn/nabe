@@ -21,7 +21,7 @@ func TestFailedInstallPreservesExistingTools(t *testing.T) {
 	for _, scenario := range []string{"http failure", "checksum mismatch", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			bin := t.TempDir()
-			manager := Manager{Bin: bin}
+			manager := Manager{Bin: bin, Temp: t.TempDir()}
 			oldDir := filepath.Join(bin, ".nabe-tools.previous")
 			if err := os.Mkdir(oldDir, 0700); err != nil {
 				t.Fatal(err)
@@ -51,7 +51,7 @@ func TestFailedInstallPreservesExistingTools(t *testing.T) {
 			defer server.Close()
 			a := Asset{Name: "FFmpeg + ffprobe", URL: server.URL, Bytes: 5,
 				SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("right")))}
-			err := manager.install(ctx, server.Client(), []Asset{a}, func(Progress) {})
+			err := manager.Install(ctx, []Asset{a}, func(Progress) {})
 			want := map[string]string{"http failure": "HTTP 502", "checksum mismatch": "archive SHA256", "cancelled": "context canceled"}
 			if err == nil || !strings.Contains(err.Error(), want[scenario]) {
 				t.Fatalf("install error = %v", err)
@@ -90,55 +90,83 @@ func TestInstallStopsOnUnreadableToolIndex(t *testing.T) {
 	}
 }
 
-func TestExtractOnlyVerifiedRegularMembers(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		kind   byte
-		expect bool
-	}{
-		{"regular member", tar.TypeReg, true},
-		{"symlink member", tar.TypeSymlink, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+func TestInstallOnlyActivatesVerifiedTools(t *testing.T) {
+	for _, scenario := range []string{"valid", "symlink", "duplicate", "bad digest", "cancel before activation"} {
+		t.Run(scenario, func(t *testing.T) {
 			var archive bytes.Buffer
 			gz := gzip.NewWriter(&archive)
 			tw := tar.NewWriter(gz)
-			payload := []byte("known executable contents")
-			member := Member{Name: FFmpeg, Member: "release/bin/ffmpeg", Bytes: int64(len(payload)),
-				SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
-			entry := tar.Header{Name: member.Member, Mode: 0755, Typeflag: test.kind, Size: member.Bytes}
-			if test.kind == tar.TypeSymlink {
-				entry.Linkname, entry.Size = "other", 0
+			payload := []byte("#!/bin/sh\necho 'ffprobe version 1.0'\n")
+			member := Member{Name: FFprobe, Member: "bin/ffprobe", Bytes: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
+			entry := tar.Header{Name: member.Member, Mode: 0755, Typeflag: tar.TypeReg, Size: member.Bytes}
+			if scenario == "symlink" {
+				entry.Typeflag, entry.Linkname, entry.Size = tar.TypeSymlink, "other", 0
 			}
-			if err := tw.WriteHeader(&entry); err != nil {
-				t.Fatal(err)
+			if scenario == "bad digest" {
+				member.SHA256 = "wrong"
 			}
-			if test.kind == tar.TypeReg {
-				if _, err := tw.Write(payload); err != nil {
+			copies := 1
+			if scenario == "duplicate" {
+				copies = 2
+			}
+			for range copies {
+				if err := tw.WriteHeader(&entry); err != nil {
 					t.Fatal(err)
 				}
+				if entry.Typeflag == tar.TypeReg {
+					if _, err := tw.Write(payload); err != nil {
+						t.Fatal(err)
+					}
+				}
+				entry.Name = "./" + member.Member
 			}
-			if err := tw.WriteHeader(&tar.Header{Name: "release/bin/ffplay", Typeflag: tar.TypeReg}); err != nil {
+			if err := tw.WriteHeader(&tar.Header{Name: "bin/ffplay", Typeflag: tar.TypeReg}); err != nil {
 				t.Fatal(err)
 			}
 			if err := errors.Join(tw.Close(), gz.Close()); err != nil {
 				t.Fatal(err)
 			}
-			stage := t.TempDir()
-			err := extract(t.Context(), Asset{Archive: "tar.gz", Files: []Member{member}}, &archive, stage, func(int64) {})
-			if (err == nil) != test.expect {
-				t.Fatalf("extract error = %v", err)
-			}
-			if _, err := os.Stat(filepath.Join(stage, "ffplay")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("unlisted file was extracted: %v", err)
-			}
-			data, err := os.ReadFile(filepath.Join(stage, Executable(FFmpeg)))
-			if test.expect {
-				if err != nil || !bytes.Equal(data, payload) {
-					t.Fatalf("extracted wrong contents: %q, %v", data, err)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(archive.Bytes()) }))
+			defer server.Close()
+			asset := Asset{Name: FFprobe, Version: "1.0", URL: server.URL, Archive: "tar.gz", Files: []Member{member},
+				Bytes: int64(archive.Len()), SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))}
+			manager := Manager{Bin: t.TempDir(), Temp: t.TempDir()}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := manager.Install(ctx, []Asset{asset}, func(p Progress) {
+				if p.Stage == "activate" {
+					if err := manager.SavePaths([]string{"other"}); err == nil || !strings.Contains(err.Error(), "batch lock") {
+						t.Errorf("concurrent path change: %v", err)
+					}
+					if scenario == "cancel before activation" {
+						cancel()
+					}
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("invalid member was extracted: %v", err)
+			})
+			if scenario != "valid" {
+				if err == nil || scenario == "cancel before activation" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("install: %v", err)
+				}
+				if files, err := os.ReadDir(manager.Bin); err != nil || len(files) != 0 {
+					t.Fatalf("left installed files: %v %v", files, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", "")
+			manager.SearchFile = filepath.Join(manager.Temp, "paths.toml")
+			report, err := manager.Check(t.Context())
+			if err != nil || !report[FFprobe].Ready {
+				t.Fatalf("installed tool unavailable: %+v %v", report, err)
+			}
+			dir := filepath.Dir(report[FFprobe].Path)
+			if _, err := os.Stat(filepath.Join(dir, "ffplay")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unlisted file: %v", err)
+			}
+			if data, err := os.ReadFile(report[FFprobe].Path); err != nil || !bytes.Equal(data, payload) {
+				t.Fatalf("installed contents: %q %v", data, err)
 			}
 		})
 	}

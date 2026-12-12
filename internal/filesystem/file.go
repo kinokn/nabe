@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 var ErrFileChanged = errors.New("file changed while reading its attributes")
@@ -50,4 +51,32 @@ func ReadStamp(path string) (Stamp, error) {
 		return Stamp{}, err
 	}
 	return Fingerprint(path, info)
+}
+
+// ReplaceFile publishes a complete configuration in a single rename. The
+// caller owns overwrite authorization (content check or exclusive batch lock).
+func ReplaceFile(path string, data []byte, mode fs.FileMode) error {
+	if err := CheckPath(path); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".nabe-config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Chmod(mode.Perm()), file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func LockBatch(dir string) (*os.File, error) {
+	if err := CheckPath(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return lockFile(filepath.Join(dir, "batch.lock"))
 }

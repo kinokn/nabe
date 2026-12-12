@@ -54,28 +54,41 @@ func (m Manager) active() (map[string]string, error) {
 	if err != nil {
 		return result, err
 	}
-	var stored map[string]string
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return result, fmt.Errorf("read managed dependencies: %w", err)
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("read managed dependencies: %w", err)
 	}
-	if stored == nil {
-		return result, errors.New("invalid managed dependency index")
+	if result == nil {
+		return nil, errors.New("invalid managed dependency index")
 	}
-	for name, folder := range stored {
+	for name, folder := range result {
 		if !slices.Contains(Names[:], name) || !strings.HasPrefix(folder, ".nabe-tools.") || !filepath.IsLocal(folder) || filepath.Base(folder) != folder {
-			return result, errors.New("invalid managed dependency entry")
+			return nil, errors.New("invalid managed dependency entry")
 		}
 	}
-	return stored, nil
+	return result, nil
 }
 
 // Install stages immutable binaries and activates all selected assets in one rename.
 func (m Manager) Install(ctx context.Context, assets []Asset, progress func(Progress)) error {
+	if len(assets) == 0 {
+		return errors.New("no dependency downloads selected for this platform")
+	}
+	if err := filesystem.CheckPath(m.Bin); err != nil {
+		return err
+	}
 	lock, err := filesystem.LockBatch(m.Temp)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	active, err := m.active()
+	if err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(m.Bin, ".nabe-tools.")
+	if err != nil {
+		return err
+	}
 	client := &http.Client{
 		Timeout: 20 * time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -85,21 +98,7 @@ func (m Manager) Install(ctx context.Context, assets []Asset, progress func(Prog
 			return nil
 		},
 	}
-	return m.install(ctx, client, assets, progress)
-}
 
-func (m Manager) install(ctx context.Context, client *http.Client, assets []Asset, progress func(Progress)) error {
-	if len(assets) == 0 {
-		return errors.New("no dependency downloads selected for this platform")
-	}
-	active, err := m.active()
-	if err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(m.Bin, ".nabe-tools.")
-	if err != nil {
-		return err
-	}
 	published := false
 	defer func() {
 		if !published {
@@ -118,7 +117,11 @@ func (m Manager) install(ctx context.Context, client *http.Client, assets []Asse
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := syncDir(stage); err != nil {
+	directory, err := os.Open(stage)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(directory.Sync(), directory.Close()); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(active, "", "  ")
@@ -128,7 +131,7 @@ func (m Manager) install(ctx context.Context, client *http.Client, assets []Asse
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := writeAtomic(m.activePath(), data); err != nil {
+	if err := filesystem.ReplaceFile(m.activePath(), data, 0600); err != nil {
 		return err
 	}
 	published = true
@@ -170,7 +173,7 @@ func installAsset(ctx context.Context, client *http.Client, a Asset, stage strin
 	}
 	update("validate", 0, int64(len(a.Files)))
 	for i, member := range a.Files {
-		status, err := checkTool(ctx, member.Name, stage, filepath.Join(stage, Executable(member.Name)))
+		status, err := checkTool(ctx, member.Name, stage, filepath.Join(stage, executable(member.Name)))
 		if err != nil {
 			return fmt.Errorf("validate %s: %w", member.Name, err)
 		}
@@ -194,20 +197,6 @@ func download(ctx context.Context, client *http.Client, a Asset, file *os.File, 
 	if err != nil {
 		return err
 	}
-	// GitHub's asset API can return metadata or rate-limit anonymous callers.
-	// The browser URL is useful in those cases. The pinned size and hash still apply.
-	if a.FallbackURL != "" && (resp.StatusCode == 403 || resp.StatusCode == 404 ||
-		resp.StatusCode == 429 || strings.Contains(resp.Header.Get("Content-Type"), "json")) {
-		resp.Body.Close()
-		req, err := http.NewRequestWithContext(ctx, "GET", a.FallbackURL, nil)
-		if err != nil {
-			return err
-		}
-		resp, err = client.Do(req)
-		if err != nil {
-			return err
-		}
-	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
@@ -224,9 +213,9 @@ func download(ctx context.Context, client *http.Client, a Asset, file *os.File, 
 
 func extract(ctx context.Context, a Asset, archive io.Reader, stage string, progress func(int64)) error {
 	// Count compressed input bytes so skipping unlisted entries advances progress too.
-	counter := &progressWriter{dst: io.Discard, notify: progress, last: time.Now()}
+	counter := &progressReader{ctx: ctx, src: archive, notify: progress, last: time.Now()}
 	// LZMA requests individual compressed bytes while decoding.
-	source := bufio.NewReaderSize(io.TeeReader(contextReader{ctx, archive}, counter), 64<<10)
+	source := bufio.NewReaderSize(counter, 64<<10)
 	var stream io.Reader
 	switch a.Archive {
 	case "tar.xz":
@@ -248,13 +237,9 @@ func extract(ctx context.Context, a Asset, archive io.Reader, stage string, prog
 	}
 	// Only materialize the listed regular files, under fixed application names.
 	// Bound total decompression including entries discarded by tar.Next.
-	limited := &io.LimitedReader{R: contextReader{ctx, stream}, N: 1 << 30}
+	limited := &io.LimitedReader{R: &progressReader{ctx: ctx, src: stream}, N: 1 << 30}
 	container := tar.NewReader(limited)
-	files := make(map[string]Member, len(a.Files))
-	for _, member := range a.Files {
-		files[path.Clean(member.Member)] = member
-	}
-	seen := make(map[string]bool)
+	extracted := 0
 	for {
 		entry, err := container.Next()
 		if errors.Is(err, io.EOF) {
@@ -264,15 +249,17 @@ func extract(ctx context.Context, a Asset, archive io.Reader, stage string, prog
 			return err
 		}
 		name := path.Clean(entry.Name)
-		member, ok := files[name]
-		if !ok {
+		i := slices.IndexFunc(a.Files, func(file Member) bool { return path.Clean(file.Member) == name })
+		if i < 0 {
 			continue
 		}
-		if seen[name] || entry.Typeflag != tar.TypeReg || entry.Size != member.Bytes ||
-			filepath.Base(member.Name) != member.Name || !slices.Contains(Names[:], member.Name) {
+		member := a.Files[i]
+		if entry.Typeflag != tar.TypeReg || entry.Size != member.Bytes ||
+			!slices.Contains(Names[:], member.Name) {
 			return fmt.Errorf("invalid archive member %q", entry.Name)
 		}
-		target, err := os.OpenFile(filepath.Join(stage, Executable(member.Name)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
+		// O_EXCL also rejects repeated entries for the same tool.
+		target, err := os.OpenFile(filepath.Join(stage, executable(member.Name)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
 		if err != nil {
 			return err
 		}
@@ -284,9 +271,9 @@ func extract(ctx context.Context, a Asset, archive io.Reader, stage string, prog
 		if n != member.Bytes || fmt.Sprintf("%x", digest.Sum(nil)) != member.SHA256 {
 			return fmt.Errorf("archive member %q failed verification", entry.Name)
 		}
-		seen[name] = true
+		extracted++
 	}
-	if len(seen) != len(files) {
+	if extracted != len(a.Files) {
 		return errors.New("archive does not contain all required binaries")
 	}
 	if _, err := io.Copy(io.Discard, limited); err != nil {
@@ -299,59 +286,32 @@ func extract(ctx context.Context, a Asset, archive io.Reader, stage string, prog
 	return ctx.Err()
 }
 
-type contextReader struct {
-	ctx  context.Context
-	body io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.body.Read(p)
-}
-
-type progressWriter struct {
-	dst    io.Writer
+// Check cancellation on both compressed and expanded reads, including
+// bytes skipped by tar.Next. Only the compressed side reports progress.
+type progressReader struct {
+	ctx    context.Context
+	src    io.Reader
 	notify func(int64)
 	done   int64
 	last   time.Time
 }
 
-func (w *progressWriter) Write(p []byte) (int, error) {
-	n, err := w.dst.Write(p)
-	w.done += int64(n)
-	if time.Since(w.last) >= 125*time.Millisecond {
-		w.notify(w.done)
-		w.last = time.Now()
+func (r *progressReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.src.Read(p)
+	r.done += int64(n)
+	if r.notify != nil && time.Since(r.last) >= 125*time.Millisecond {
+		r.notify(r.done)
+		r.last = time.Now()
 	}
 	return n, err
 }
 
 func transfer(ctx context.Context, out io.Writer, in io.Reader, limit int64, progress func(int64)) (int64, error) {
-	writer := &progressWriter{dst: out, notify: progress, last: time.Now()}
-	n, err := io.Copy(writer, io.LimitReader(contextReader{ctx, in}, limit))
+	reader := &progressReader{ctx: ctx, src: in, notify: progress, last: time.Now()}
+	n, err := io.Copy(out, io.LimitReader(reader, limit))
 	progress(n)
 	return n, err
-}
-
-func syncDir(dir string) error {
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(f.Sync(), f.Close())
-}
-
-func writeAtomic(path string, data []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".deps-config.")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
 }

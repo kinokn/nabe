@@ -12,18 +12,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func LockBatch(dir string) (*os.File, error) {
-	if err := CheckPath(dir); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	fd, err := unix.Open(filepath.Join(dir, "batch.lock"), unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_RDWR, 0600)
+func lockFile(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), "batch.lock")
+	file := os.NewFile(uintptr(fd), path)
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("could not acquire batch lock: %w", err)
@@ -49,13 +43,10 @@ func mounts() ([]mount, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseMounts(string(data)), nil
-}
 
-func parseMounts(data string) []mount {
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var result []mount
-	for _, line := range strings.Split(data, "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		fields, fs := strings.Fields(left), strings.Fields(right)
 		if !ok || len(fields) < 5 || len(fs) < 3 {
@@ -71,23 +62,29 @@ func parseMounts(data string) []mount {
 			root:   unescape.Replace(fields[3]),
 		})
 	}
-	return result
+	return result, nil
 }
 
 // A bind mount of a subtree can hide its physical ancestors from os.Stat.
 // Mountinfo places both paths in the same filesystem for comparison.
-func mountedDirectoryLocations(paths []string) []directoryLocation {
-	entries, _ := mounts()
+func mountedDirectoryLocations(paths []string) ([]directoryLocation, error) {
+	entries, err := mounts()
+	if err != nil {
+		return nil, err
+	}
 	locations := make([]directoryLocation, len(paths))
 	for i, path := range paths {
-		if m, err := enclosingMount(path, entries); err == nil {
-			relative, err := filepath.Rel(m.path, path)
-			if err == nil {
-				locations[i] = directoryLocation{device: m.device, path: filepath.Join(m.root, relative)}
-			}
+		m, err := enclosingMount(path, entries)
+		if err != nil {
+			return nil, err
 		}
+		relative, err := filepath.Rel(m.path, path)
+		if err != nil {
+			return nil, err
+		}
+		locations[i] = directoryLocation{device: m.device, path: filepath.Join(m.root, relative)}
 	}
-	return locations
+	return locations, nil
 }
 
 func enclosingMount(path string, entries []mount) (mount, error) {

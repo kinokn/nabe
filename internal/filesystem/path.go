@@ -48,7 +48,10 @@ func CheckDistinctDirectories(paths []string) error {
 			}
 		}
 	}
-	locations := mountedDirectoryLocations(resolved)
+	locations, err := mountedDirectoryLocations(resolved)
+	if err != nil {
+		return fmt.Errorf("check directory mounts: %w", err)
+	}
 	for i, path := range paths {
 		for j, previous := range paths[:i] {
 			if Contains(path, previous) || Contains(previous, path) ||

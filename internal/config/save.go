@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"nabe/internal/filesystem"
@@ -50,16 +49,7 @@ func Save(before, next Settings) (Settings, error) {
 	if sha256.Sum256(current) != before.version {
 		return Settings{}, conflict
 	}
-	staged, err := os.CreateTemp(filepath.Dir(path), ".nabe-config-*")
-	if err != nil {
-		return Settings{}, err
-	}
-	defer os.Remove(staged.Name())
-	_, writeErr := staged.Write(encoded)
-	if err := errors.Join(writeErr, staged.Chmod(info.Mode().Perm()), staged.Sync(), staged.Close()); err != nil {
-		return Settings{}, err
-	}
-	if err := os.Rename(staged.Name(), path); err != nil {
+	if err := filesystem.ReplaceFile(path, encoded, info.Mode()); err != nil {
 		return Settings{}, err
 	}
 	saved.path, saved.version = path, sha256.Sum256(encoded)

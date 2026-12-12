@@ -21,7 +21,6 @@ var Names = [3]string{FFmpeg, FFprobe, Danmaku}
 type Asset struct {
 	Name, Version, Platform, License string
 	Source, URL, Accept              string
-	FallbackURL                      string `json:"fallback_url"`
 	SHA256, Archive                  string
 	Bytes                            int64
 	Files                            []Member
@@ -46,23 +45,13 @@ func Assets() []Asset {
 	return assets
 }
 
-func (a Asset) filename() string {
-	if a.FallbackURL != "" {
-		return path.Base(a.FallbackURL)
-	}
-	return path.Base(a.URL)
-}
-
 func (a Asset) ManualCommands(target string) []string {
-	filename := quote(a.filename())
+	filename := quote(a.Name + "." + a.Archive)
 	args := ""
 	if a.Accept != "" {
 		args = " -H " + quote("Accept: "+a.Accept)
 	}
 	download := "curl -fL" + args + " " + quote(a.URL) + " -o " + filename
-	if a.FallbackURL != "" {
-		download += " || curl -fL " + quote(a.FallbackURL) + " -o " + filename
-	}
 	var members, targets []string
 	target = quote(target)
 	for _, file := range a.Files {
