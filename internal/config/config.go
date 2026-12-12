@@ -10,7 +10,6 @@ import (
 	"nabe/configs"
 	"nabe/internal/export"
 	"nabe/internal/filesystem"
-	"nabe/internal/media"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -26,17 +25,11 @@ type Settings struct {
 	ThemeFile          string   `toml:"theme_file"`
 
 	InputFilter export.InputFilter `toml:"input_filter"`
-	TargetCodec media.VideoCodec   `toml:"target_codec"`
-	Export      ExportSettings     `toml:"export"`
+	Export      export.Options     `toml:"export"`
 
 	Base    string `toml:"-"`
 	path    string
 	version [sha256.Size]byte
-}
-
-type ExportSettings struct {
-	export.Settings
-	AddToWorkspace bool `toml:"add_to_workspace"`
 }
 
 func Load(base, path string) (Settings, error) {
@@ -71,7 +64,7 @@ func decode(base, path string, data []byte) (Settings, error) {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	c.Base = base
-	layout := c.Layout()
+	layout := Layout(base)
 	for i, dir := range c.WorkingDirs {
 		if dir == "" {
 			return c, fmt.Errorf("%s: working_dirs contains an empty path", path)
@@ -114,18 +107,8 @@ func decode(base, path string, data []byte) (Settings, error) {
 	if _, err := c.InputFilter.Compile(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := c.ExportOptions().Validate(); err != nil {
+	if err := c.Export.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
-}
-
-func (c Settings) Layout() Layout { return Layout(c.Base) }
-
-func (c Settings) ToolOverrides() map[string]string {
-	return map[string]string{"ffmpeg": c.FFmpegPath, "ffprobe": c.FFprobePath, "DanmakuFactory": c.DanmakuFactoryPath}
-}
-
-func (c Settings) ExportOptions() export.Options {
-	return export.Options{Settings: c.Export.Settings, Codec: c.TargetCodec}
 }

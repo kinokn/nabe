@@ -49,7 +49,7 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		"working_dirs = 'input'",
 		"working_dirs = ['']",
 		"language = 'invalid'",
-		"target_codec = 'vp9'",
+		"[export]\ncodec = 'vp9'",
 		"[input_filter]\ninclude = ['*[']",
 		"[export]\nstructure = 'nested'",
 		"[export]\nadd_to_workspace = 'false'",
@@ -102,7 +102,7 @@ func TestSaveConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.TargetCodec != media.AV1 || before.Export.Name != export.DefaultTemplate ||
+	if before.Export.Codec != media.AV1 || before.Export.Name != "{name}.{codec}.mp4" ||
 		before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
 		t.Fatalf("export defaults: %+v", before)
 	}
@@ -114,6 +114,7 @@ func TestSaveConfiguration(t *testing.T) {
 	next := before
 	next.WorkingDirs = []string{"media"}
 	next.Language = "zh"
+	next.Export.Codec = media.HEVC
 	next.Export.Name = "{filename}.{codec}.mp4"
 	next.Export.AddToWorkspace = false
 	saved, err := Save(before, next)
@@ -121,7 +122,7 @@ func TestSaveConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(saved.WorkingDirs, []string{dir}) || saved.Language != next.Language ||
-		saved.Export.Name != next.Export.Name || saved.Export.AddToWorkspace || saved.FFmpegPath != before.FFmpegPath {
+		saved.Export != next.Export || saved.FFmpegPath != before.FFmpegPath {
 		t.Fatalf("saved settings: %+v", saved)
 	}
 	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {

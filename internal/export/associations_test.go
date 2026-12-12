@@ -30,7 +30,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	}
 	roots := []string{anime, archive, enc}
 	ws := NewWorkspace(roots, files)
-	options := Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1}
+	options := Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1}
 	links, err := NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestDanmakuAssociation(t *testing.T) {
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
 	}
 	ws := NewWorkspace([]string{root}, files)
-	options := Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1}
+	options := Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1}
 	links, err := NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)

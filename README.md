@@ -27,6 +27,8 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 启动时先显示缓存，再后台扫描。「未确认」表示本轮尚未核实文件版本，目录离线时仍能查看上次的记录。同一索引只能由一个实例使用。默认索引为 `data/nabe-index.db`，遇到不兼容的旧库时，请将 `database_file` 指向新路径，保留原库。
 
+使用旧开发版配置时，请把顶层 `target_codec` 移到 `[export]` 下并改名为 `codec`，值保持不变。自定义主题请移除未使用的 `pending` 和 `error` 颜色键。
+
 保存设置会重写 TOML 排版和注释。若在外部编辑了配置，请重启后再保存。
 
 [开发与测试](https://github.com/kinokn/nabe/blob/main/docs/development.md) · [第三方声明](licenses/THIRD_PARTY_NOTICES.md)

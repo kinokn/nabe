@@ -11,9 +11,9 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	base := t.TempDir()
 	other := filepath.Join(base, "other")
 	input := indexed(filepath.Join(base, "anime"), "Season 01/集{codec}.mkv")
-	settings := Options{Settings: Settings{
+	settings := Options{
 		Directory: other, Structure: Preserve, Name: "{name}.{ext}.{filename}.{codec}.mp4",
-	}, Codec: media.AV1}
+		Codec: media.AV1}
 	check := func(o Options, file media.File, want string) {
 		t.Helper()
 		out, err := o.target(file)
@@ -30,7 +30,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	settings.Structure = Preserve
 
 	settings.Directory = other
-	settings.Name = DefaultTemplate
+	settings.Name = "{name}.{codec}.mp4"
 	live := indexed(filepath.Join(base, "recordings"), "Room01/live.flv")
 	check(settings, live, filepath.Join(other, "Room01", "live.av1.mp4"))
 	for _, name := range []string{

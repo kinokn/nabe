@@ -1,13 +1,13 @@
 # 从入口读 Nabe
 
-`cmd/nabe/main.go` 将参数和构建信息传给 `internal/app/run.go`。下文路径均相对 `internal/`。
+命令行入口在 `cmd/nabe/`，其余路径相对 `internal/`。
 
 | 要修改的行为 | 从这里开始 |
 | --- | --- |
-| 命令行、运行目录、配置 | `app/run.go`、`config/layout.go`、`config/config.go` |
+| 命令行、运行目录、配置 | `cmd/nabe/main.go`、`config/layout.go`、`config/config.go` |
 | 按键、树与详情 | `tui/model.go` 分发消息，`tree.go` 组织可见行，`view.go` 渲染。文字和配色在 `i18n/`、`theme/` |
 | 目录选择与保存 | `tui/settings.go` 编辑草稿，`config/save.go` 保存，`tui/scans.go` 同步工作区 |
-| 找工具、装工具 | `deps/check.go`、`deps/install.go`。命令行和向导分别在 `app/dependencies.go`、`tui/setup.go` |
+| 找工具、装工具 | `deps/check.go`、`deps/install.go`。命令行和向导分别在 `cmd/nabe/dependencies.go`、`tui/setup.go` |
 | 文件属性与探测 | `media/file.go` 定义候选与状态，`media/probe.go` 解析 ffprobe 输出 |
 | 路径、指纹和挂载 | `filesystem/` 中的通用检查及 Linux、Windows 平台实现 |
 

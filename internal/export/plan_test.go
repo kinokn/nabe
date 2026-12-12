@@ -284,7 +284,7 @@ func testRequest(roots []string, files []media.File, selected ...media.File) Req
 	r := Request{
 		Workspace: NewWorkspace(roots, files),
 		Selected:  make(map[string]filesystem.Stamp),
-		Options:   Options{Settings: Settings{Name: DefaultTemplate, Structure: Preserve}, Codec: media.AV1},
+		Options:   Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1},
 	}
 	for _, file := range selected {
 		r.Selected[file.Path] = file.Stamp

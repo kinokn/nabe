@@ -9,8 +9,6 @@ import (
 	"nabe/internal/media"
 )
 
-const DefaultTemplate = "{name}.{codec}.mp4"
-
 type Structure string
 
 const (
@@ -19,15 +17,12 @@ const (
 )
 
 // An empty Directory exports each file beside its input.
-type Settings struct {
-	Directory string    `toml:"directory"`
-	Name      string    `toml:"name"`
-	Structure Structure `toml:"structure"`
-}
-
 type Options struct {
-	Settings
-	Codec media.VideoCodec
+	Codec          media.VideoCodec `toml:"codec"`
+	Directory      string           `toml:"directory"`
+	Name           string           `toml:"name"`
+	Structure      Structure        `toml:"structure"`
+	AddToWorkspace bool             `toml:"add_to_workspace"`
 }
 
 func (o Options) Validate() error {
@@ -41,7 +36,7 @@ func (o Options) Validate() error {
 	}
 	pattern, codec := o.Name, o.Codec
 	if !codec.Valid() {
-		return fmt.Errorf("target_codec must be av1, hevc or h264: %q", codec)
+		return fmt.Errorf("export.codec must be av1, hevc or h264: %q", codec)
 	}
 	if !strings.HasSuffix(pattern, ".mp4") {
 		return fmt.Errorf("export.name: template must end in literal .mp4")

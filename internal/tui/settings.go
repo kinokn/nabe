@@ -89,7 +89,7 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			if value == "" {
 				return nil
 			}
-			path, err := filepath.Abs(m.config.Layout().Path(value))
+			path, err := filepath.Abs(config.Layout(m.config.Base).Path(value))
 			if err != nil {
 				p.err = err
 				return nil

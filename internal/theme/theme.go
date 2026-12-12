@@ -24,9 +24,7 @@ type Palette struct {
 	Accent     lipgloss.Color `json:"accent"`
 	Focus      lipgloss.Color `json:"focus"`
 	Success    lipgloss.Color `json:"success"`
-	Pending    lipgloss.Color `json:"pending"`
 	Warning    lipgloss.Color `json:"warning"`
-	Error      lipgloss.Color `json:"error"`
 }
 
 type Styles struct {

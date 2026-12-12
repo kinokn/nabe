@@ -12,14 +12,13 @@ theme_file = "" # Optional JSON palette override, e.g. {"focus":"#94E2D5"}.
 
 # The remaining settings describe export plans. They do not filter the browser
 # or start an encode. For clip.mkv the default output name is clip.av1.mp4.
-target_codec = "av1" # av1, hevc (H.265) or h264 (H.264).
-
 [input_filter]
 include = [] # Filename globs, case-insensitive. An empty list includes all candidate videos.
 exclude = [] # Filename globs that take precedence over include.
 codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
 
 [export]
+codec = "av1" # av1, hevc (H.265) or h264 (H.264).
 directory = "" # Leave empty to export beside each input.
 # For clip.mkv, {name} is clip, {ext} is mkv and {filename} is clip.mkv.
 name = "{name}.{codec}.mp4" # Must end in literal .mp4.

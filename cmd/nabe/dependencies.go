@@ -1,4 +1,4 @@
-package app
+package main
 
 import (
 	"context"
@@ -14,27 +14,13 @@ import (
 	"nabe/internal/tui"
 )
 
-func missingDependencies(report deps.Report) error {
-	if count := report.Missing(); count > 0 {
-		return fmt.Errorf("%d dependencies unavailable; run nabe setup", count)
-	}
-	return nil
-}
-
-func printDependencies(report deps.Report) {
-	for _, name := range deps.Names {
-		status := report[name]
-		fmt.Printf("%-15s %-13s %s %s\n", name, status.State(), status.Version, status.Path)
-		for _, issue := range status.Issues {
-			fmt.Println("  ", issue)
-		}
-	}
-}
-
 func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager, doctor, download bool) error {
 	report, checkErr := manager.Check(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if download && checkErr != nil {
+		return checkErr
 	}
 	if download && report.Missing() > 0 {
 		assets := deps.MissingAssets(report)
@@ -67,7 +53,13 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 			fmt.Println("Working directory", dir, environmentStatus(filesystem.CheckDirectory(dir)))
 		}
 	}
-	printDependencies(report)
+	for _, name := range deps.Names {
+		status := report[name]
+		fmt.Printf("%-15s %-13s %s %s\n", name, status.State(), status.Version, status.Path)
+		for _, issue := range status.Issues {
+			fmt.Println("  ", issue)
+		}
+	}
 	if doctor {
 		for _, codec := range media.VideoCodecs() {
 			if report[deps.FFmpeg].Ready {
@@ -78,7 +70,10 @@ func dependencyCLI(ctx context.Context, c config.Settings, manager deps.Manager,
 			}
 		}
 	}
-	return errors.Join(checkErr, missingDependencies(report))
+	if count := report.Missing(); count > 0 {
+		return errors.Join(checkErr, fmt.Errorf("%d dependencies unavailable; run nabe setup", count))
+	}
+	return checkErr
 }
 
 func environmentStatus(err error) string {
@@ -88,12 +83,12 @@ func environmentStatus(err error) string {
 	return err.Error()
 }
 
-func printManual(manager deps.Manager) error {
+func printManual(manager deps.Manager) {
 	assets := deps.Assets()
 	if len(assets) == 0 {
 		fmt.Printf("No locked downloads for %s/%s. Install compatible tools in %s or add a search path in nabe setup.\n",
 			runtime.GOOS, runtime.GOARCH, manager.Bin)
-		return nil
+		return
 	}
 	for _, asset := range assets {
 		fmt.Printf("# %s %s · %s · %s\n# %s\n", asset.Name, asset.Version, asset.License, tui.FormatSize(asset.Bytes), asset.Source)
@@ -103,5 +98,4 @@ func printManual(manager deps.Manager) error {
 		fmt.Println()
 	}
 	fmt.Println("# Verify locally with nabe setup --rescan using the same --app-root and --config options.")
-	return nil
 }
