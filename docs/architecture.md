@@ -33,7 +33,20 @@ SQLite 按目录保存挂载标识和 JSON 文件表。非 UTF-8 路径仅供当
 
 两者都先预留整批路径，再判断冲突。`conflicts.go` 处理三类冲突。目录身份加文件名能识别尚不存在的目标，文件身份能识别硬链接，缺失的父目录也要保留，防止另一项把它用作文件。`filesystem/output.go` 按目标文件系统的大小写和名称限制处理目录项。
 
-计划只记录当时的观察。未来的执行器仍须在打开输入和发布成片时复核，确保新建不覆盖、替换有授权。产品规则见[工作区与导出](product-design.md)。
+定稿只为将执行的任务调用 `media.ProbeForExport`。目录扫描仍读取精简字段，旧快照不能代替流审阅。`Workspace.Danmaku` 使用同目录同主体的候选，`Decisions.XML` 用视频版本指定 XML 版本，零值表示明确关闭该项弹幕。`export/streams.go` 逐流生成同序映射，记录预期编码或舍弃原因。
+
+## 从确认到成片
+
+调用方用加载的 `cfg.Settings`、工作区、筛选器和选择构造 `export.Request`。依次调用 `Preview()`、`Finalize(ctx, preview, decisions, ffprobe)`。从 `plan.Review()` 读取独立副本。用户确认后调用 `encoder.Run(ctx, manager, plan.Confirm(), progress)`。同一计划的副本共用一次执行授权，重试须重新定稿并确认。
+
+1. `encoder/batch.go` 取得批次锁，按实际需求检查工具，使用 `deps.Hardware` 测试一次选定的 NVENC 编码器。依次处理各任务，进度从 FFmpeg 的 `-progress` 读取。未知时长时不报告比例和 ETA。
+2. `encoder/task.go` 核对输入和选定 XML 的指纹、路径和挂载，重新探测并比对审阅内容。检查整批输入及目标别名，包括跳过的输入。缺失父目录按层创建，后续任务只认本批次创建的目录身份。实际需要弹幕时，在专属临时目录运行 DanmakuFactory。ASS 和字体目录使用固定相对路径，滤镜语法中不插入用户路径。
+3. `encoder/video.go` 明确映射流，视频编码选项只作用于实际视频。显式 CQ 采用 VBR。[FFmpeg 8.1 的 NVENC 实现](https://github.com/FFmpeg/FFmpeg/blob/release/8.1/libavcodec/nvenc.c#L1158-L1169) 在 CQ 模式清零平均码率及 VBV 缓冲区，只保留指定的最大码率限制。因此不设置最大码率，也不需要额外传入 `-b:v 0`。
+4. 临时成片位于目标目录。Linux 将已打开的文件描述符交给 FFmpeg 的 `fd` 协议，Windows 在写入过程中保持文件句柄。用 ffprobe 和 `media.Info.CheckOutput` 验证成片。源时长未知时用 FFmpeg 最后报告的输出时间核对封装时长，无法据此证明源文件完整。
+5. `filesystem/publish.go` 在发布前复核目标和已验证的临时版本。新建使用 Linux 无覆盖重命名或硬链接，Windows 使用 MoveFile。WSL DrvFS 在两种 Linux 原语均不受支持时，通过 Windows 的无覆盖移动发布。覆盖使用同目录操作系统重命名。最后一次检查与移动之间仍有竞争窗口，批次锁不能约束外部进程。进入发布后按实际移动结果记录取消竞争。
+6. 每个开始执行的任务在 `logs/` 留下命令和工具诊断，结束时独占新建一份 `data/history/*.json`。历史写入错误单独返回，不回滚成片。扫描库仍用 schema 4，数据库识别与旧版拒绝规则不变。调用方对 `Batch.Refresh` 返回的已注册目录复用 `scanner.Index.Refresh`，包括取消前已发布的结果。外部目录由后续界面按用户选择注册。
+
+产品规则见[工作区与导出](product-design.md)。
 
 ## 保存与安装
 

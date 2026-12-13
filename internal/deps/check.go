@@ -92,7 +92,43 @@ func executable(name string) string {
 	return name
 }
 
+type requirements struct {
+	codec        media.VideoCodec
+	muxer        string
+	aac, overlay bool
+}
+
+var setupRequirements = requirements{muxer: "mp4", aac: true, overlay: true}
+
 func (m Manager) Check(ctx context.Context) (Report, error) {
+	return m.check(ctx, setupRequirements)
+}
+
+// CheckEncoding only requires capabilities used by this batch. Overlay
+// failures stay local to the tasks that actually need the filter.
+func (m Manager) CheckEncoding(ctx context.Context, codec media.VideoCodec, muxer string, aac, overlay bool) (Report, error) {
+	report, err := m.check(ctx, requirements{codec, muxer, aac, overlay})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{FFprobe, FFmpeg} {
+		if !report[name].Ready {
+			return nil, fmt.Errorf("%s unavailable: %s", name, strings.Join(report[name].Issues, "; "))
+		}
+	}
+	if overlay && report[Danmaku].Ready {
+		out, err := command(ctx, m.Temp, report[FFmpeg].Path, "-hide_banner", "-h", "filter=ass")
+		if err != nil || !strings.Contains(out, "Filter ass") {
+			report[Danmaku] = Status{Issues: []string{"FFmpeg ass filter unavailable"}}
+		}
+	}
+	if err := Hardware(ctx, m.Temp, report[FFmpeg].Path, codec); err != nil {
+		return nil, fmt.Errorf("%s hardware check: %w", NVENCEncoder(codec), err)
+	}
+	return report, nil
+}
+
+func (m Manager) check(ctx context.Context, needs requirements) (Report, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	search, searchErr := m.SearchPaths()
@@ -108,13 +144,17 @@ func (m Manager) Check(ctx context.Context) (Report, error) {
 	}
 	results := make(chan result, len(Names))
 	report := make(Report, len(Names))
-	for _, name := range Names {
+	names := Names[:]
+	if !needs.overlay {
+		names = []string{FFmpeg, FFprobe}
+	}
+	for _, name := range names {
 		go func() {
 			candidates := m.candidates(name, active[name], search)
-			results <- result{name, checkCandidates(ctx, name, work, candidates)}
+			results <- result{name, checkCandidates(ctx, name, work, candidates, needs)}
 		}()
 	}
-	for range Names {
+	for range names {
 		result := <-results
 		report[result.name] = result.status
 	}
@@ -150,7 +190,7 @@ func (m Manager) candidates(name, active string, search []string) []string {
 	return candidates
 }
 
-func checkCandidates(ctx context.Context, name, work string, candidates []string) Status {
+func checkCandidates(ctx context.Context, name, work string, candidates []string, needs requirements) Status {
 	var result Status
 	var seen []string
 	for i, path := range candidates {
@@ -162,7 +202,7 @@ func checkCandidates(ctx context.Context, name, work string, candidates []string
 			continue
 		}
 		seen = append(seen, path)
-		status, err := checkTool(ctx, name, work, path)
+		status, err := checkTool(ctx, name, work, path, needs)
 		if err == nil {
 			status.Issues = result.Issues
 			return status
@@ -183,7 +223,7 @@ var (
 	danmakuVersion = regexp.MustCompile(`(?m)^DanmakuFactory ([0-9][0-9.]*[^\r\n]*?CLI)`)
 )
 
-func checkTool(ctx context.Context, name, work, path string) (Status, error) {
+func checkTool(ctx context.Context, name, work, path string, needs requirements) (Status, error) {
 	status := Status{Path: path}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -212,23 +252,26 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 	}
 	switch name {
 	case FFmpeg:
-		checks := []struct {
-			capability string
-			expected   string
-		}{
-			{"encoder=aac", "Encoder aac"},
-			{"filter=ass", "Filter ass"},
-			{"filter=color", "Filter color"},
-			{"muxer=mp4", "Muxer mp4"},
+		checks := []string{"filter=color", "muxer=" + needs.muxer}
+		if needs.aac {
+			checks = append(checks, "encoder=aac")
+		}
+		if needs.codec == "" {
+			checks = append(checks, "filter=ass")
 		}
 		for _, check := range checks {
-			out, err := command(ctx, work, path, "-hide_banner", "-h", check.capability)
-			if err != nil || !strings.Contains(out, check.expected) {
-				return status, fmt.Errorf("required capability unavailable: %s", check.expected)
+			kind, name, _ := strings.Cut(check, "=")
+			expected := strings.ToUpper(kind[:1]) + kind[1:] + " " + name
+			out, err := command(ctx, work, path, "-hide_banner", "-h", check)
+			if err != nil || !strings.Contains(out, expected) {
+				return status, fmt.Errorf("required capability unavailable: %s", expected)
 			}
 		}
 		available := false
 		for _, codec := range media.VideoCodecs() {
+			if needs.codec != "" && needs.codec != codec {
+				continue
+			}
 			encoder := NVENCEncoder(codec)
 			out, err := command(ctx, work, path, "-hide_banner", "-h", "encoder="+encoder)
 			if err == nil && strings.Contains(out, "Encoder "+encoder+" ") {
@@ -237,6 +280,9 @@ func checkTool(ctx context.Context, name, work, path string) (Status, error) {
 			}
 		}
 		if !available {
+			if needs.codec != "" {
+				return status, fmt.Errorf("missing encoder %s", NVENCEncoder(needs.codec))
+			}
 			return status, errors.New("no supported NVENC video encoder found")
 		}
 	case Danmaku:

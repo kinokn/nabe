@@ -173,7 +173,7 @@ func installAsset(ctx context.Context, client *http.Client, a Asset, stage strin
 	}
 	update("validate", 0, int64(len(a.Files)))
 	for i, member := range a.Files {
-		status, err := checkTool(ctx, member.Name, stage, filepath.Join(stage, executable(member.Name)))
+		status, err := checkTool(ctx, member.Name, stage, filepath.Join(stage, executable(member.Name)), setupRequirements)
 		if err != nil {
 			return fmt.Errorf("validate %s: %w", member.Name, err)
 		}

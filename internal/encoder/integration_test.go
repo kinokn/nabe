@@ -1,0 +1,101 @@
+package encoder
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"nabe/internal/export"
+	"nabe/internal/media"
+)
+
+// Use the locked muxers, probe, filters and XML converter. Substitute the
+// hardware encoder only, including in the five-frame GPU check.
+func TestRealMedia(t *testing.T) {
+	tools, font := os.Getenv("NABE_TEST_TOOLS"), os.Getenv("NABE_TEST_FONT")
+	if tools == "" || font == "" {
+		t.Skip("set NABE_TEST_TOOLS and NABE_TEST_FONT to run media integration")
+	}
+	m, s := setup(t)
+	write(t, filepath.Join(m.Bin, "ffmpeg"), `#!/bin/bash
+if [[ "$2" = -h ]]; then exec "$NABE_TEST_TOOLS/ffmpeg" "$@"; fi
+exec "$NABE_TEST_TOOLS/ffmpeg" "${@/h264_nvenc/libx264}"`)
+	write(t, filepath.Join(m.Bin, "ffprobe"), `#!/bin/sh
+exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
+	m.ToolDir = m.Bin
+	m.Explicit = map[string]string{"DanmakuFactory": filepath.Join(tools, "DanmakuFactory")}
+	write(t, filepath.Join(m.Base, "a.srt"), "1\n00:00:00,000 --> 00:00:01,500\nText\n")
+	write(t, filepath.Join(m.Base, "chapters"), ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Test\n")
+	name := "show '[1]"
+	write(t, filepath.Join(m.Base, name+".xml"), `<?xml version="1.0" encoding="UTF-8"?><i><d p="0.1,1,25,16777215,1700000000,0,a1b2c3d4,100">NabeTest</d></i>`)
+	cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "ffmpeg"), "-v", "error", "-nostdin",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=2", "-i", "a.srt", "-i", "chapters",
+		"-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s", "-map_chapters", "3",
+		"-c:v", "libx264", "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+		"-c:a", "flac", "-metadata:s:a:1", "language=jpn", "-metadata:s:a:0", "title=Original",
+		"-c:s", "ass", "-disposition:s:0", "forced", "-attach", font,
+		"-metadata:s:t", "mimetype=application/x-truetype-font", name+".mkv")
+	cmd.Dir = m.Base
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %s, %v", out, err)
+	}
+	s.Encoding.Codec = media.H264
+	s.Danmaku.Enabled = true
+	s.Danmaku.FontFile = font
+	s.Danmaku.FontName = "Go"
+	for _, container := range []string{"mkv", "mp4"} {
+		t.Run(container, func(t *testing.T) {
+			s := s
+			s.Export.Container = container
+			if container == "mp4" {
+				s.Encoding.Audio = "aac"
+				s.Encoding.AllowDropUnsupportedStreams = true
+			}
+			plan := finalize(t, m, s, export.Decisions{}, name+".mkv", name+".xml")
+			reviewed := plan.Review().Tasks[0]
+			if len(reviewed.Source.Chapters) != 1 || len(reviewed.Streams) != 5 || (reviewed.Streams[3].DropReason != "") != (container == "mp4") || (reviewed.Streams[4].DropReason != "") != (container == "mp4") {
+				t.Fatalf("review: %+v", reviewed)
+			}
+			batch, err := Run(t.Context(), m, plan.Confirm(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := batch.Results[0]
+			log, _ := os.ReadFile(r.Log)
+			if r.Status != Published || !strings.Contains(string(log), "ass=overlay.ass:fontsdir=fonts") {
+				t.Fatalf("encode: %+v\n%s", r, log)
+			}
+			out, err := media.ProbeForExport(t.Context(), filepath.Join(tools, "ffprobe"), r.Output)
+			if err != nil || len(out.Chapters) != 1 || out.Video().Primaries != "bt709" || out.Streams[2].Tags.Language != "jpn" {
+				t.Fatalf("output: %+v, %v", out, err)
+			}
+		})
+	}
+
+	t.Run("rotated video with cover and no audio", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-f", "lavfi", "-i", "testsrc2=size=360x240:duration=1", "-f", "lavfi", "-i", "color=red:size=320x240", "-map", "0", "-map", "1", "-filter:0", "setsar=4/3", "-c:0", "libx264", "-c:1", "mjpeg", "-frames:1", "1", "-disposition:1", "attached_pic", "clip.mp4"},
+			{"-display_rotation", "90", "-i", "clip.mp4", "-map", "0", "-c", "copy", "rotated.mp4"},
+		} {
+			cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "ffmpeg"), args...)
+			cmd.Dir = m.Base
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("fixture: %s %v", output, err)
+			}
+		}
+		s := s
+		s.Export.Container = "mp4"
+		plan := finalize(t, m, s, export.Decisions{}, "rotated.mp4")
+		batch, err := Run(t.Context(), m, plan.Confirm(), nil)
+		if err != nil || batch.Results[0].Status != Published {
+			t.Fatalf("%+v, %v", batch, err)
+		}
+		out, err := media.ProbeForExport(t.Context(), filepath.Join(tools, "ffprobe"), batch.Results[0].Output)
+		if err != nil || out.Video().Width != 240 || out.Video().Height != 360 || out.Video().Aspect != "3:4" || len(out.Streams) != 2 || out.Streams[1].Disposition["attached_pic"] != 1 {
+			t.Fatalf("rotated output: %+v %v", out, err)
+		}
+	})
+}
