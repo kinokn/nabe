@@ -93,6 +93,11 @@ func TestOverwriteApprovalDoesNotTransferToNewFiles(t *testing.T) {
 	if plan, err := r.Finalize(preview, Decisions{}); err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].Decision != Create {
 		t.Fatalf("the default must leave existing output alone: %+v, %v", plan, err)
 	}
+	copies, err := r.Finalize(preview, Decisions{Default: KeepBoth})
+	if err != nil || len(copies.Tasks) != 2 || copies.Tasks[0].Output.Path != filepath.Join(out, "a.av1 (1).mp4") ||
+		len(copies.Tasks[0].Conflicts) != 0 || copies.Tasks[0].CanReplace() || !preview.Entries[0].CanReplace() {
+		t.Fatalf("numbered output inherited the original conflict: %+v, %v", copies, err)
+	}
 	overwrite := Decisions{Default: Replace}
 	plan, err := r.Finalize(preview, overwrite)
 	if err != nil || len(plan.Tasks) != 2 || plan.Tasks[0].Decision != Replace ||

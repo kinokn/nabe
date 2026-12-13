@@ -37,8 +37,8 @@ const (
 	InputTarget    Conflict = "input_target"
 )
 
-// Output is the standard destination during preview and the actual
-// destination for a finalized task. A skipped entry retains its reason.
+// Conflicts always describe Output. The preview retains the standard
+// destination when a finalized task uses a numbered path.
 type Entry struct {
 	Input     Selection
 	Output    filesystem.OutputPath
@@ -113,6 +113,9 @@ func (r Request) Finalize(preview Preview, decisions Decisions) (Plan, error) {
 			}
 		case KeepBoth:
 			entry.Output, entry.Problem = batch.allocateNumber(entry.Output)
+			if entry.Problem == nil {
+				entry.Conflicts = nil
+			}
 		}
 		if entry.Problem != nil || entry.Decision == Skip {
 			entry.Decision = Skip
