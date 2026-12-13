@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -36,6 +37,7 @@ func Fingerprint(_ string, info fs.FileInfo) (Stamp, error) {
 
 type mount struct {
 	path, key, id, device, root string
+	drvFS                       bool
 }
 
 func mounts() ([]mount, error) {
@@ -44,9 +46,12 @@ func mounts() ([]mount, error) {
 		return nil, err
 	}
 
+	return parseMounts(string(data)), nil
+}
+func parseMounts(data string) []mount {
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var result []mount
-	for line := range strings.SplitSeq(string(data), "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		fields, fs := strings.Fields(left), strings.Fields(right)
 		if !ok || len(fields) < 5 || len(fs) < 3 {
@@ -59,10 +64,11 @@ func mounts() ([]mount, error) {
 			key:    fields[3] + " " + fields[4] + " " + fs[0] + " " + fs[1],
 			id:     fields[0] + " " + fields[2],
 			device: fields[2],
+			drvFS:  fs[0] == "drvfs" || fs[0] == "9p" && strings.Contains(","+fs[2]+",", ",aname=drvfs;"),
 			root:   unescape.Replace(fields[3]),
 		})
 	}
-	return result, nil
+	return result
 }
 
 // A bind mount of a subtree can hide its physical ancestors from os.Stat.
@@ -134,4 +140,28 @@ func DirectoryAccess(path string, readOnly bool) error {
 		mode |= unix.W_OK
 	}
 	return unix.Access(path, mode)
+}
+
+func publishNew(from, to string, verified Stamp, expected Mounts) error {
+	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return err
+	}
+	// A hard link also creates the destination atomically without replacing it.
+	// The caller still owns and removes the staged name.
+	err = os.Link(from, to)
+	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.ENOSYS) {
+		return err
+	}
+	// DrvFS can reject both no-replace rename and hard links. Ask Windows
+	// to move the file with its native no-overwrite semantics on that mount.
+	entries, mountErr := mounts()
+	if mountErr != nil {
+		return errors.Join(err, mountErr)
+	}
+	m, mountErr := enclosingMount(filepath.Dir(to), entries)
+	if mountErr != nil || !m.drvFS {
+		return err
+	}
+	return moveOnDrvFS(from, to, verified, expected)
 }

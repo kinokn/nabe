@@ -110,3 +110,15 @@ func DirectoryAccess(path string, readOnly bool) error {
 	}
 	return nil
 }
+
+func publishNew(from, to string, _ Stamp, _ Mounts) error {
+	source, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	dest, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFile(source, dest)
+}
