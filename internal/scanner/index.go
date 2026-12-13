@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"unicode/utf8"
 
 	"nabe/internal/filesystem"
@@ -59,7 +60,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, publish fun
 		return err
 	}
 	if publish != nil {
-		publish(Update{Files: maps.Clone(found), Folders: folders})
+		publish(Update{Files: maps.Clone(found), Folders: slices.Sorted(maps.Keys(folders))})
 	}
 
 	if tool != "" {
@@ -78,17 +79,23 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, publish fun
 		}
 	}
 
-	// A failed walk, cancellation, or a changed root/mount must not replace the
-	// last usable snapshot. Changes to ordinary entries can wait for a refresh.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	current, err := os.Lstat(directory)
-	if err != nil {
-		return err
-	}
-	if !current.IsDir() || !os.SameFile(root, current) {
-		return fmt.Errorf("working directory changed during scan: %s", directory)
+	// A replaced or inaccessible subtree invalidates the listing. Ordinary
+	// file changes (including SQLite journals) can wait for the next refresh.
+	folders[directory] = root
+	for path, before := range folders {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := filesystem.CheckDirectory(path); err != nil {
+			return err
+		}
+		current, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !current.IsDir() || !os.SameFile(before, current) {
+			return fmt.Errorf("directory changed during scan: %s", path)
+		}
 	}
 	latest, err := filesystem.InspectMounts(directory)
 	if err != nil {
@@ -106,17 +113,14 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, publish fun
 	return i.save(ctx, directory, snapshot{Volume: mounts.Stable, Files: found})
 }
 
-func discover(ctx context.Context, directory string, cachedFiles map[string]media.File) (map[string]media.File, []string, error) {
+func discover(ctx context.Context, directory string, cachedFiles map[string]media.File) (map[string]media.File, map[string]fs.FileInfo, error) {
 	found := make(map[string]media.File, len(cachedFiles))
-	var folders []string
+	folders := make(map[string]fs.FileInfo)
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			if path != directory && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
 			return err
 		}
 		if path == directory {
@@ -126,7 +130,18 @@ func discover(ctx context.Context, directory string, cachedFiles map[string]medi
 			return nil
 		}
 		if entry.IsDir() {
-			folders = append(folders, path)
+			// WalkDir may have listed the directory before it became a link.
+			if err := filesystem.CheckPath(path); err != nil {
+				return err
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("directory changed during scan: %s", path)
+			}
+			folders[path] = info
 			return nil
 		}
 		if !entry.Type().IsRegular() || media.KindOf(path) == "" {

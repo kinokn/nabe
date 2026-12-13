@@ -83,6 +83,32 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 	if err != nil || len(saved.Files) != 1 || saved.Files[video].Media == nil {
 		t.Fatalf("refreshed cache: %+v, %v", saved, err)
 	}
+
+	// Replacing a file can preserve both size and mtime.
+	path := filepath.Join(root, video)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(root, "replacement")
+	if err := os.WriteFile(replacement, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	var refreshed media.File
+	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+		if u.Key == video {
+			refreshed = u.Probed
+		}
+	})
+	if err != nil || refreshed.Media == nil || refreshed.Stamp.Identity == saved.Files[video].Stamp.Identity {
+		t.Fatalf("replacement was not probed: %+v, %v", refreshed, err)
+	}
 }
 
 func TestChangingFilesDoNotInterruptOtherProbes(t *testing.T) {
@@ -153,7 +179,7 @@ esac
 }
 
 func TestFailedScanKeepsLastUsableCache(t *testing.T) {
-	for _, scenario := range []string{"offline", "unreadable child", "mount mismatch", "cancelled after a probe", "root replaced during scan"} {
+	for _, scenario := range []string{"offline", "unreadable child", "mount mismatch", "cancelled after a probe", "root replaced", "child replaced", "child gone", "child linked"} {
 		t.Run(scenario, func(t *testing.T) {
 			base := t.TempDir()
 			root := filepath.Join(base, "work")
@@ -222,16 +248,34 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 					}
 				}
 				want = context.Canceled
-			case "root replaced during scan":
+			case "root replaced", "child replaced", "child gone", "child linked":
+				dir := root
+				if scenario != "root replaced" {
+					dir = filepath.Join(root, "child")
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
 				update = func(u Update) {
 					if len(u.Files) > 0 {
 						return
 					}
-					if err := os.Rename(root, root+"-previous"); err != nil {
-						t.Errorf("move root: %v", err)
+					previous := filepath.Join(base, "previous")
+					if err := os.Rename(dir, previous); err != nil {
+						t.Fatal(err)
 					}
-					if err := os.Mkdir(root, 0700); err != nil {
-						t.Errorf("replace root: %v", err)
+					switch scenario {
+					case "child gone":
+						want = fs.ErrNotExist
+					case "child linked":
+						// Stat would see the original directory through this link.
+						if err := os.Symlink(previous, dir); err != nil {
+							t.Fatal(err)
+						}
+					default:
+						if err := os.Mkdir(dir, 0700); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 			}
