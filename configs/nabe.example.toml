@@ -42,8 +42,7 @@ name = "{name}.{codec}" # The container extension is always appended.
 structure = "preserve" # preserve or flat. Ignored when directory is empty.
 add_to_workspace = true # Preference for future registration of external output directories.
 
-[danmaku]
-enabled = false
+[danmaku] # Select linked XML files in the workspace to render danmaku.
 font_file = "" # Optional font path, e.g. fonts/custom.ttf. Set its family below.
 font_name = "sans-serif"
 font_size = 36

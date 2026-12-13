@@ -7,6 +7,20 @@ import (
 	"nabe/internal/media"
 )
 
+// StreamAction also describes the draft before detailed probing.
+func (s Settings) StreamAction(stream media.Stream, omit []int) string {
+	switch {
+	case stream.IsVideo():
+		return string(s.Encoding.Codec)
+	case stream.Type == "audio":
+		return s.Encoding.Audio
+	case slices.Contains(omit, stream.Index):
+		return "omit"
+	default:
+		return "copy"
+	}
+}
+
 func (s Settings) mappings(info media.Info, overlay bool, omit []int) ([]media.Mapping, error) {
 	var mappings []media.Mapping
 	video := false
@@ -16,7 +30,7 @@ func (s Settings) mappings(info media.Info, overlay bool, omit []int) ([]media.M
 			return nil, fmt.Errorf("invalid stream index or type at #%d", stream.Index)
 		}
 		previous = stream.Index
-		action := "copy"
+		action := s.StreamAction(stream, omit)
 		switch {
 		case stream.IsVideo():
 			if video {
@@ -26,15 +40,12 @@ func (s Settings) mappings(info media.Info, overlay bool, omit []int) ([]media.M
 			if err := stream.CheckVideo(overlay); err != nil {
 				return nil, err
 			}
-			action = string(s.Encoding.Codec)
 		case stream.Type == "audio":
 			if stream.Channels <= 0 {
 				return nil, fmt.Errorf("unknown channel count for audio #%d", stream.Index)
 			}
-			action = s.Encoding.Audio
-		case slices.Contains(omit, stream.Index):
+		case action == "omit":
 			omitted++
-			action = "omit"
 		}
 		mappings = append(mappings, media.Mapping{Stream: stream, Action: action})
 	}

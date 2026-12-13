@@ -107,7 +107,7 @@ func TestSaveConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if before.Encoding.Codec != media.AV1 || before.Export.Name != "{name}.{codec}" ||
-		before.Export.Container != "mp4" || before.Encoding.Audio != "copy" || before.Danmaku.Enabled || before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
+		before.Export.Container != "mp4" || before.Encoding.Audio != "copy" || before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
 		t.Fatalf("export defaults: %+v", before)
 	}
 

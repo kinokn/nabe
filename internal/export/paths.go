@@ -95,7 +95,7 @@ func (s Settings) Filename(input string) (string, error) {
 	return name, nil
 }
 
-func (s Settings) target(file media.File) (string, error) {
+func (s Settings) Target(file media.File) (string, error) {
 	o := s.Export
 	name, err := s.Filename(file.Path)
 	if err != nil {

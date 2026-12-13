@@ -18,11 +18,11 @@ func TestFIFOIsNotAnOverwriteTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := testRequest(input)
-	preview, err := r.Preview()
+	preview, err := r.Preview(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := r.Finalize(t.Context(), preview, Decisions{Default: Replace}, testProbe(t))
+	plan, err := r.Finalize(t.Context(), preview, testProbe(t))
 	if err != nil {
 		t.Fatal(err)
 	}

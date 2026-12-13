@@ -23,7 +23,6 @@ type Encoding struct {
 }
 
 type Danmaku struct {
-	Enabled         bool    `toml:"enabled"`
 	FontFile        string  `toml:"font_file"`
 	FontName        string  `toml:"font_name"`
 	FontSize        int     `toml:"font_size"`

@@ -1,6 +1,7 @@
 package export
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -36,10 +37,10 @@ func (b *batchTargets) protectInput(sel Selection, final bool) error {
 		b.inputIDs[current.Stamp.Identity] = true
 	}
 	if err != nil {
-		return fmt.Errorf("check selected video %s: %w", sel.Path, err)
+		return fmt.Errorf("check selected input %s: %w", sel.Path, err)
 	}
 	if current.Stamp != sel.Stamp {
-		return fmt.Errorf("selected video changed: %s", sel.Path)
+		return fmt.Errorf("selected input changed: %s", sel.Path)
 	}
 	return nil
 }
@@ -77,11 +78,14 @@ func (b *batchTargets) conflicts(out filesystem.OutputPath) []Conflict {
 	return conflicts
 }
 
-func (b *batchTargets) allocateNumber(standard filesystem.OutputPath) (filesystem.OutputPath, error) {
+func (b *batchTargets) allocateNumber(ctx context.Context, standard filesystem.OutputPath, final bool) (filesystem.OutputPath, error) {
 	dir, name := filepath.Split(standard.Path)
 	for n := b.numbered[standard.Slot] + 1; n > 0; n++ {
+		if err := ctx.Err(); err != nil {
+			return standard, err
+		}
 		candidate := filepath.Join(dir, numberedName(name, n))
-		out, err := b.paths.InspectTarget(candidate, true)
+		out, err := b.paths.InspectTarget(candidate, final)
 		if err != nil && !(out.Exists && errors.Is(err, filesystem.ErrUnsafeOutput)) {
 			return standard, fmt.Errorf("cannot use numbered target %s: %w", candidate, err)
 		}
@@ -99,31 +103,24 @@ func (b *batchTargets) allocateNumber(standard filesystem.OutputPath) (filesyste
 // skipped input could have moved onto a previously authorized output.
 func (r Review) CheckTarget(out filesystem.OutputPath) error {
 	paths := make(filesystem.OutputPaths)
-	for _, group := range [][]Entry{r.Tasks, r.Skipped} {
-		for _, e := range group {
-			for _, input := range []Selection{e.Input, e.XML} {
-				if input.Path == "" {
-					continue
-				}
-				// Inspect checks each parent once in this pass. Resolve only
-				// unsafe paths so a redirected input still protects its referent.
-				current, err := paths.Inspect(input.Path)
-				if errors.Is(err, filesystem.ErrUnsafeOutput) {
-					path, resolveErr := filesystem.ResolvePath(input.Path)
-					if resolveErr != nil {
-						return resolveErr
-					}
-					current, err = paths.Inspect(path)
-				}
-				if err != nil {
-					return err
-				}
-				if current.Path == out.Path || current.Slot == out.Slot ||
-					slices.Contains(current.ParentSlots, out.Slot) || slices.Contains(out.ParentSlots, current.Slot) ||
-					out.Exists && (current.Stamp.Identity == out.Stamp.Identity || input.Stamp.Identity == out.Stamp.Identity) {
-					return fmt.Errorf("destination aliases protected input %s", input.Path)
-				}
+	for path, stamp := range r.protected {
+		// Inspect checks each parent once in this pass. Resolve only
+		// unsafe paths so a redirected input still protects its referent.
+		current, err := paths.Inspect(path)
+		if errors.Is(err, filesystem.ErrUnsafeOutput) {
+			resolved, resolveErr := filesystem.ResolvePath(path)
+			if resolveErr != nil {
+				return resolveErr
 			}
+			current, err = paths.Inspect(resolved)
+		}
+		if err != nil {
+			return err
+		}
+		if current.Path == out.Path || current.Slot == out.Slot ||
+			slices.Contains(current.ParentSlots, out.Slot) || slices.Contains(out.ParentSlots, current.Slot) ||
+			out.Exists && (current.Stamp.Identity == out.Stamp.Identity || stamp.Identity == out.Stamp.Identity) {
+			return fmt.Errorf("destination aliases protected input %s", path)
 		}
 	}
 	for _, e := range r.Tasks {

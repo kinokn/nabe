@@ -45,8 +45,6 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 		}
 	}()
 	switch {
-	case !review.Danmaku.Enabled:
-		fmt.Fprintln(log, "Danmaku disabled")
 	case task.XML.Path == "":
 		fmt.Fprintln(log, "No XML selected, encoding without danmaku")
 	case task.XML.Stamp.Size == 0:

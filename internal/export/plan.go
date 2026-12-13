@@ -26,16 +26,20 @@ const (
 	KeepBoth Decision = "keep_both"
 )
 
-type Decisions struct {
-	Default Decision // Applies to conflicts without an individual decision.
-	ByInput map[Selection]Choice
-}
+type Decisions map[Selection]Choice
 
 type Choice struct {
 	Decision Decision
-	XML      *Selection // nil selects automatically, a zero Selection disables danmaku.
-	Omit     []int      // Indices of extra streams to leave out.
+	Target   filesystem.OutputPath // The standard destination when the decision was made.
+	XML      *Selection            // nil selects automatically, a zero Selection means video only.
+	Omit     []int
 }
+
+var (
+	ErrAmbiguousXML     = errors.New("choose a danmaku XML or explicitly disable it for this video")
+	ErrProbe            = errors.New("probe failed")
+	ErrOverwriteChanged = errors.New("overwrite unavailable or target changed since preview")
+)
 
 type Conflict string
 
@@ -57,12 +61,15 @@ type Entry struct {
 	Conflicts              []Conflict
 	Decision               Decision
 	Problem                error
+	XMLProblem             error
+	Estimated              string // Preview only. Output retains the standard path and its conflicts.
 }
 
 type Review struct {
 	Settings
 	Tasks, Skipped []Entry
 	Directories    []string
+	protected      map[string]filesystem.Stamp
 }
 
 // Copies of a plan refer to the same private snapshot. Only the serial
@@ -104,92 +111,76 @@ func cloneEntries(entries []Entry) []Entry {
 }
 
 type Preview struct {
-	entries   []Entry
-	settings  Settings
-	filter    workspace.Filter
-	workspace Workspace
+	entries  []Entry
+	settings Settings
+	filter   workspace.Filter
+	selected map[string]filesystem.Stamp
+	excluded map[string]bool
+	choices  Decisions
 }
 
 func (p Preview) Entries() []Entry { return cloneEntries(p.entries) }
 
 type Request struct {
 	Workspace Workspace
-	Selected  map[string]filesystem.Stamp
+	Selected  map[string]filesystem.Stamp // Includes XML and excluded files for input protection.
+	Excluded  map[string]bool
 	Filter    workspace.Filter
 	Settings
 }
 
-func (r Request) Preview() (Preview, error) {
-	entries, _, err := r.review(nil)
+func (r Request) Preview(ctx context.Context, choices Decisions) (Preview, error) {
+	for input, choice := range choices {
+		if stamp, ok := r.Selected[input.Path]; !ok || stamp != input.Stamp || media.KindOf(input.Path) != media.Video {
+			return Preview{}, fmt.Errorf("stale choice for %s", input.Path)
+		}
+		switch choice.Decision {
+		case "", Skip, Replace, KeepBoth:
+		default:
+			return Preview{}, fmt.Errorf("invalid choice for %s", input.Path)
+		}
+	}
+	entries, err := r.review(ctx, choices, nil)
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{entries: entries, settings: r.Settings, filter: r.Filter, workspace: r.Workspace}, nil
+	saved := maps.Clone(choices)
+	for input, c := range saved {
+		c.Omit = slices.Clone(c.Omit)
+		if c.XML != nil {
+			xml := *c.XML
+			c.XML = &xml
+		}
+		saved[input] = c
+	}
+	return Preview{
+		entries: entries, settings: r.Settings, filter: r.Filter,
+		selected: maps.Clone(r.Selected), excluded: maps.Clone(r.Excluded), choices: saved,
+	}, nil
 }
 
-// Finalize rechecks the whole batch. Only an overwrite requires approval
-// of the very same file and directory entry seen at preview time.
-func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisions, ffprobe string) (Plan, error) {
+// Finalize rechecks the whole batch using only decisions from this preview.
+func (r Request) Finalize(ctx context.Context, preview Preview, ffprobe string) (Plan, error) {
 	if preview.settings != r.Settings || !preview.filter.Equal(r.Filter) {
 		return Plan{}, errors.New("preview the current export settings before finalizing")
 	}
-	if len(preview.entries) != len(r.Selected) {
+	if !maps.Equal(preview.selected, r.Selected) || !maps.Equal(preview.excluded, r.Excluded) {
 		return Plan{}, errors.New("preview the current selection before finalizing")
 	}
-	if !validDecision(decisions.Default) {
-		return Plan{}, fmt.Errorf("invalid batch decision %q", decisions.Default)
-	}
-	for input, choice := range decisions.ByInput {
-		if stamp, ok := r.Selected[input.Path]; !ok || stamp != input.Stamp {
-			return Plan{}, fmt.Errorf("stale choice for %s", input.Path)
-		}
-		if !validDecision(choice.Decision) || choice.XML != nil && !r.Danmaku.Enabled {
-			return Plan{}, fmt.Errorf("invalid choice for %s", input.Path)
-		}
-	}
-	entries, batch, err := r.review(&preview)
+	entries, err := r.review(ctx, preview.choices, &preview)
 	if err != nil {
 		return Plan{}, err
 	}
-	plan := Review{Settings: r.Settings, Directories: r.Workspace.directories}
-	for i, entry := range entries {
-		if entry.Problem != nil {
-			plan.Skipped = append(plan.Skipped, entry)
-			continue
-		}
-		choice := decisions.ByInput[entry.Input]
-		if choice.Decision != "" {
-			entry.Decision = choice.Decision
-		} else if len(entry.Conflicts) != 0 && decisions.Default != "" {
-			entry.Decision = decisions.Default
-		}
-		switch entry.Decision {
-		case Replace:
-			previous := preview.entries[i]
-			if !entry.CanReplace() || !previous.CanReplace() || !entry.Output.SameTarget(previous.Output) {
-				entry.Problem = fmt.Errorf("overwrite unavailable or target changed since preview: %s", entry.Output.Path)
-			}
-		case KeepBoth:
-			entry.Output, entry.Problem = batch.allocateNumber(entry.Output)
-			if entry.Problem == nil {
-				entry.Conflicts = nil
-			}
+	plan := Review{Settings: r.Settings, Directories: r.Workspace.directories, protected: preview.selected}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return Plan{}, err
 		}
 		if entry.Problem == nil && entry.Decision != Skip {
-			if r.Danmaku.Enabled {
-				entry.XML, entry.Problem = chooseXML(preview.workspace, r.Workspace, entry.Input.Path, choice.XML)
-			}
+			entry.Problem = entry.XMLProblem
 			if entry.Problem == nil {
-				entry.Problem = r.inspectMedia(ctx, &entry, ffprobe, choice.Omit)
+				entry.Problem = r.inspectMedia(ctx, &entry, ffprobe, preview.choices[entry.Input].Omit)
 			}
-			if ctx.Err() != nil {
-				return Plan{}, ctx.Err()
-			}
-		}
-		// Even an XML selected for a failed task may be a hard link
-		// to another destination.
-		if entry.XML.Path != "" {
-			batch.inputIDs[entry.XML.Stamp.Identity] = true
 		}
 		if entry.Problem != nil || entry.Decision == Skip {
 			entry.Decision = Skip
@@ -198,15 +189,9 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 			plan.Tasks = append(plan.Tasks, entry)
 		}
 	}
-	plan.Tasks = slices.DeleteFunc(plan.Tasks, func(e Entry) bool {
-		if !batch.isInput(e.Output) {
-			return false
-		}
-		e.Problem = fmt.Errorf("output aliases a batch input: %s", e.Output.Path)
-		e.Decision = Skip
-		plan.Skipped = append(plan.Skipped, e)
-		return true
-	})
+	if err := ctx.Err(); err != nil {
+		return Plan{}, err
+	}
 	return Plan{review: &plan}, nil
 }
 
@@ -216,9 +201,9 @@ func (e Entry) CanReplace() bool {
 
 // Reserve every selected input and standard target before assigning any
 // decisions. A skipped selection still protects its paths from other tasks.
-func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
+func (r Request) review(ctx context.Context, choices Decisions, previous *Preview) ([]Entry, error) {
 	if err := r.Settings.Validate(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	batch := &batchTargets{
 		paths:      make(filesystem.OutputPaths),
@@ -231,20 +216,22 @@ func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
 		numbered:   make(map[string]int),
 	}
 	final := previous != nil
-	entries := make([]Entry, len(r.Selected))
-	for i, path := range slices.Sorted(maps.Keys(r.Selected)) {
+	var entries []Entry
+	for _, path := range slices.Sorted(maps.Keys(r.Selected)) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := filesystem.ValidateAbsolutePath(path); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		input := Selection{Path: path, Stamp: r.Selected[path]}
-		if final && previous.entries[i].Input != input {
-			return nil, nil, fmt.Errorf("preview the current selection before finalizing: %s", path)
-		}
-		entry := &entries[i]
-		entry.Input, entry.Decision = input, Skip
-		file := r.Workspace.files[input.Path]
-		// Even an invalid selection can alias another task's destination.
+		input := Selection{path, r.Selected[path]}
 		err := batch.protectInput(input, final)
+		if r.Excluded[path] || media.KindOf(path) == media.XML {
+			continue
+		}
+		entries = append(entries, Entry{Input: input, Decision: Skip})
+		entry := &entries[len(entries)-1]
+		file := r.Workspace.files[path]
 		switch {
 		case media.KindOf(file.Path) != media.Video:
 			entry.Problem = errors.New("selected video is no longer in the workspace index")
@@ -262,7 +249,7 @@ func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
 		if entry.Problem != nil {
 			continue
 		}
-		target, err := r.target(file)
+		target, err := r.Target(file)
 		if err != nil {
 			entry.Problem = err
 			continue
@@ -271,50 +258,105 @@ func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
 		batch.reserve(entry.Output)
 	}
 	for i := range entries {
-		entry := &entries[i]
-		if entry.Problem != nil {
+		e := &entries[i]
+		if e.Problem != nil {
 			continue
 		}
-		entry.Conflicts = batch.conflicts(entry.Output)
-		if len(entry.Conflicts) == 0 {
-			entry.Decision = Create
+		c := choices[e.Input]
+		e.XML, e.XMLProblem = r.chooseXML(e.Input.Path, c.XML)
+		e.Conflicts = batch.conflicts(e.Output)
+		if len(e.Conflicts) == 0 {
+			e.Decision = Create
+		}
+		if final {
+			prior := previous.entries[i]
+			if prior.XMLProblem != nil {
+				e.XMLProblem = prior.XMLProblem
+			}
+			if e.XMLProblem == nil && prior.XML != e.XML {
+				e.XMLProblem = errors.New("danmaku candidates changed since preview")
+			}
+			// Refreshing a target cannot revive a rejected approval.
+			if prior.Problem != nil {
+				e.Problem = prior.Problem
+				continue
+			}
+			if prior.Output.Path != e.Output.Path {
+				e.Problem = errors.New("output path changed since preview")
+				continue
+			}
+			// A newly occupied Create target keeps its safe default (Skip).
+			c.Decision, c.Target = prior.Decision, prior.Output
+		} else if c.Target.Path != "" && c.Target.Path != e.Output.Path {
+			// Changing the template or directory discards decisions for the old path.
+			continue
+		}
+		switch c.Decision {
+		case Replace:
+			if !e.CanReplace() || !e.Output.SameTarget(c.Target) {
+				e.Problem = ErrOverwriteChanged
+				e.Decision = Skip
+			} else {
+				e.Decision = Replace
+			}
+		case Skip:
+			if final || len(e.Conflicts) > 0 || c.Target.Path == "" {
+				e.Decision = Skip
+			}
+		case KeepBoth:
+			if !final && len(e.Conflicts) == 0 {
+				continue
+			}
+			e.Decision = KeepBoth
+			numbered, err := batch.allocateNumber(ctx, e.Output, final)
+			if err != nil {
+				e.Problem = err
+				continue
+			}
+			if final {
+				e.Output = numbered
+				e.Conflicts = nil
+			} else {
+				e.Estimated = numbered.Path
+			}
 		}
 	}
-	return entries, batch, nil
+	return entries, nil
 }
 
-func validDecision(choice Decision) bool {
-	return choice == "" || choice == Skip || choice == Replace || choice == KeepBoth
-}
-
-func chooseXML(before, now Workspace, video string, explicit *Selection) (Selection, error) {
+func (r Request) chooseXML(video string, explicit *Selection) (Selection, error) {
+	w := r.Workspace
 	var choice Selection
-	if explicit == nil {
-		previous, current := before.links.XML[video], now.links.XML[video]
-		if len(previous) == 0 && len(current) == 0 {
-			return choice, nil
-		}
-		if len(previous) == 0 || len(current) == 0 {
-			return choice, errors.New("danmaku candidates changed since preview")
-		}
-		if len(previous) > 1 || len(current) > 1 || len(before.links.Videos[previous[0]]) > 1 || len(now.links.Videos[current[0]]) > 1 {
-			return choice, errors.New("choose a danmaku XML or explicitly disable it for this video")
-		}
-		choice = Selection{previous[0], before.files[previous[0]].Stamp}
-	} else {
+	if explicit != nil {
 		choice = *explicit
-		if choice == (Selection{}) {
-			return choice, nil
+		// Temporarily excluding an explicitly assigned XML means video only.
+		// Restoring it can reuse that assignment, never a different candidate.
+		if r.Excluded[choice.Path] && r.Selected[choice.Path] == choice.Stamp {
+			return Selection{}, nil
+		}
+	} else {
+		for _, path := range w.links.XML[video] {
+			stamp, selected := r.Selected[path]
+			if !selected || r.Excluded[path] {
+				continue
+			}
+			// A hidden or unselected video still makes ownership ambiguous.
+			if choice.Path != "" || len(w.links.Videos[path]) > 1 {
+				return Selection{}, ErrAmbiguousXML
+			}
+			choice = Selection{path, stamp}
 		}
 	}
-	for _, w := range []Workspace{before, now} {
-		file := w.files[choice.Path]
-		if file.Stamp.Identity == w.files[video].Stamp.Identity {
-			return Selection{}, fmt.Errorf("danmaku XML aliases its video: %s", choice.Path)
-		}
-		if !slices.Contains(w.links.XML[video], choice.Path) || !file.Confirmed || file.Stamp != choice.Stamp || file.Stamp.Identity == "" {
-			return Selection{}, fmt.Errorf("unconfirmed or changed danmaku XML: %s", choice.Path)
-		}
+	if choice == (Selection{}) {
+		return choice, nil
+	}
+	file := w.files[choice.Path]
+	if file.Stamp.Identity == w.files[video].Stamp.Identity {
+		return Selection{}, fmt.Errorf("danmaku XML aliases its video: %s", choice.Path)
+	}
+	if !slices.Contains(w.links.XML[video], choice.Path) || r.Selected[choice.Path] != choice.Stamp ||
+		!file.Confirmed || file.Stamp != choice.Stamp || choice.Stamp.Identity == "" || r.Filter.Match(file, w.links).Status != workspace.Matched {
+		return Selection{}, fmt.Errorf("unselected, unconfirmed or changed danmaku XML: %s", choice.Path)
 	}
 	return choice, nil
 }
@@ -336,7 +378,7 @@ func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string, omit [
 	}
 	source, err := media.ProbeForExport(ctx, tool, e.Input.Path)
 	if err != nil {
-		return fmt.Errorf("probe %s: %w", e.Input.Path, err)
+		return fmt.Errorf("%w %s: %w", ErrProbe, e.Input.Path, err)
 	}
 	if err := e.CheckInputs(); err != nil {
 		return err

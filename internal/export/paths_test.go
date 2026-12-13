@@ -25,7 +25,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 		{"", Flat, filepath.Join(filepath.Dir(input.Path), name)},
 	} {
 		r.Export.Directory, r.Export.Structure = test.dir, test.structure
-		preview, err := r.Preview()
+		preview, err := r.Preview(t.Context(), nil)
 		if err != nil || len(preview.entries) != 1 || preview.entries[0].Decision != Create || preview.entries[0].Output.Path != test.want {
 			t.Fatalf("expected %q, got %+v, %v", test.want, preview, err)
 		}
@@ -48,7 +48,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	// Both a reserved rendered name and an input outside its root must fail.
 	reserved := writeIndexed(t, root, "NUL.mkv")
 	outside := writeIndexed(t, root, "../outside.mkv")
-	preview, err := testRequest(reserved, outside).Preview()
+	preview, err := testRequest(reserved, outside).Preview(t.Context(), nil)
 	if err != nil || len(preview.entries) != 2 {
 		t.Fatalf("preview: %+v, %v", preview, err)
 	}

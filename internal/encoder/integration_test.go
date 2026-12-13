@@ -43,7 +43,6 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 		t.Fatalf("fixture: %s, %v", out, err)
 	}
 	s.Encoding.Codec = media.H264
-	s.Danmaku.Enabled = true
 	s.Danmaku.FontFile = font
 	s.Danmaku.FontName = "Go"
 	for _, container := range []string{"mkv", "mp4"} {
@@ -54,7 +53,7 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 			if container == "mp4" {
 				s.Encoding.Audio = "aac"
 				// The muxer must reject the original ASS and attachment mapping.
-				plan := finalize(t, m, s, decisions, name+".mkv", name+".xml")
+				plan := finalize(t, m, s, decisions, "", name+".mkv", name+".xml")
 				input := plan.Review().Tasks[0].Input
 				batch, err := RunConfirmed(t.Context(), m, plan, nil)
 				if err != nil || batch.Results[0].Status != Failed || !strings.Contains(batch.Results[0].Error, "FFmpeg") {
@@ -63,9 +62,9 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 				if _, err := os.Lstat(batch.Results[0].Output); !os.IsNotExist(err) {
 					t.Fatalf("published an incompatible output: %v", err)
 				}
-				decisions.ByInput = map[export.Selection]export.Choice{input: {Omit: []int{3, 4}}}
+				decisions = export.Decisions{input: {Omit: []int{3, 4}}}
 			}
-			plan := finalize(t, m, s, decisions, name+".mkv", name+".xml")
+			plan := finalize(t, m, s, decisions, "", name+".mkv", name+".xml")
 			batch, err := RunConfirmed(t.Context(), m, plan, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -98,7 +97,7 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 		}
 		s := s
 		s.Export.Container = "mp4"
-		plan := finalize(t, m, s, export.Decisions{}, "rotated.mp4")
+		plan := finalize(t, m, s, export.Decisions{}, "", "rotated.mp4")
 		batch, err := RunConfirmed(t.Context(), m, plan, nil)
 		if err != nil || batch.Results[0].Status != Published {
 			t.Fatalf("%+v, %v", batch, err)

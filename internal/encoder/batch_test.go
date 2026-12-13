@@ -67,7 +67,7 @@ echo '{"streams":[{"index":0,"codec_type":"video","codec_name":"'"$codec"'","wid
 	return m, c.Settings
 }
 
-func finalize(t *testing.T, m deps.Manager, settings export.Settings, d export.Decisions, names ...string) export.Plan {
+func finalize(t *testing.T, m deps.Manager, settings export.Settings, d export.Decisions, action export.Decision, names ...string) export.Plan {
 	t.Helper()
 	var files []media.File
 	selected := make(map[string]filesystem.Stamp)
@@ -81,16 +81,25 @@ func finalize(t *testing.T, m deps.Manager, settings export.Settings, d export.D
 			t.Fatal(err)
 		}
 		files = append(files, media.File{Directory: m.Base, Path: path, Confirmed: true, Stamp: stamp})
-		if media.KindOf(path) == media.Video {
-			selected[path] = stamp
-		}
+		selected[path] = stamp
 	}
 	r := export.Request{Workspace: export.NewWorkspace([]string{m.Base}, files, settings, nil), Settings: settings, Selected: selected}
-	preview, err := r.Preview()
+	preview, err := r.Preview(t.Context(), d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := r.Finalize(t.Context(), preview, d, filepath.Join(m.Bin, "ffprobe"))
+	if action != "" {
+		for _, e := range preview.Entries() {
+			if len(e.Conflicts) > 0 {
+				d[e.Input] = export.Choice{Decision: action, Target: e.Output}
+			}
+		}
+		preview, err = r.Preview(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := r.Finalize(t.Context(), preview, filepath.Join(m.Bin, "ffprobe"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +116,7 @@ func TestRunUsesConfirmedPlanAndContinuesAfterFailure(t *testing.T) {
 	s.Export.Directory = filepath.Join(m.Base, "new", "exports")
 	s.Encoding.CQ = 63
 	s.Encoding.Preset = "p7"
-	plan := finalize(t, m, s, export.Decisions{}, "b.mkv", "a-fail.mkv", "c.mkv")
+	plan := finalize(t, m, s, export.Decisions{}, "", "b.mkv", "a-fail.mkv", "c.mkv")
 	view := plan.Review()
 	view.Tasks[1].Output.Path = "other"
 	view.Tasks[1].Streams[0].Action = "hevc"
@@ -154,7 +163,7 @@ func TestCancellationKeepsPublishedOutput(t *testing.T) {
 	m, s := setup(t)
 	t.Setenv("INPUT_DURATION", "")
 	t.Setenv("OUTPUT_DURATION", "1")
-	plan := finalize(t, m, s, export.Decisions{}, "a.mkv", "b-wait.mkv", "c.mkv")
+	plan := finalize(t, m, s, export.Decisions{}, "", "a.mkv", "b-wait.mkv", "c.mkv")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	samePlan := plan
@@ -191,12 +200,12 @@ func TestPublishUsesOnlyTheReviewedPath(t *testing.T) {
 			if mode != "create collision" {
 				write(t, target, "old")
 			}
-			d := export.Decisions{Default: export.Replace}
+			action := export.Replace
 			if mode == "number collision" || mode == "keep both" {
-				d.Default = export.KeepBoth
+				action = export.KeepBoth
 				target = filepath.Join(s.Export.Directory, "a.av1 (1).mp4")
 			}
-			plan := finalize(t, m, s, d, "a.mkv")
+			plan := finalize(t, m, s, export.Decisions{}, action, "a.mkv")
 			if mode == "history failure" {
 				write(t, filepath.Join(m.Base, "data", "history"), "unrelated")
 			}
@@ -223,7 +232,7 @@ func TestPublishUsesOnlyTheReviewedPath(t *testing.T) {
 			if parts, _ := filepath.Glob(filepath.Join(s.Export.Directory, "*.partial")); len(parts) != 0 {
 				t.Fatalf("left staging files: %v", parts)
 			}
-			if d.Default == export.KeepBoth {
+			if action == export.KeepBoth {
 				if data, err := os.ReadFile(filepath.Join(s.Export.Directory, "a.av1.mp4")); err != nil || string(data) != "old" {
 					t.Fatalf("original target: %s, %v", data, err)
 				}
@@ -239,7 +248,7 @@ func TestUnsafeOverwriteKeepsOriginalAndForeignFiles(t *testing.T) {
 			s.Export.Directory = t.TempDir()
 			target := filepath.Join(s.Export.Directory, "a.av1.mp4")
 			write(t, target, "old")
-			plan := finalize(t, m, s, export.Decisions{Default: export.Replace}, "a.mkv")
+			plan := finalize(t, m, s, export.Decisions{}, export.Replace, "a.mkv")
 			switch mode {
 			case "swap during validation":
 				t.Setenv("SWAP_STAGE", "yes")
@@ -297,10 +306,9 @@ func TestUnsafeOverwriteKeepsOriginalAndForeignFiles(t *testing.T) {
 }
 
 func TestOverlayIsTaskLocal(t *testing.T) {
-	for _, mode := range []string{"disabled", "missing tool", "conversion failed", "XML edited", "empty XML", "success"} {
+	for _, mode := range []string{"XML not selected", "missing tool", "conversion failed", "XML edited", "empty XML", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			m, s := setup(t)
-			s.Danmaku.Enabled = mode != "disabled"
 			xml := filepath.Join(m.Base, "a.xml")
 			if mode == "empty XML" {
 				write(t, xml, "")
@@ -320,8 +328,12 @@ esac`)
 			if mode == "conversion failed" {
 				t.Setenv("FACTORY_FAILURE", "1")
 			}
-			plan := finalize(t, m, s, export.Decisions{}, "a.mkv", "a.xml", "b.mkv")
-			if mode == "disabled" {
+			names := []string{"a.mkv", "b.mkv"}
+			if mode != "XML not selected" {
+				names = append(names, "a.xml")
+			}
+			plan := finalize(t, m, s, export.Decisions{}, "", names...)
+			if mode == "XML not selected" {
 				write(t, xml, "changed")
 			}
 			batch, err := RunConfirmed(t.Context(), m, plan, func(p Progress) {
@@ -333,7 +345,7 @@ esac`)
 				t.Fatalf("unrelated task blocked: %+v, %v", batch, err)
 			}
 			r := batch.Results[0]
-			if (r.Status == Published) != (mode == "disabled" || mode == "empty XML" || mode == "success") {
+			if (r.Status == Published) != (mode == "XML not selected" || mode == "empty XML" || mode == "success") {
 				t.Fatalf("%s: %+v", mode, r)
 			}
 			log, _ := os.ReadFile(r.Log)
@@ -353,13 +365,13 @@ func TestBatchLockAndHardwareFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := finalize(t, m, s, export.Decisions{}, "a.mkv")
+	plan := finalize(t, m, s, export.Decisions{}, "", "a.mkv")
 	if _, err := RunConfirmed(t.Context(), m, plan, nil); err == nil || !strings.Contains(err.Error(), "batch lock") {
 		t.Fatalf("missing batch lock: %v", err)
 	}
 	lock.Close()
 	t.Setenv("GPU_FAILURE", "1")
-	plan = finalize(t, m, s, export.Decisions{}, "a.mkv")
+	plan = finalize(t, m, s, export.Decisions{}, "", "a.mkv")
 	batch, err := RunConfirmed(t.Context(), m, plan, nil)
 	if err == nil || !strings.Contains(err.Error(), "av1_nvenc") || batch.Results[0].Status != Pending {
 		t.Fatalf("ignored GPU failure: %+v, %v", batch, err)
@@ -376,8 +388,8 @@ func TestSkippedInputRedirectedDuringEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := export.Decisions{Default: export.Replace, ByInput: map[export.Selection]export.Choice{{Path: skipped, Stamp: stamp}: {Decision: export.Skip}}}
-	plan := finalize(t, m, s, d, "a.mkv", "b.mkv")
+	d := export.Decisions{{Path: skipped, Stamp: stamp}: {Decision: export.Skip}}
+	plan := finalize(t, m, s, d, export.Replace, "a.mkv", "b.mkv")
 	batch, err := RunConfirmed(t.Context(), m, plan, func(Progress) {
 		if err := os.Remove(skipped); err != nil {
 			t.Fatal(err)
