@@ -22,12 +22,12 @@ func TestFIFOIsNotAnOverwriteTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := r.Finalize(preview, Decisions{Default: Replace})
+	plan, err := r.Finalize(t.Context(), preview, Decisions{Default: Replace}, testProbe(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Tasks) != 0 || len(plan.Skipped) != 1 || plan.Skipped[0].CanReplace() ||
-		!errors.Is(plan.Skipped[0].Problem, filesystem.ErrUnsafeOutput) {
+	if len(plan.review.Tasks) != 0 || len(plan.review.Skipped) != 1 || plan.review.Skipped[0].CanReplace() ||
+		!errors.Is(plan.review.Skipped[0].Problem, filesystem.ErrUnsafeOutput) {
 		t.Fatalf("a FIFO was treated as an ordinary target: %+v", plan)
 	}
 }

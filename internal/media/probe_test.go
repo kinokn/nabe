@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -46,7 +47,7 @@ esac
 		t.Fatalf("video metadata: %+v", video)
 	}
 	wantAudio := Stream{Index: 1, Type: "audio", Codec: "aac", SampleRate: "48000", Channels: 2, ChannelLayout: "stereo", Bitrate: "128000"}
-	if len(info.Streams) != 2 || info.Streams[1] != wantAudio {
+	if len(info.Streams) != 2 || !reflect.DeepEqual(info.Streams[1], wantAudio) {
 		t.Fatalf("audio metadata: %+v", info.Streams)
 	}
 	if _, err := Probe(t.Context(), tool, "audio-only.mp4"); err == nil {

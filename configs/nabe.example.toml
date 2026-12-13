@@ -17,10 +17,30 @@ include = [] # Filename globs, case-insensitive. An empty list includes all cand
 exclude = [] # Filename globs that take precedence over include.
 codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
 
-[export]
+[encoding]
 codec = "av1" # av1, hevc (H.265) or h264 (H.264).
+cq = 0 # 0 uses the encoder default. AV1 accepts 1..63, HEVC and H.264 accept 1..51.
+preset = "default" # default or p1..p7
+audio = "copy" # copy or aac, for all audio tracks
+allow_drop_unsupported_streams = false # Only reviewed, incompatible extra streams.
+
+[export]
+container = "mp4" # mp4 or mkv
 directory = "" # Leave empty to export beside each input.
 # For clip.mkv, {name} is clip, {ext} is mkv and {filename} is clip.mkv.
-name = "{name}.{codec}.mp4" # Must end in literal .mp4.
+name = "{name}.{codec}" # The container extension is always appended.
 structure = "preserve" # preserve or flat. Ignored when directory is empty.
 add_to_workspace = true # Preference for future registration of external output directories.
+
+[danmaku]
+enabled = false
+font_file = "" # Optional font path, e.g. fonts/custom.ttf. Set its family below.
+font_name = "sans-serif"
+font_size = 36
+font_reference_height = 1080 # Scale font_size with the video height.
+opacity = 200 # 0..255
+display_area = 0.35 # 0..1
+scroll_area = 0.35 # 0..1
+outline = 2.0
+shadow = 0.0
+scroll_seconds = 12.0

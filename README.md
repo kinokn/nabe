@@ -27,7 +27,7 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 启动时先显示缓存，再后台扫描。「未确认」表示本轮尚未核实文件版本，目录离线时仍能查看上次的记录。同一索引只能由一个实例使用。默认索引为 `data/nabe-index.db`，遇到不兼容的旧库时，请将 `database_file` 指向新路径，保留原库。
 
-使用旧开发版配置时，请把顶层 `target_codec` 移到 `[export]` 下并改名为 `codec`，值保持不变。自定义主题请移除未使用的 `pending` 和 `error` 颜色键。
+旧开发版的 `export.codec` 或顶层 `target_codec` 请改为 `[encoding]` 下的 `codec`。`export.name` 现在只写文件名主体，请去掉原模板末尾的 `.mp4`，扩展名由 `export.container` 自动追加。自定义主题请移除未使用的 `pending` 和 `error` 颜色键。
 
 设置没有变化时，选择保存会直接关闭对话框。有改动时，保存会重写 TOML 排版和注释。若在外部编辑了配置，请重启后再保存。
 

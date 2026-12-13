@@ -13,7 +13,7 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	root := filepath.Join(base, "anime")
 	input := writeIndexed(t, root, "Season 01/集{codec}.mkv")
 	r := testRequest(input)
-	r.Options.Name = "{name}.{ext}.{filename}.{codec}.mp4"
+	r.Export.Name = "{name}.{ext}.{filename}.{codec}"
 	name := "集{codec}.mkv.集{codec}.mkv.av1.mp4"
 	for _, test := range []struct {
 		dir       string
@@ -24,24 +24,24 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 		{other, Flat, filepath.Join(other, name)},
 		{"", Flat, filepath.Join(filepath.Dir(input.Path), name)},
 	} {
-		r.Options.Directory, r.Options.Structure = test.dir, test.structure
+		r.Export.Directory, r.Export.Structure = test.dir, test.structure
 		preview, err := r.Preview()
-		if err != nil || len(preview.Entries) != 1 || preview.Entries[0].Decision != Create || preview.Entries[0].Output.Path != test.want {
+		if err != nil || len(preview.entries) != 1 || preview.entries[0].Decision != Create || preview.entries[0].Output.Path != test.want {
 			t.Fatalf("expected %q, got %+v, %v", test.want, preview, err)
 		}
 	}
 	for _, name := range []string{
 		"", "{unknown}.mp4", "{name.mp4", "name}.mp4", "../{name}.mp4", "/{name}.mp4", `dir\name.mp4`,
-		"file.txt", "{filename}", "{name}4", "movie.MP4", "CON.mp4", "LPT².mp4", "out:name.mp4", "trail.mp4 ", "a\x00.mp4",
+		"CON.mp4", "LPT².mp4", "out:name.mp4", "trail.mp4 ", "a\x00.mp4",
 	} {
-		r.Options.Name = name
-		if err := r.Options.Validate(); err == nil {
+		r.Export.Name = name
+		if err := r.Export.Validate(); err == nil {
 			t.Errorf("accepted invalid template %q", name)
 		}
 	}
-	r.Options.Name = "{name}.mp4"
-	r.Options.Directory = "relative"
-	if err := r.Options.Validate(); err == nil {
+	r.Export.Name = "{name}.mp4"
+	r.Export.Directory = "relative"
+	if err := r.Export.Validate(); err == nil {
 		t.Fatal("accepted unresolved output directory")
 	}
 
@@ -49,10 +49,10 @@ func TestOutputPathsAndTemplates(t *testing.T) {
 	reserved := writeIndexed(t, root, "NUL.mkv")
 	outside := writeIndexed(t, root, "../outside.mkv")
 	preview, err := testRequest(reserved, outside).Preview()
-	if err != nil || len(preview.Entries) != 2 {
+	if err != nil || len(preview.entries) != 2 {
 		t.Fatalf("preview: %+v, %v", preview, err)
 	}
-	for _, entry := range preview.Entries {
+	for _, entry := range preview.entries {
 		if entry.Problem == nil || entry.Decision != Skip {
 			t.Fatalf("accepted unsafe path: %+v", entry)
 		}

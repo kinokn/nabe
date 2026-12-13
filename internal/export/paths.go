@@ -18,11 +18,18 @@ const (
 
 // An empty Directory exports each file beside its input.
 type Options struct {
-	Codec          media.VideoCodec `toml:"codec"`
-	Directory      string           `toml:"directory"`
-	Name           string           `toml:"name"`
-	Structure      Structure        `toml:"structure"`
-	AddToWorkspace bool             `toml:"add_to_workspace"`
+	Container      string    `toml:"container"`
+	Directory      string    `toml:"directory"`
+	Name           string    `toml:"name"`
+	Structure      Structure `toml:"structure"`
+	AddToWorkspace bool      `toml:"add_to_workspace"`
+}
+
+func (o Options) Muxer() string {
+	if o.Container == "mkv" {
+		return "matroska"
+	}
+	return o.Container
 }
 
 func (o Options) Validate() error {
@@ -34,43 +41,41 @@ func (o Options) Validate() error {
 			return fmt.Errorf("export.directory: %w", err)
 		}
 	}
-	pattern, codec := o.Name, o.Codec
-	if !codec.Valid() {
-		return fmt.Errorf("export.codec must be av1, hevc or h264: %q", codec)
-	}
-	if !strings.HasSuffix(pattern, ".mp4") {
-		return fmt.Errorf("export.name: template must end in literal .mp4")
+	pattern := o.Name
+	if o.Container != "mp4" && o.Container != "mkv" {
+		return fmt.Errorf("export.container must be mp4 or mkv")
 	}
 	if err := filesystem.ValidateFilename(pattern); err != nil {
 		return fmt.Errorf("export.name: %w", err)
 	}
 	// With an empty input, only unknown or unmatched braces can survive.
-	if strings.ContainsAny(o.render(""), "{}") {
+	if strings.ContainsAny(o.render("", ""), "{}") {
 		return fmt.Errorf("export.name: invalid placeholder in %q", pattern)
 	}
 	return nil
 }
 
-func (o Options) render(filename string) string {
+func (o Options) render(filename string, codec media.VideoCodec) string {
 	// Replace once. Braces in the source filename are literal characters.
 	return strings.NewReplacer(
 		"{name}", stem(filename),
 		"{ext}", strings.TrimPrefix(filepath.Ext(filename), "."),
 		"{filename}", filename,
-		"{codec}", string(o.Codec),
+		"{codec}", string(codec),
 	).Replace(o.Name)
 }
 
-func (o Options) filename(input string) (string, error) {
-	name := o.render(filepath.Base(input))
+func (s Settings) filename(input string) (string, error) {
+	name := s.Export.render(filepath.Base(input), s.Encoding.Codec) + "." + s.Export.Container
 	if err := filesystem.ValidateFilename(name); err != nil {
 		return "", err
 	}
 	return name, nil
 }
 
-func (o Options) target(file media.File) (string, error) {
-	name, err := o.filename(file.Path)
+func (s Settings) target(file media.File) (string, error) {
+	o := s.Export
+	name, err := s.filename(file.Path)
 	if err != nil {
 		return "", err
 	}

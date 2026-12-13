@@ -26,6 +26,9 @@ func (b *batchTargets) protectInput(sel Selection, final bool) error {
 		return nil
 	}
 	current, err := b.paths.Inspect(sel.Path)
+	for _, parent := range current.ParentSlots {
+		b.inputSlots[parent] = true
+	}
 	if current.Slot != "" {
 		b.inputSlots[current.Slot] = true
 	}
@@ -90,4 +93,45 @@ func (b *batchTargets) allocateNumber(standard filesystem.OutputPath) (filesyste
 		return out, nil
 	}
 	return standard, fmt.Errorf("no available numbered target for %s", standard.Path)
+}
+
+// CheckTarget checks aliases again without allocating new names. Even a
+// skipped input could have moved onto a previously authorized output.
+func (r Review) CheckTarget(out filesystem.OutputPath) error {
+	paths := make(filesystem.OutputPaths)
+	for _, group := range [][]Entry{r.Tasks, r.Skipped} {
+		for _, e := range group {
+			for _, input := range []Selection{e.Input, e.XML} {
+				if input.Path == "" {
+					continue
+				}
+				path, err := filesystem.ResolvePath(input.Path)
+				if err != nil {
+					return err
+				}
+				current, err := paths.Inspect(path)
+				if err != nil {
+					return err
+				}
+				if path == out.Path || current.Slot == out.Slot ||
+					slices.Contains(current.ParentSlots, out.Slot) || slices.Contains(out.ParentSlots, current.Slot) ||
+					out.Exists && (current.Stamp.Identity == out.Stamp.Identity || input.Stamp.Identity == out.Stamp.Identity) {
+					return fmt.Errorf("destination aliases protected input %s", input.Path)
+				}
+			}
+		}
+	}
+	for _, e := range r.Tasks {
+		if e.Output.Path == out.Path {
+			continue
+		}
+		current, err := paths.Inspect(e.Output.Path)
+		if err != nil && !errors.Is(err, filesystem.ErrUnsafeOutput) {
+			return err
+		}
+		if current.Slot == out.Slot || slices.Contains(current.ParentSlots, out.Slot) || out.Exists && current.Stamp.Identity == out.Stamp.Identity {
+			return fmt.Errorf("destination conflicts with %s", e.Output.Path)
+		}
+	}
+	return nil
 }

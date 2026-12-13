@@ -13,7 +13,9 @@ import (
 )
 
 type Workspace struct {
-	files map[string]media.File
+	danmaku     map[string][]string
+	directories []string
+	files       map[string]media.File
 }
 
 // NewWorkspace keeps only normalized candidates under registered roots.
@@ -33,7 +35,12 @@ func NewWorkspace(directories []string, entries []media.File) Workspace {
 			files[file.Path] = file
 		}
 	}
-	return Workspace{files: files}
+	groups := make(map[string][]string)
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		key := indexPath(stem(path))
+		groups[key] = append(groups[key], path)
+	}
+	return Workspace{files: files, directories: slices.Clone(directories), danmaku: groups}
 }
 
 type DanmakuLinks struct {
@@ -47,37 +54,34 @@ func (d DanmakuLinks) Ambiguous() bool {
 // Associations indexes potential file associations in memory for one workspace
 // snapshot. Neither building nor querying it reads files from disk.
 type Associations struct {
-	files                     map[string]media.File
-	options                   Options
-	sources, outputs, danmaku map[string][]string
+	Workspace
+	settings         Settings
+	sources, outputs map[string][]string
 }
 
-func NewAssociations(workspace Workspace, options Options) (*Associations, error) {
-	if err := options.Validate(); err != nil {
+func NewAssociations(workspace Workspace, settings Settings) (*Associations, error) {
+	if err := settings.Validate(); err != nil {
 		return nil, err
 	}
 	a := &Associations{
-		files:   workspace.files,
-		options: options,
-		sources: make(map[string][]string),
-		outputs: make(map[string][]string),
-		danmaku: make(map[string][]string),
+		Workspace: workspace,
+		settings:  settings,
+		sources:   make(map[string][]string),
+		outputs:   make(map[string][]string),
 	}
 	for _, path := range slices.Sorted(maps.Keys(a.files)) {
-		key := indexPath(stem(path))
-		a.danmaku[key] = append(a.danmaku[key], path)
 		if media.KindOf(path) != media.Video {
 			continue
 		}
 
 		filename := filepath.Base(path)
-		key = indexPath(filename)
+		key := indexPath(filename)
 		a.outputs[key] = append(a.outputs[key], path)
 		if standard := unnumberedName(filename); standard != filename {
 			key = indexPath(standard)
 			a.outputs[key] = append(a.outputs[key], path)
 		}
-		if name, err := options.filename(path); err == nil {
+		if name, err := settings.filename(path); err == nil {
 			key = indexPath(name)
 			a.sources[key] = append(a.sources[key], path)
 		}
@@ -90,7 +94,7 @@ func (a *Associations) PossibleOutputs(source string) []media.File {
 	if !ok || media.KindOf(file.Path) != media.Video {
 		return nil
 	}
-	name, err := a.options.filename(source)
+	name, err := a.settings.filename(source)
 	if err != nil {
 		return nil
 	}
@@ -131,7 +135,7 @@ func indexPath(path string) string {
 	return path
 }
 
-var numberedSuffix = regexp.MustCompile(` \([1-9][0-9]*\)(?i:\.mp4)$`)
+var numberedSuffix = regexp.MustCompile(` \([1-9][0-9]*\)(?i:\.(mp4|mkv))$`)
 
 func unnumberedName(filename string) string {
 	if suffix := numberedSuffix.FindStringIndex(filename); suffix != nil {
@@ -140,7 +144,7 @@ func unnumberedName(filename string) string {
 	return filename
 }
 
-func (a *Associations) Danmaku(path string) DanmakuLinks {
+func (a Workspace) Danmaku(path string) DanmakuLinks {
 	var group DanmakuLinks
 	if _, ok := a.files[path]; !ok {
 		return group

@@ -51,6 +51,9 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		"working_dirs = ['']",
 		"language = 'invalid'",
 		"[export]\ncodec = 'vp9'",
+		"[encoding]\ncodec = 'vp9'", "[encoding]\ncq = 64", "[encoding]\ncodec = 'hevc'\ncq = 52",
+		"[encoding]\npreset = 'p0'", "[encoding]\naudio = 'mp3'", "[export]\ncontainer = 'mov'",
+		"[danmaku]\nscroll_seconds = nan", "[danmaku]\nfont_reference_height = 0",
 		"[input_filter]\ninclude = ['*[']",
 		"[export]\nstructure = 'nested'",
 	} {
@@ -103,8 +106,8 @@ func TestSaveConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.Export.Codec != media.AV1 || before.Export.Name != "{name}.{codec}.mp4" ||
-		before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
+	if before.Encoding.Codec != media.AV1 || before.Export.Name != "{name}.{codec}" ||
+		before.Export.Container != "mp4" || before.Encoding.Audio != "copy" || before.Danmaku.Enabled || before.Export.Structure != export.Preserve || !before.Export.AddToWorkspace {
 		t.Fatalf("export defaults: %+v", before)
 	}
 
@@ -115,8 +118,8 @@ func TestSaveConfiguration(t *testing.T) {
 	next := before
 	next.WorkingDirs = []string{"media"}
 	next.Language = "zh"
-	next.Export.Codec = media.HEVC
-	next.Export.Name = "{filename}.{codec}.mp4"
+	next.Encoding.Codec = media.HEVC
+	next.Export.Name = "{filename}.{codec}"
 	next.Export.AddToWorkspace = false
 	lock, err := filesystem.LockBatch(Layout(base).Temp())
 	if err != nil {
@@ -132,7 +135,7 @@ func TestSaveConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(saved.WorkingDirs, []string{dir}) || saved.Language != next.Language ||
-		saved.Export != next.Export || saved.FFmpegPath != before.FFmpegPath {
+		saved.Settings != next.Settings || saved.FFmpegPath != before.FFmpegPath {
 		t.Fatalf("saved settings: %+v", saved)
 	}
 	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {

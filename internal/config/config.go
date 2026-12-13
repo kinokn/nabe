@@ -25,7 +25,7 @@ type Settings struct {
 	ThemeFile          string   `toml:"theme_file"`
 
 	InputFilter export.InputFilter `toml:"input_filter"`
-	Export      export.Options     `toml:"export"`
+	export.Settings
 
 	Base    string `toml:"-"`
 	path    string
@@ -79,7 +79,7 @@ func decode(base, path string, data []byte) (Settings, error) {
 		return c, fmt.Errorf("%s: working_dirs: %w", path, err)
 	}
 	for _, value := range []*string{&c.Tools, &c.FFmpegPath, &c.FFprobePath,
-		&c.DanmakuFactoryPath, &c.DatabaseFile, &c.ThemeFile} {
+		&c.DanmakuFactoryPath, &c.DatabaseFile, &c.ThemeFile, &c.Danmaku.FontFile} {
 		*value = layout.Path(*value)
 		if *value != "" {
 			*value = filepath.Clean(*value)
@@ -107,7 +107,7 @@ func decode(base, path string, data []byte) (Settings, error) {
 	if _, err := c.InputFilter.Compile(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := c.Export.Validate(); err != nil {
+	if err := c.Settings.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil

@@ -29,7 +29,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	}
 	roots := []string{anime, archive, enc}
 	ws := NewWorkspace(roots, files)
-	options := Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1}
+	options := testSettings()
 	links, err := NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	assertFiles(t, links.PossibleOutputs(source.Path), beside, number, flat, preserve)
 	assertFiles(t, links.PossibleInputs(number.Path), another, source)
 	assertFiles(t, links.PossibleInputs(alias.Path), another)
-	options.Codec = media.H264
+	options.Encoding.Codec = media.H264
 	links, err = NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 	literal := indexed(anime, "act (1).mkv")
 	output := indexed(archive, "act (1).mp4")
 	ws = NewWorkspace(roots, append(files, original, literal, output))
-	options.Name = "{name}.mp4"
+	options.Export.Name = "{name}"
 	links, err = NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestDanmakuAssociation(t *testing.T) {
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
 	}
 	ws := NewWorkspace([]string{root}, files)
-	options := Options{Name: "{name}.{codec}.mp4", Structure: Preserve, Codec: media.AV1}
+	options := testSettings()
 	links, err := NewAssociations(ws, options)
 	if err != nil {
 		t.Fatal(err)
@@ -95,4 +95,28 @@ func assertFiles(t *testing.T, got []media.File, want ...media.File) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("files = %+v, want %+v", got, want)
 	}
+}
+
+func TestMKVNumberedNameAndLiteralSuffix(t *testing.T) {
+	root := t.TempDir()
+	input := indexed(root, "EP01.mov")
+	standard := indexed(root, "EP01.av1.mkv")
+	copy := indexed(root, "EP01.av1 (1).mkv")
+	mp4 := indexed(root, "EP01.av1.mp4")
+	literal := indexed(root, "EP01.mp4.mkv")
+	ws := NewWorkspace([]string{root}, []media.File{input, standard, copy, mp4, literal})
+	s := testSettings()
+	s.Export.Container = "mkv"
+	links, err := NewAssociations(ws, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(t, links.PossibleOutputs(input.Path), copy, standard)
+	assertFiles(t, links.PossibleInputs(copy.Path), input)
+	s.Export.Name = "{name}.mp4"
+	links, err = NewAssociations(ws, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(t, links.PossibleOutputs(input.Path), literal)
 }
