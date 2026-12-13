@@ -77,12 +77,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.search.Width = max(1, m.width-3)
-		if m.editor != nil {
-			m.editor.input.Width = max(1, m.width-8-filterLabelWidth(m.width-4))
-		}
-		if m.linking != nil {
-			m.linking.search.Width = max(1, m.width-8)
+		resizeInput(&m.search, m.width-2)
+		switch {
+		case m.editor != nil && m.editor.input.Focused():
+			resizeInput(&m.editor.input, m.filterInputWidth())
+		case m.linking != nil:
+			resizeInput(&m.linking.search, m.width-2)
+		case m.picker != nil && m.picker.input.Focused():
+			resizeInput(&m.picker.input, m.width-2)
+		case m.setup != nil && m.setup.page == setupEdit:
+			resizeInput(&m.setup.input, m.width-2)
 		}
 	case scanMsg:
 		cmd = m.onScan(msg)
@@ -114,16 +118,45 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.updateSearch(msg)
 		}
 	}
-	m.top = windowTop(m.top, m.cursor, m.treePage())
+	if !m.tooSmall() {
+		page := m.treePage()
+		m.top = min(windowTop(m.top, m.cursor, page), max(0, len(m.rows)-page))
+	}
 	return m, cmd
 }
 
 func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
+	if m.saving {
+		return nil
+	}
+	if m.tooSmall() {
+		// Only allow backing out. Never apply an action the user cannot see.
+		switch key {
+		case "esc", "ctrl+c":
+		case "q":
+			if m.typing() {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if m.help {
+		page := max(1, m.height-4)
+		m.helpScroll = moveCursor(key, m.helpScroll, len(m.helpLines())-page+1, page)
+		if key == "esc" || key == "?" || key == "q" || key == "ctrl+c" {
+			m.help = false
+		}
+		return nil
+	}
+	if key == "?" && !m.typing() && (m.setup == nil || m.setup.page != setupWork) {
+		m.help = true
+		m.helpScroll = 0
+		return nil
+	}
 	m.status = ""
 	switch {
-	case m.saving:
-		return nil
 	case m.setup != nil:
 		return m.setupKey(msg)
 	case m.editor != nil:
@@ -136,12 +169,6 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return m.settingsKey(msg)
 	case key == "ctrl+c":
 		return tea.Quit
-	case m.help:
-		m.helpScroll = moveCursor(key, m.helpScroll, len(m.helpLines(m.width-4))-m.treePage()+1, m.treePage())
-		if key == "esc" || key == "?" || key == "q" {
-			m.help = false
-		}
-		return nil
 	case m.search.Focused() && key != "esc":
 		if key == "enter" {
 			m.search.Blur()
@@ -154,23 +181,21 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return tea.Quit
 	case "esc":
 		switch {
+		case m.details:
+			m.details = false
 		case m.search.Focused() || m.query() != "":
 			m.search.Blur()
 			m.search.Reset()
 			clear(m.searchCollapsed)
 			m.refreshRows()
-		case m.details:
-			m.details = false
 		case m.scanning():
 			m.cancelScans()
 			m.notify("status.scan_cancelled")
 		}
 	case "r":
 		return m.refreshAll()
-	case "?":
-		m.help = true
-		m.helpScroll = 0
 	case "/":
+		m.details = false
 		return m.search.Focus()
 	case "s":
 		m.openSettings()
@@ -179,40 +204,52 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "v":
 		m.showAll = !m.showAll
 		m.refreshRows()
+	case "d":
+		return m.browseTo(m.config.Base)
+	case "tab":
+		if len(m.config.WorkingDirs) > 0 {
+			m.details = !m.details
+		}
+	case "e", "c":
+		m.notify("status.operations_disabled")
+	default:
+		if m.details {
+			if key == "left" || key == "h" || key == "enter" {
+				m.details = false
+				return nil
+			}
+			_, width := m.paneWidths()
+			page := m.treePage()
+			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(width))-page+1, page)
+			return nil
+		}
+		return m.fileKey(key)
+	}
+	return nil
+}
+
+func (m *model) fileKey(key string) tea.Cmd {
+	switch key {
 	case " ":
 		m.toggleSelection()
 	case "a":
 		m.openLinks()
 	case "x":
-		if n := m.current(); !m.details && n != nil && n.dir != nil {
+		if n := m.current(); n != nil && n.dir != nil {
 			next := m.config
 			next.WorkingDirs = slices.DeleteFunc(slices.Clone(next.WorkingDirs), func(path string) bool { return path == n.path })
 			return m.save(next)
 		}
-	case "d":
-		return m.browseTo(m.config.Base)
-	case "tab":
-		m.details = !m.details
-	case "e", "c":
-		m.notify("status.operations_disabled")
 	case "left", "h", "right", "l", "enter":
 		if key == "enter" && len(m.config.WorkingDirs) == 0 {
 			return m.browseTo(m.config.Base)
 		}
-		if m.details && (key == "left" || key == "h" || key == "enter") {
-			m.details = false
-		} else if !m.details {
-			m.treeKey(key)
-		}
+		m.treeKey(key)
 	default:
-		if m.details {
-			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(m.detailWidth()))-m.treePage()+1, m.treePage())
-		} else {
-			before := m.cursor
-			m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
-			if m.cursor != before {
-				m.detailScroll = 0
-			}
+		before := m.cursor
+		m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
+		if m.cursor != before {
+			m.detailScroll = 0
 		}
 	}
 	return nil
@@ -316,6 +353,7 @@ func (m *model) setLanguage(language string) {
 }
 
 func moveCursor(key string, cursor, count, page int) int {
+	cursor = max(0, min(cursor, count-1))
 	switch key {
 	case "j", "down":
 		cursor++

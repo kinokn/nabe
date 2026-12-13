@@ -7,9 +7,11 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -107,7 +109,7 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 	case "p":
 		p.input = textinput.New()
 		p.input.Prompt = "> "
-		p.input.Width = max(1, m.width-8)
+		resizeInput(&p.input, m.width-2)
 		p.input.SetValue(p.path)
 		p.input.CursorEnd()
 		return p.input.Focus()
@@ -123,7 +125,6 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			if m.settings == nil {
 				next := m.config
 				next.WorkingDirs = append(slices.Clone(next.WorkingDirs), p.path)
-				m.picker = nil
 				return m.save(next)
 			}
 			s := m.settings
@@ -210,7 +211,7 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		if m.settings != nil {
 			m.settings.err = msg.err
 		} else {
-			m.status = msg.err.Error()
+			m.notify("settings.failed", msg.err.Error())
 		}
 		return nil
 	}
@@ -218,26 +219,40 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		m.setLanguage(msg.next.Language)
 	}
 	dirsChanged := !slices.Equal(msg.next.WorkingDirs, m.config.WorkingDirs)
-	linksChanged, filterChanged := m.linking != nil, m.editor != nil
+	link, filterChanged := m.linking, m.editor != nil
+	m.picker = nil
 	m.config, m.settings, m.editor, m.linking = msg.next, nil, nil, nil
 	m.notify("status.settings_saved")
 	if dirsChanged {
 		return m.syncDirectories()
 	}
-	if linksChanged {
+	if link != nil {
 		m.rebuildTree()
+		m.revealLink(link.path)
+		override, manual := m.config.Links[link.path]
+		switch {
+		case !manual:
+			m.notify("link.restored")
+		case override.Target == "":
+			m.notify("link.detached")
+		default:
+			key := "link.source_set"
+			if media.KindOf(link.path) == media.XML {
+				key = "link.video_set"
+			}
+			m.notify(key, filepath.Base(link.path), filepath.Base(override.Target))
+		}
 	} else if filterChanged {
 		m.applyFilter()
 	}
 	return nil
 }
 
-func (m *model) dialogPage() int { return max(1, m.treePage()-2) }
+func (m *model) dialogPage() int { return max(1, m.height-8) }
 
-func (m *model) settingsLines(width int) []string {
+func (m *model) settingsLines(width, page int) []string {
 	s := m.settings
 	dirs := s.dirs
-	page := m.dialogPage()
 	top := windowTop(0, s.cursor, page)
 	var lines []string
 	for i := top; i < min(len(dirs)+settingsActions, top+page); i++ {
@@ -262,20 +277,16 @@ func (m *model) settingsLines(width int) []string {
 			lines = append(lines, m.menuLine(i == s.cursor, tail(safe(dirs[i]), width-2)))
 		}
 	}
-	if s.err != nil {
-		lines = append(lines, clip(safe(s.err.Error()), width))
-	}
 
 	return lines
 }
 
-func (m *model) pickerLines(width int) []string {
+func (m *model) pickerLines(width, page int) []string {
 	p := m.picker
-	lines := []string{m.skin.Muted.Render(tail(safe(p.path), width))}
+	var lines []string
 	if p.input.Focused() {
 		return append(lines, p.input.View())
 	}
-	page := m.dialogPage()
 	top := windowTop(0, p.cursor, page)
 	for i := top; i < min(len(p.dirs)+1, top+page); i++ {
 		label := m.text("picker.use")
@@ -287,13 +298,35 @@ func (m *model) pickerLines(width int) []string {
 				label = safe(filepath.Base(path)) + string(os.PathSeparator)
 			}
 		}
-		lines = append(lines, m.menuLine(i == p.cursor, label))
-	}
-	if p.loading {
-		lines = append(lines, m.text("picker.loading"))
-	}
-	if p.err != nil {
-		lines = append(lines, clip(safe(p.err.Error()), width))
+		lines = append(lines, m.menuLine(i == p.cursor, fit(label, width-2)))
 	}
 	return lines
+}
+
+func (m *model) settingsView() string {
+	width := m.width - 2
+	if p := m.picker; p != nil {
+		label := m.text("detail.path") + ": "
+		head := []string{m.title(m.text("picker.title"), ""), label + middle(safe(p.path), width-ansi.StringWidth(label))}
+		hint := m.text("picker.hint")
+		if p.input.Focused() {
+			hint = m.text("picker.path_hint")
+		}
+		status := ""
+		if p.loading {
+			status = m.text("picker.loading")
+		}
+		if p.err != nil {
+			status = m.text("picker.failed", safe(p.err.Error()))
+		}
+		foot := m.dialogFooter(status, m.keys(hint))
+		return m.frame(head, m.pickerLines(width, m.height-len(foot)-4), foot)
+	}
+	head := []string{m.title(m.text("settings.title"), "")}
+	status := ""
+	if m.settings.err != nil {
+		status = m.text("settings.failed", safe(m.settings.err.Error()))
+	}
+	foot := m.dialogFooter(status, m.keys(m.text("settings.directory_keys")))
+	return m.frame(head, m.settingsLines(width, m.height-len(foot)-3), foot)
 }

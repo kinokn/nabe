@@ -10,7 +10,16 @@ import (
 
 	"nabe/internal/media"
 	"nabe/internal/workspace"
+
+	"github.com/charmbracelet/x/ansi"
 )
+
+func codecName(codec string) string {
+	if strings.EqualFold(codec, "h264") {
+		return "H.264"
+	}
+	return strings.ToUpper(codec)
+}
 
 func frameRate(value string) float64 {
 	n, d, fraction := strings.Cut(value, "/")
@@ -52,19 +61,23 @@ func (m *model) detailLines(width int) []string {
 		return nil
 	}
 	if n.path == "" {
-		if m.width < 65 {
-			stats, _ := m.stats(false)
-			return wrap(stats, width)
-		}
-		return wrap(m.text("help.select"), width)
+		return strings.Split(ansi.Wrap(m.text("help.select"), width, ""), "\n")
 	}
 	var lines []string
+	section := func(key string) {
+		lines = append(lines, "", m.skin.Secondary.Bold(true).Render(m.text(key)))
+	}
 	add := func(s string) { lines = append(lines, wrap(safe(s), width)...) }
 	if n.group {
 		add(n.name + " · " + m.text("detail.group"))
 		for _, c := range n.children {
 			if m.showAll || c.matched {
-				add(m.fileLabel(c) + " · " + FormatSize(m.files[c.fileKey].Stamp.Size))
+				file := m.files[c.fileKey]
+				label := m.fileLabel(c) + " · " + FormatSize(file.Stamp.Size)
+				if status := m.fileStatus(file); status != "" {
+					label += " · " + status
+				}
+				add(label)
 			}
 		}
 		return lines
@@ -79,7 +92,7 @@ func (m *model) detailLines(width int) []string {
 	}
 	f := m.files[n.fileKey]
 	add(filepath.Base(f.Path))
-	if !f.Confirmed {
+	if !f.Confirmed || f.Stamp.Identity == "" {
 		add(m.text("detail.unconfirmed_hint"))
 	}
 	if state := m.matches[f.Path]; state != workspace.Matched {
@@ -90,7 +103,7 @@ func (m *model) detailLines(width int) []string {
 		v := f.Media.Video()
 		var parts []string
 		if v.Codec != "" {
-			parts = append(parts, strings.ToUpper(v.Codec))
+			parts = append(parts, codecName(v.Codec))
 		}
 		if res := resolution(v); res != "" {
 			parts = append(parts, res)
@@ -101,9 +114,13 @@ func (m *model) detailLines(width int) []string {
 		if len(parts) > 0 {
 			add(strings.Join(parts, " · "))
 		}
-		if d := clock(f.Media.Duration()); d != "" {
-			size += " · " + d
+	}
+	if media.KindOf(f.Path) == media.Video {
+		d := "—"
+		if f.Media != nil && f.Media.Duration() > 0 {
+			d = clock(f.Media.Duration())
 		}
+		size += " · " + d
 	}
 	add(size)
 	modified := time.Unix(0, f.Stamp.MTime).Local().Format("2006-01-02 15:04")
@@ -112,11 +129,14 @@ func (m *model) detailLines(width int) []string {
 		if len(m.links.XML[f.Path]) > 0 {
 			present = "yes"
 		}
-		modified += " · " + m.text("filter.danmaku") + " " + m.text("filter."+present)
+		modified += " · " + m.text("filter.danmaku") + ": " + m.text("filter."+present)
 	}
 	add(modified)
 	if f.ProbeError != "" {
+		add(m.text("probe.failed"))
 		add(f.ProbeError)
+	} else if f.Media == nil && media.KindOf(f.Path) == media.Video && m.matches[f.Path] != workspace.Waiting {
+		add(m.text("probe.pending"))
 	}
 	if link, manual := m.config.Links[f.Path]; manual {
 		switch {
@@ -124,12 +144,12 @@ func (m *model) detailLines(width int) []string {
 			add(m.text("link.replaced"))
 		case link.Target == "":
 			add(m.text("link.detached"))
-		case !link.Matches(m.files[link.Target]):
+		case !link.Matches(m.files[link.Target]) || !m.files[link.Target].Confirmed:
 			add(m.text("link.missing"))
 			add(link.Target)
 		}
 	}
-	for _, section := range []struct {
+	for _, related := range []struct {
 		title string
 		paths []string
 	}{
@@ -137,28 +157,36 @@ func (m *model) detailLines(width int) []string {
 		{"detail.inputs", m.links.Inputs[f.Path]},
 		{"detail.videos", m.links.Videos[f.Path]},
 	} {
-		if len(section.paths) == 0 {
+		if len(related.paths) == 0 {
 			continue
 		}
-		lines = append(lines, m.skin.Accent.Render(m.text(section.title)))
-		for _, path := range section.paths {
+		section(related.title)
+		for _, path := range related.paths {
 			other := m.files[path]
 			from, to := f, other
-			if section.title != "detail.outputs" {
+			if related.title != "detail.outputs" {
 				from, to = other, f
 			}
 			label := filepath.Base(path)
 			if link, ok := m.config.Links.For(to); ok && link.Target == from.Path {
-				label += " *"
+				label += " * " + m.text("link.manual")
 			}
 			if other.Media == nil && media.KindOf(other.Path) == media.Video {
-				label += " · " + m.probeLabel(other)
+				state := "probe.pending"
+				if other.ProbeError != "" {
+					state = "probe.failed"
+				}
+				label += " · " + m.text(state)
 			}
 			if !other.Confirmed {
 				label += " · " + m.text("detail.unconfirmed")
 			}
+			remote := filepath.Dir(f.Path) != filepath.Dir(path)
+			if remote {
+				label += " ↗"
+			}
 			add(label)
-			if filepath.Dir(f.Path) != filepath.Dir(path) {
+			if remote {
 				add(filepath.Dir(path))
 			}
 			if media.KindOf(f.Path) == media.Video {
@@ -169,7 +197,11 @@ func (m *model) detailLines(width int) []string {
 		}
 	}
 	if info := f.Media; info != nil {
+		section("detail.media")
 		description := containerLabel(info.Format.Name)
+		if description == "" {
+			description = "—"
+		}
 		if bps, err := strconv.ParseFloat(info.Format.Bitrate, 64); err == nil && bps > 0 {
 			description += fmt.Sprintf(" · %.0f kb/s", bps/1000)
 		}
@@ -178,7 +210,7 @@ func (m *model) detailLines(width int) []string {
 			if stream.Type != "audio" {
 				continue
 			}
-			audio := m.text("detail.audio") + " · " + stream.Codec
+			audio := m.text("detail.audio") + " · " + strings.ToUpper(stream.Codec)
 			if stream.Channels > 0 {
 				audio += fmt.Sprintf(" · %d ch", stream.Channels)
 			}
@@ -188,6 +220,7 @@ func (m *model) detailLines(width int) []string {
 			add(audio)
 		}
 	}
+	section("detail.path")
 	add(f.Path)
 	return lines
 }
@@ -211,14 +244,7 @@ func differences(from, to media.File) []string {
 		}
 	}
 	if from.Media != nil && to.Media != nil {
-		a, b := from.Media.Video(), to.Media.Video()
-		diff(strings.ToUpper(a.Codec), strings.ToUpper(b.Codec))
-		diff(resolution(a), resolution(b))
-		if x, y := frameRate(a.FPS), frameRate(b.FPS); x > 0 && y > 0 {
-			diff(fmt.Sprintf("%.5g fps", x), fmt.Sprintf("%.5g fps", y))
-		}
-		diff(clock(from.Media.Duration()), clock(to.Media.Duration()))
-		diff(containerLabel(from.Media.Format.Name), containerLabel(to.Media.Format.Name))
+		diff(codecName(from.Media.Video().Codec), codecName(to.Media.Video().Codec))
 	}
 	if from.Stamp.Size != to.Stamp.Size {
 		a, b := FormatSize(from.Stamp.Size), FormatSize(to.Stamp.Size)
@@ -226,6 +252,15 @@ func differences(from, to media.File) []string {
 			a, b = fmt.Sprintf("%d B", from.Stamp.Size), fmt.Sprintf("%d B", to.Stamp.Size)
 		}
 		diff(a, b)
+	}
+	if from.Media != nil && to.Media != nil {
+		a, b := from.Media.Video(), to.Media.Video()
+		diff(resolution(a), resolution(b))
+		if x, y := frameRate(a.FPS), frameRate(b.FPS); x > 0 && y > 0 {
+			diff(fmt.Sprintf("%.5g fps", x), fmt.Sprintf("%.5g fps", y))
+		}
+		diff(clock(from.Media.Duration()), clock(to.Media.Duration()))
+		diff(containerLabel(from.Media.Format.Name), containerLabel(to.Media.Format.Name))
 	}
 	return result
 }

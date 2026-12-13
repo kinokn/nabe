@@ -96,7 +96,7 @@ func TestFilterEditingAndHiddenFiles(t *testing.T) {
 	if !slices.Contains(m.config.Filter.Extensions, ".xml") {
 		t.Fatal("XML disabled by default")
 	}
-	m.press("space", "f", "space")
+	m.press("space", "f", "enter", "space", "enter")
 	if !strings.Contains(m.View(), "1/2") || !strings.Contains(m.View(), "a.flv") || len(m.selected) != 2 {
 		t.Fatal(m.View())
 	}
@@ -117,10 +117,10 @@ func TestFilterEditingAndHiddenFiles(t *testing.T) {
 		t.Fatal(m.View())
 	}
 	m.press("esc", "v", "f", "ctrl+r", "down", "down", "enter", "[")
-	if !strings.Contains(m.View(), "invalid glob") {
+	if !strings.Contains(m.View(), "Invalid") || !strings.Contains(m.View(), "EP*,*.xml") {
 		t.Fatal(m.View())
 	}
-	m.press("esc", "down", "space", "down", "enter", "..1", "enter", "down", "enter", "7d", "enter", "down", "enter", "1280..", "enter", "down", "enter", "..1080", "enter", "down", "enter", "..90", "enter", "down", "right", "down", "right", "s")
+	m.press("esc", "down", "enter", "space", "enter", "down", "enter", "..1", "enter", "down", "enter", "7d", "enter", "down", "enter", "1280..", "enter", "down", "enter", "..1080", "enter", "down", "enter", "..90", "enter", "down", "right", "down", "right", "s")
 	saved, err := config.Load(base, filepath.Join(base, "nabe.toml"))
 	if err != nil || saved.Filter.Output != "yes" || saved.Filter.Danmaku != "yes" || saved.Filter.Modified != "7d" || saved.Filter.Size != "..1" || saved.Filter.Height != "..1080" || saved.Filter.Width != "1280.." || saved.Filter.Duration != "..90" || !slices.Equal(saved.Filter.Codec, []string{"h264"}) || len(saved.Filter.Extensions) != 0 {
 		t.Fatalf("saved %+v, %v\n%s", saved.Filter, err, m.View())
@@ -150,7 +150,7 @@ func TestGroupsReferencesAndDetails(t *testing.T) {
 	}
 	m.selectPath(group.path)
 	m.press("left", "space", "right")
-	if stats, _ := m.stats(false); len(m.selected) != 5 || !strings.Contains(stats, "5 selected · 15 B") {
+	if stats, _ := m.stats(); len(m.selected) != 5 || !strings.Contains(stats, "5 selected · 15 B") {
 		t.Fatal(m.View())
 	}
 	if !m.selectPath(group.path + "\x00" + remote) {
@@ -165,27 +165,30 @@ func TestGroupsReferencesAndDetails(t *testing.T) {
 		f.Media = &media.Info{Streams: []media.Stream{{Type: "video", Codec: codec, Width: 1920, Height: 1080, FPS: "60/1"}}}
 		m.files[path] = f
 	}
-	if !strings.Contains(m.View(), "Potential inputs") {
+	if !strings.Contains(m.View(), "Potential sources") {
 		t.Fatal(m.View())
 	}
 	m.selectPath(src)
 	details := strings.Join(m.detailLines(200), "\n")
-	if strings.Count(details, "1920×1080") != 1 || !strings.Contains(details, "HEVC → H264") || !strings.Contains(details, "a.av1 (1).mp4") || !strings.Contains(details, archive) || !strings.Contains(details, "Danmaku Yes") {
+	if strings.Count(details, "1920×1080") != 1 || !strings.Contains(details, "HEVC → H.264") || !strings.Contains(details, "a.av1 (1).mp4") || !strings.Contains(details, archive) || !strings.Contains(details, "Danmaku: Yes") {
 		t.Fatal(details)
 	}
 	for _, lang := range []string{"zh", "en"} {
 		m.setLanguage(lang)
-		for _, w := range []int{24, 40, 85, 86, 110} {
-			m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
-			for _, key := range []string{"tab", "tab", "f", "esc", "a", "esc", "?", "esc"} {
+		for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 20}, {Width: 80, Height: 24}, {Width: 95, Height: 20}, {Width: 96, Height: 20}, {Width: 100, Height: 28}, {Width: 120, Height: 35}} {
+			m.Update(size)
+			if strings.Contains(m.View(), "│") != (size.Width >= 96) {
+				t.Fatal(m.View())
+			}
+			for _, key := range []string{"tab", "tab", "f", "enter", "end", "esc", "tab", "esc", "esc", "a", "tab", "esc", "esc", "?", "esc"} {
 				m.press(key)
 				lines := strings.Split(m.View(), "\n")
-				if len(lines) != 20 {
+				if len(lines) != size.Height {
 					t.Fatalf("height %d: %s", len(lines), m.View())
 				}
 				for _, line := range lines {
-					if ansi.StringWidth(line) > w {
-						t.Fatalf("width %d: %q", w, line)
+					if ansi.StringWidth(line) != size.Width {
+						t.Fatalf("width %d: %q", size.Width, line)
 					}
 				}
 			}
@@ -222,7 +225,13 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	if !slices.Equal(m.links.Videos[xml], []string{b}) || m.current().parent.name != "b" {
 		t.Fatal(m.View())
 	}
+	m.selectPath(archive)
+	m.press("left")
+	m.selectPath(xml)
 	m.press("a", "/", "hidden", "enter", "enter")
+	if n := m.current(); n.fileKey != xml || n.path == xml || !n.parent.group {
+		t.Fatal("did not reveal the cross-directory reference", m.View())
+	}
 	saved, err := config.Load(base, filepath.Join(base, "nabe.toml"))
 	if err != nil || saved.Links[xml].Target != remote || saved.Links[out].Target != b {
 		t.Fatalf("%+v %v", saved.Links, err)
@@ -292,7 +301,7 @@ func TestRejectedFilterSaveKeepsLiveSelection(t *testing.T) {
 	m := workspaceModel(t, base, "working_dirs=['work']")
 	m.Init()
 	m.finishScan(t, root)
-	m.press("space", "f", "space")
+	m.press("space", "f", "enter", "space", "enter")
 	writeFixture(t, filepath.Join(base, "nabe.toml"), "# external edit")
 	m.press("s")
 	if m.editor == nil || len(m.selected) != 1 || !strings.Contains(m.View(), "reload or restart") {
@@ -414,8 +423,9 @@ func TestMultiSelectRequiresExplicitAny(t *testing.T) {
 	m.Init()
 	m.finishScan(t, dir)
 	m.press("f", "ctrl+r")
-	for _, item := range []string{".xml", "h264"} {
-		if view := m.View(); !strings.Contains(view, "Any › "+item) || !strings.Contains(view, "2/2") {
+	for _, item := range []string{".xml", "H.264"} {
+		m.press("enter")
+		if view := m.View(); !strings.Contains(view, "Any (all)") || !strings.Contains(view, item) || !strings.Contains(view, "2/2") {
 			t.Fatal(view)
 		}
 		m.press("space", "space")
@@ -426,7 +436,7 @@ func TestMultiSelectRequiresExplicitAny(t *testing.T) {
 		if !strings.Contains(m.View(), "2/2") {
 			t.Fatal(m.View())
 		}
-		m.press("down", "down", "down")
+		m.press("enter", "down", "down", "down")
 	}
 }
 
@@ -441,10 +451,10 @@ func TestNarrowWorkspaceKeepsFilenameAndActions(t *testing.T) {
 	m.press("v", "end")
 	for _, lang := range []string{"zh", "en"} {
 		m.setLanguage(lang)
-		for _, w := range []int{24, 40, 60, 85, 86} {
+		for _, w := range []int{40, 60, 80, 96} {
 			m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
 			view := m.View()
-			if !strings.Contains(view, "7集.mkv") || !strings.Contains(view, "Tab") || !strings.Contains(view, "q") || w <= 40 && !strings.Contains(view, "+2") {
+			if !strings.Contains(view, "7集.mkv") || !strings.Contains(view, "Tab") || !strings.Contains(view, "?") {
 				t.Fatal(view)
 			}
 			m.press("f")
@@ -457,5 +467,92 @@ func TestNarrowWorkspaceKeepsFilenameAndActions(t *testing.T) {
 				m.press(key)
 			}
 		}
+	}
+}
+
+func TestFocusAndDraftAcrossResize(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "clips")
+	video := filepath.Join(root, "节目👩‍💻é.flv")
+	writeFixture(t, video, "video")
+	writeFixture(t, filepath.Join(root, "节目👩‍💻é.xml"), "xml")
+	m := workspaceModel(t, base, "working_dirs=['clips']")
+	m.Init()
+	m.finishScan(t, root)
+	m.selectPath(video)
+	m.press("space", "enter", "space", "a", "x")
+	if !m.details || len(m.selected) != 1 || m.linking != nil {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.press("end", "esc")
+	if m.current().fileKey != video || m.details || !strings.Contains(m.View(), "节目👩‍💻é.flv") {
+		t.Fatal(m.View())
+	}
+
+	m.press("f", "enter", "space", "esc", "down", "enter", "s", "q", "?", "v")
+	if m.help || m.editor.input.Value() != "sq?v" || !slices.Contains(m.editor.draft.Extensions, ".xml") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.WindowSizeMsg{Width: 39, Height: 11})
+	m.press("enter", "space")
+	if !m.editor.input.Focused() || m.editor.input.Value() != "sq?v" || !strings.Contains(m.View(), "40×12") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	if !strings.Contains(m.View(), "sq?v") || !strings.Contains(m.View(), "0/2") {
+		t.Fatal(m.View())
+	}
+	m.press("esc", "down", "down", "t", "prores", "enter", "tab", "space", "enter")
+	if !m.editor.preview || !strings.Contains(m.View(), "1/2") || !strings.Contains(m.View(), "PRORES") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	if strings.Contains(m.View(), "Extension") || !strings.Contains(m.View(), "clips/节目👩‍💻é.xml") {
+		t.Fatal(m.View())
+	}
+	m.press("esc", "s")
+	if !slices.Equal(m.config.Filter.Codec, []string{"prores"}) || len(m.selected) != 0 {
+		t.Fatal(m.View())
+	}
+}
+
+func TestSmallFilterSummaryAndPreviewScroll(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "clips")
+	for _, letter := range "abcdefghijklmnop" {
+		writeFixture(t, filepath.Join(root, string(letter)+".xml"), "file")
+	}
+	m := workspaceModel(t, base, "working_dirs=['clips']\n[filter]\ninclude=['*.xml']\nexclude=['unused*']\ncodec=['hevc']\nsize='0..100'\nwidth='800..'\nheight='400..'\nduration='..3600'\noutput='yes'\ndanmaku='no'")
+	m.Init()
+	m.finishScan(t, root)
+	for _, lang := range []string{"en", "zh"} {
+		m.setLanguage(lang)
+		m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+		if !strings.Contains(m.View(), "+") || !strings.Contains(m.View(), "16/16") {
+			t.Fatal(m.View())
+		}
+		m.press("f", "tab", "end")
+		if !strings.Contains(m.View(), "p.xml") || !strings.Contains(m.View(), "Esc") {
+			t.Fatal(m.View())
+		}
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+		if !strings.Contains(m.View(), "a.xml") || !strings.Contains(m.View(), "p.xml") {
+			t.Fatal(m.View())
+		}
+		m.press("esc", "esc")
+	}
+}
+
+func TestPickerStaysOpenAfterFailedSave(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "clips")
+	writeFixture(t, filepath.Join(root, "a.xml"), "x")
+	m := workspaceModel(t, base, "")
+	m.Update(m.browseTo(root)())
+	writeFixture(t, filepath.Join(base, "nabe.toml"), "# external edit")
+	m.press("enter")
+	if m.picker == nil || m.picker.path != root || !strings.Contains(m.View(), "Save failed") || len(m.config.WorkingDirs) != 0 {
+		t.Fatal(m.View())
 	}
 }

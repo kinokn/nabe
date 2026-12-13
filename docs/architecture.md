@@ -5,7 +5,7 @@
 | 要修改的行为 | 从这里开始 |
 | --- | --- |
 | 命令行、运行目录、配置 | `cmd/nabe/main.go`、`config/layout.go`、`config/config.go` |
-| 按键、树与详情 | `tui/model.go` 分发消息，`tree.go` 组织分组、勾选和可见行，`view.go` 和 `detail.go` 渲染。文字和配色在 `i18n/`、`theme/` |
+| 按键、树与详情 | `tui/model.go` 分发消息，`tree.go` 组织分组、勾选和可见行。`view.go` 负责页面排版，`workspace.go`、`detail.go` 和 `filter_view.go` 渲染工作区、详情和筛选。文字和配色在 `i18n/`、`theme/` |
 | 规则与关联 | `workspace/filter.go`、`workspace/links.go`，交互入口在 `tui/` 下同名文件 |
 | 目录选择与保存 | `tui/settings.go` 编辑草稿，`config/save.go` 保存，`tui/scans.go` 同步工作区 |
 | 找工具、装工具 | `deps/check.go`、`deps/install.go`。命令行和向导分别在 `cmd/nabe/dependencies.go`、`tui/setup.go` |

@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -140,7 +139,7 @@ func (m *model) editSetupPath(index int) tea.Cmd {
 	s.input = textinput.New()
 	s.input.Prompt = "> "
 	s.input.CharLimit = 4096
-	s.input.Width = max(1, min(m.width, 112)-12)
+	resizeInput(&s.input, m.width-2)
 	s.input.PromptStyle, s.input.TextStyle = m.skin.Accent, m.skin.Secondary
 	if index < len(s.paths) {
 		s.input.SetValue(s.paths[index])
@@ -245,7 +244,7 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		fallthrough
 	case setupStatus:
-		s.cursor = moveCursor(key, s.cursor, len(m.setupContent(min(m.width, 112)-8)), max(1, m.height-7))
+		s.cursor = moveCursor(key, s.cursor, len(m.setupContent(m.width-2)), max(1, m.height-7))
 	}
 	return nil
 }
@@ -268,8 +267,7 @@ func (m *model) setupContent(width int) []string {
 			if status.Ready {
 				color = m.skin.Colors.Success
 			}
-			left := fmt.Sprintf("%-15s %s", name, safe(status.Version))
-			lines = append(lines, columns(left, tone(m.text("setup."+status.State()), color), min(width, 65)))
+			lines = append(lines, columns(name, tone(m.text("setup."+status.State()), color), min(width, 65)))
 		}
 		lines = append(lines, "")
 		for i, key := range []string{"setup.auto", "setup.paths", "setup.manual", "setup.back"} {
@@ -282,11 +280,11 @@ func (m *model) setupContent(width int) []string {
 			lines = append(lines, m.skin.Muted.Render(m.text("setup.no_paths")))
 		}
 		for i, path := range s.paths {
-			lines = append(lines, item(i, safe(path)))
+			lines = append(lines, item(i, middle(safe(path), width-3)))
 		}
 	case setupEdit:
 		addText(m.text("setup.path_hint"))
-		lines = append(lines, "", s.input.View())
+		lines = append(lines, s.input.View())
 	case setupConfirm:
 		lines = append(lines, m.skin.Secondary.Render(m.text("setup.target")))
 		addText(safe(m.dependencyManager.Bin))
@@ -299,7 +297,8 @@ func (m *model) setupContent(width int) []string {
 	case setupStatus:
 		for _, name := range deps.Names {
 			status := m.dependencies[name]
-			lines = append(lines, m.skin.Accent.Render(name), m.text("setup."+status.State())+"  "+safe(status.Version))
+			lines = append(lines, m.skin.Accent.Render(name))
+			addText(m.text("setup."+status.State()) + "  " + safe(status.Version))
 			if status.Path != "" {
 				addText(safe(status.Path))
 			}
@@ -323,48 +322,36 @@ func (m *model) setupContent(width int) []string {
 	return lines
 }
 
+func (m *model) setupKeys() string {
+	return m.text([...]string{"setup.home_keys", "setup.path_keys", "setup.edit_keys", "setup.confirm_keys", "setup.read_keys", "setup.work_keys"}[m.setup.page])
+}
+
 func (m *model) setupView() string {
-	width := min(m.width, 112)
-	if width < 24 || m.height < 10 {
-		return clip(m.text("ui.nabe_window_too_small"), max(1, width))
-	}
 	s := m.setup
-	pad := min(4, (width-20)/2)
-	body := width - 2*pad
-	draw := func(line string) string {
-		return m.skin.Body.Render(strings.Repeat(" ", pad) + fit(line, body) + strings.Repeat(" ", m.width-width+pad))
-	}
-	subtitle := [...]string{"setup.overview", "setup.paths_title", "setup.edit_title", "setup.confirm_title", "setup.status_title", "setup.work_title"}[s.page]
-	hint := [...]string{"setup.home_keys", "setup.path_keys", "setup.edit_keys", "setup.confirm_keys", "setup.read_keys", "setup.work_keys"}[s.page]
-	var notes []string
+	width := m.width - 2
+	title := [...]string{"setup.title", "setup.paths_title", "setup.edit_title", "setup.confirm_title", "setup.status_title", "setup.work_title"}[s.page]
+	head := []string{m.title(m.text(title), "")}
+	foot := m.keys(m.setupKeys())
 	if s.message != "" {
-		notes = wrap(s.message, body)
-		notes = notes[:min(len(notes), 3)]
-	}
-	lines := []string{draw(""), draw(m.skin.Accent.Render(m.text("setup.title"))),
-		draw(m.skin.Secondary.Render(m.text(subtitle))), draw("")}
-	content := m.setupContent(body)
-	visible := max(1, m.height-len(lines)-len(notes)-3)
-	start := 0
-	if s.page == setupStatus || s.page == setupConfirm {
-		start = min(s.cursor, max(0, len(content)-visible))
-	}
-	if s.page == setupHome && visible < len(content) {
-		start = max(0, s.cursor+5-visible)
-	}
-	if s.page == setupPaths && len(s.paths) > 0 {
-		start = max(0, s.cursor+3-visible)
-	}
-	for i := 0; i < visible; i++ {
-		line := ""
-		if start+i < len(content) {
-			line = content[start+i]
+		notes := wrap(s.message, width)
+		if len(notes) > 3 {
+			notes = []string{middle(s.message, width)}
 		}
-		lines = append(lines, draw(line))
+		for i, note := range notes {
+			notes[i] = tone(note, m.skin.Colors.Warning)
+		}
+		foot = append(notes, foot...)
 	}
-	for _, note := range notes {
-		lines = append(lines, draw(tone(note, m.skin.Colors.Warning)))
+	content := m.setupContent(width)
+	visible := m.height - len(foot) - 3
+	start := 0
+	switch s.page {
+	case setupStatus, setupConfirm:
+		start = min(s.cursor, max(0, len(content)-visible))
+	case setupHome:
+		start = windowTop(0, len(content)-4+s.cursor, visible)
+	case setupPaths:
+		start = windowTop(0, len(content)-len(s.paths)+s.cursor, visible)
 	}
-	lines = append(lines, draw(""), draw(m.skin.Secondary.Render(m.text(hint))))
-	return strings.Join(lines, "\n")
+	return m.frame(head, content[start:], foot)
 }

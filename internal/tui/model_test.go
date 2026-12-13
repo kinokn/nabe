@@ -63,7 +63,7 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	}
 	m.key(tea.KeyMsg{Type: tea.KeyPgDown})
 	picker := m.picker
-	if picker.cursor < 2 || !strings.Contains(strings.Join(m.pickerLines(80), "\n"), "› "+filepath.Base(picker.dirs[picker.cursor-1])) {
+	if picker.cursor < 2 || !strings.Contains(strings.Join(m.pickerLines(80, m.dialogPage()), "\n"), "› "+filepath.Base(picker.dirs[picker.cursor-1])) {
 		t.Fatal("page down did not bring the selected folder into view")
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
