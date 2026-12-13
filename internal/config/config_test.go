@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nabe/internal/export"
+	"nabe/internal/filesystem"
 	"nabe/internal/media"
 )
 
@@ -117,6 +118,15 @@ func TestSaveConfiguration(t *testing.T) {
 	next.Export.Codec = media.HEVC
 	next.Export.Name = "{filename}.{codec}.mp4"
 	next.Export.AddToWorkspace = false
+	lock, err := filesystem.LockBatch(Layout(base).Temp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Save(before, next)
+	lock.Close()
+	if err == nil || !strings.Contains(err.Error(), "batch lock") {
+		t.Fatalf("changed working directories during a batch: %v", err)
+	}
 	saved, err := Save(before, next)
 	if err != nil {
 		t.Fatal(err)

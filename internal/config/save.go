@@ -19,6 +19,13 @@ func Save(before, next Settings) (Settings, error) {
 	if path == "" {
 		return Settings{}, errors.New("load the configuration before saving")
 	}
+	if !slices.Equal(before.WorkingDirs, next.WorkingDirs) {
+		lock, err := filesystem.LockBatch(Layout(before.Base).Temp())
+		if err != nil {
+			return Settings{}, err
+		}
+		defer lock.Close()
+	}
 	encoded, err := toml.Marshal(next)
 	if err != nil {
 		return Settings{}, err
@@ -42,6 +49,12 @@ func Save(before, next Settings) (Settings, error) {
 	if err != nil {
 		return Settings{}, errors.Join(conflict, err)
 	}
+	// An identical replacement before Save is fine. Once we read permissions
+	// and content, the same file must remain in place through staging.
+	stamp, err := filesystem.Fingerprint(path, info)
+	if err != nil {
+		return Settings{}, errors.Join(conflict, err)
+	}
 	current, err := os.ReadFile(path)
 	if err != nil {
 		return Settings{}, errors.Join(conflict, err)
@@ -49,7 +62,7 @@ func Save(before, next Settings) (Settings, error) {
 	if sha256.Sum256(current) != before.version {
 		return Settings{}, conflict
 	}
-	if err := filesystem.ReplaceFile(path, encoded, info.Mode()); err != nil {
+	if err := filesystem.ReplaceFile(path, encoded, info.Mode(), &stamp); err != nil {
 		return Settings{}, err
 	}
 	saved.path, saved.version = path, sha256.Sum256(encoded)

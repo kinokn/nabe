@@ -54,8 +54,8 @@ func ReadStamp(path string) (Stamp, error) {
 }
 
 // ReplaceFile publishes a complete configuration in a single rename. The
-// caller owns overwrite authorization (content check or exclusive batch lock).
-func ReplaceFile(path string, data []byte, mode fs.FileMode) error {
+// caller supplies the version it read, or nil for a batch-locked tool file.
+func ReplaceFile(path string, data []byte, mode fs.FileMode, expected *Stamp) error {
 	if err := CheckPath(path); err != nil {
 		return err
 	}
@@ -67,6 +67,15 @@ func ReplaceFile(path string, data []byte, mode fs.FileMode) error {
 	_, writeErr := file.Write(data)
 	if err := errors.Join(writeErr, file.Chmod(mode.Perm()), file.Sync(), file.Close()); err != nil {
 		return err
+	}
+	if expected != nil {
+		current, err := ReadStamp(path)
+		if err != nil {
+			return err
+		}
+		if current != *expected {
+			return fmt.Errorf("reload or restart: configuration changed while saving: %s", path)
+		}
 	}
 	return os.Rename(file.Name(), path)
 }

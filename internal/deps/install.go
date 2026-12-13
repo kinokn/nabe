@@ -131,7 +131,7 @@ func (m Manager) Install(ctx context.Context, assets []Asset, progress func(Prog
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := filesystem.ReplaceFile(m.activePath(), data, 0600); err != nil {
+	if err := filesystem.ReplaceFile(m.activePath(), data, 0600, nil); err != nil {
 		return err
 	}
 	published = true

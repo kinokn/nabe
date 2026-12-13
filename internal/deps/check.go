@@ -82,7 +82,7 @@ func (m Manager) SavePaths(paths []string) error {
 		return err
 	}
 	defer lock.Close()
-	return filesystem.ReplaceFile(m.SearchFile, data, 0600)
+	return filesystem.ReplaceFile(m.SearchFile, data, 0600, nil)
 }
 
 func executable(name string) string {
