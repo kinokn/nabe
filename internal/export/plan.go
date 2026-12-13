@@ -309,6 +309,9 @@ func chooseXML(before, now Workspace, video string, explicit *Selection) (Select
 	}
 	for _, w := range []Workspace{before, now} {
 		file := w.files[choice.Path]
+		if file.Stamp.Identity == w.files[video].Stamp.Identity {
+			return Selection{}, fmt.Errorf("danmaku XML aliases its video: %s", choice.Path)
+		}
 		if !slices.Contains(w.links.XML[video], choice.Path) || !file.Confirmed || file.Stamp != choice.Stamp || file.Stamp.Identity == "" {
 			return Selection{}, fmt.Errorf("unconfirmed or changed danmaku XML: %s", choice.Path)
 		}

@@ -32,5 +32,7 @@ func NewWorkspace(directories []string, entries []media.File, settings Settings,
 			files[file.Path] = file
 		}
 	}
-	return Workspace{files: files, directories: slices.Clone(directories), links: workspace.Associate(files, overrides, settings.Filename)}
+	links := workspace.Automatic(files, settings.Filename)
+	links.Apply(files, overrides)
+	return Workspace{files: files, directories: slices.Clone(directories), links: links}
 }

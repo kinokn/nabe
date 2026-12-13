@@ -150,7 +150,7 @@ func TestGroupsReferencesAndDetails(t *testing.T) {
 	}
 	m.selectPath(group.path)
 	m.press("left", "space", "right")
-	if len(m.selected) != 5 || !strings.Contains(m.stats(false), "5 selected · 15 B") {
+	if stats, _ := m.stats(false); len(m.selected) != 5 || !strings.Contains(stats, "5 selected · 15 B") {
 		t.Fatal(m.View())
 	}
 	if !m.selectPath(group.path + "\x00" + remote) {
@@ -224,7 +224,7 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	}
 	m.press("a", "/", "hidden", "enter", "enter")
 	saved, err := config.Load(base, filepath.Join(base, "nabe.toml"))
-	if err != nil || saved.Links[xml] != remote || saved.Links[out] != b {
+	if err != nil || saved.Links[xml].Target != remote || saved.Links[out].Target != b {
 		t.Fatalf("%+v %v", saved.Links, err)
 	}
 	restarted := newModel()
@@ -236,7 +236,7 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	}
 	restarted.selectPath(xml)
 	restarted.press("a", "u")
-	if len(restarted.links.Videos[xml]) != 0 || restarted.config.Links[xml] != "" {
+	if len(restarted.links.Videos[xml]) != 0 || restarted.config.Links[xml].Target != "" {
 		t.Fatal("unlink fell back to automatic XML")
 	}
 	restarted.press("a", "r")
@@ -258,6 +258,9 @@ func TestProbeFilterStatesDuringScan(t *testing.T) {
 	m := workspaceModel(t, base, "working_dirs=['work']\n[filter]\ncodec=['hevc']")
 	m.Init()
 	m.finishScan(t, root)
+	if !strings.Contains(m.View(), "Waiting for probe 1 · Unknown 0") {
+		t.Fatal(m.View())
+	}
 	m.press("v")
 	if !m.selectPath(path) || m.matches[path] != workspace.Waiting {
 		t.Fatal(m.View())
@@ -271,6 +274,14 @@ func TestProbeFilterStatesDuringScan(t *testing.T) {
 	m.finishScan(t, root)
 	if m.matches[path] != workspace.Undetermined || len(m.selected) != 0 || !strings.Contains(m.View(), "broken") {
 		t.Fatal(m.View())
+	}
+	m.press("v", "f")
+	if !strings.Contains(m.View(), "Waiting for probe 0 · Unknown 1") {
+		t.Fatal(m.View())
+	}
+	m.press("ctrl+r")
+	if strings.Contains(m.View(), "Unknown") || !strings.Contains(m.View(), "1/1") {
+		t.Fatal("preview used saved rules", m.View())
 	}
 }
 
@@ -290,5 +301,161 @@ func TestRejectedFilterSaveKeepsLiveSelection(t *testing.T) {
 	m.press("esc")
 	if !m.selectPath(filepath.Join(root, "a.xml")) || m.current().checked != 1 {
 		t.Fatal(m.View())
+	}
+}
+
+func TestManualLinkChecksBothFilesAcrossRefresh(t *testing.T) {
+	base := t.TempDir()
+	root, archive := filepath.Join(base, "clips"), filepath.Join(base, "archive")
+	xml, video := filepath.Join(root, "a.xml"), filepath.Join(archive, "b.mp4")
+	auto := filepath.Join(root, "a.flv")
+	for _, p := range []string{xml, video, auto} {
+		writeFixture(t, p, "old")
+	}
+	m := workspaceModel(t, base, "working_dirs=['clips','archive']")
+	m.Init()
+	m.finishScan(t, root)
+	m.finishScan(t, archive)
+	m.selectPath(xml)
+	m.press("a", "/", "b.mp4", "enter", "enter")
+	refresh := func() {
+		m.press("r")
+		m.finishScan(t, root)
+		m.finishScan(t, archive)
+	}
+	writeFixture(t, xml, "updated XML")
+	writeFixture(t, video, "updated video")
+	refresh()
+	if !slices.Equal(m.links.Videos[xml], []string{video}) {
+		t.Fatal("ordinary writes broke assignment", m.View())
+	}
+	if err := os.Rename(archive, archive+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if m.files[video].Confirmed || m.config.Links[xml].Target != video || m.directories[archive].err == nil {
+		t.Fatal("offline cache was trusted or assignment lost", m.View())
+	}
+	if err := os.Rename(archive+".offline", archive); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if !m.files[video].Confirmed || !slices.Equal(m.links.Videos[xml], []string{video}) {
+		t.Fatal("original did not resume", m.View())
+	}
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if len(m.links.Videos[xml]) != 0 {
+		t.Fatal("missing target fell back to same-name video")
+	}
+	writeFixture(t, video, "replacement")
+	refresh()
+	m.selectPath(xml)
+	if len(m.links.Videos[xml]) != 0 || len(m.links.XML[video]) != 0 || !strings.Contains(m.View(), "Target missing") {
+		t.Fatal("link transferred to a new target", m.View())
+	}
+	m.press("a", "u")
+	if err := os.Rename(xml, xml+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, xml, "replacement")
+	refresh()
+	if !slices.Equal(m.links.Videos[xml], []string{auto}) || !strings.Contains(m.View(), "File replaced") {
+		t.Fatal("replacement inherited the old file's detachment", m.View())
+	}
+}
+
+func TestMovingAnIntermediateEncodeLeavesAutomaticGroupIntact(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "clips")
+	for _, name := range []string{"a.flv", "a.mkv", "a.av1.mp4", "a.av1.xml", "a.av1.av1.mp4", "b.flv", "archive/b.flv", "archive/a.av1.av1.mp4"} {
+		writeFixture(t, filepath.Join(dir, name), name)
+	}
+	m := workspaceModel(t, base, "working_dirs=['clips']")
+	m.Init()
+	m.finishScan(t, dir)
+	mid := filepath.Join(dir, "a.av1.mp4")
+	last := filepath.Join(dir, "a.av1.av1.mp4")
+	xml := filepath.Join(dir, "a.av1.xml")
+	m.selectPath(mid)
+	if len(m.links.Inputs[mid]) != 2 || m.current().parent.name != "a" {
+		t.Fatal(m.View())
+	}
+	ref := m.current().parent.path + "\x00" + filepath.Join(dir, "archive/a.av1.av1.mp4")
+	m.press("a", "/", "clips/b.flv", "enter", "enter")
+	if m.current().parent.name != "b" || !slices.Equal(m.links.Inputs[mid], []string{filepath.Join(dir, "b.flv")}) {
+		t.Fatal(m.View())
+	}
+	for _, keys := range [][]string{nil, {"a", "u"}, {"a", "/", "archive/b.flv", "enter", "enter"}, {"a", "r"}} {
+		m.selectPath(mid)
+		m.press(keys...)
+		for _, path := range []string{xml, last, ref} {
+			if !m.selectPath(path) || m.current().parent.name != "a" {
+				t.Fatal("unrelated row moved", m.View())
+			}
+		}
+		if !slices.Equal(m.links.Inputs[last], []string{mid}) || !slices.Equal(m.links.Videos[xml], []string{mid}) {
+			t.Fatal("downstream links changed")
+		}
+	}
+	if len(m.links.Inputs[mid]) != 2 {
+		t.Fatal("automatic candidates not restored")
+	}
+}
+
+func TestMultiSelectRequiresExplicitAny(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "clips")
+	writeFixture(t, filepath.Join(dir, "a.xml"), "x")
+	writeFixture(t, filepath.Join(dir, "a.mp4"), "v")
+	m := workspaceModel(t, base, "working_dirs=['clips']")
+	m.Init()
+	m.finishScan(t, dir)
+	m.press("f", "ctrl+r")
+	for _, item := range []string{".xml", "h264"} {
+		if view := m.View(); !strings.Contains(view, "Any › "+item) || !strings.Contains(view, "2/2") {
+			t.Fatal(view)
+		}
+		m.press("space", "space")
+		if view := m.View(); !strings.Contains(view, "[x] "+item) || !strings.Contains(view, "1/2") || !strings.Contains(view, "Del for Any") {
+			t.Fatal(view)
+		}
+		m.press("del")
+		if !strings.Contains(m.View(), "2/2") {
+			t.Fatal(m.View())
+		}
+		m.press("down", "down", "down")
+	}
+}
+
+func TestNarrowWorkspaceKeepsFilenameAndActions(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "clips")
+	path := filepath.Join(root, "很长的节目名字第一季特别篇第07集.mkv")
+	writeFixture(t, path, "v")
+	m := workspaceModel(t, base, "working_dirs=['clips']\n[filter]\ninclude=['很长的节目名字第一季特别篇*']\ncodec=['hevc']\nheight='720..'")
+	m.Init()
+	m.finishScan(t, root)
+	m.press("v", "end")
+	for _, lang := range []string{"zh", "en"} {
+		m.setLanguage(lang)
+		for _, w := range []int{24, 40, 60, 85, 86} {
+			m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+			view := m.View()
+			if !strings.Contains(view, "7集.mkv") || !strings.Contains(view, "Tab") || !strings.Contains(view, "q") || w <= 40 && !strings.Contains(view, "+2") {
+				t.Fatal(view)
+			}
+			m.press("f")
+			for _, key := range []string{"enter", "esc", "esc", "a", "esc"} {
+				lines := strings.Split(m.View(), "\n")
+				hints := strings.Join(lines[len(lines)-2:], " ")
+				if len(lines) != 20 || strings.Contains(hints, "…") || m.editor != nil && !strings.Contains(hints, "Esc") {
+					t.Fatal(m.View())
+				}
+				m.press(key)
+			}
+		}
 	}
 }

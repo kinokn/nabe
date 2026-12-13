@@ -13,18 +13,34 @@ import (
 	"nabe/internal/media"
 )
 
-// Overrides maps an XML or output path to its video. An empty target blocks
-// automatic matching even if the old candidate disappears and returns.
-type Overrides map[string]string
+// An empty target detaches this file from automatic matching.
+type Override struct {
+	Identity       string `toml:"identity"`
+	Target         string `toml:"target,omitempty"`
+	TargetIdentity string `toml:"target_identity,omitempty"`
+}
+
+func (link Override) Matches(target media.File) bool {
+	return target.Stamp.Identity != "" && target.Stamp.LinkID() == link.TargetIdentity && media.KindOf(target.Path) == media.Video
+}
+
+type Overrides map[string]Override
 
 func (o Overrides) Validate() error {
-	for path, target := range o {
+	for path, link := range o {
+		target := link.Target
 		if filesystem.ValidateAbsolutePath(path) != nil || media.KindOf(path) == "" ||
-			target != "" && (filesystem.ValidateAbsolutePath(target) != nil || media.KindOf(target) != media.Video || path == target) {
+			link.Identity == "" || (target == "") != (link.TargetIdentity == "") ||
+			target != "" && (filesystem.ValidateAbsolutePath(target) != nil || media.KindOf(target) != media.Video || path == target || link.Identity == link.TargetIdentity) {
 			return fmt.Errorf("links: invalid association %q → %q", path, target)
 		}
 	}
 	return nil
+}
+
+func (o Overrides) For(file media.File) (Override, bool) {
+	link, ok := o[file.Path]
+	return link, ok && link.Identity != "" && link.Identity == file.Stamp.LinkID()
 }
 
 type Links struct {
@@ -32,9 +48,9 @@ type Links struct {
 	Videos, XML     map[string][]string
 }
 
-// Associate uses every indexed path. Only direct edges have meaning, including
+// Automatic uses every indexed path. Only direct edges have meaning, including
 // when a naming template produces multiple sources or cycles.
-func Associate(files map[string]media.File, overrides Overrides, filename func(string) (string, error)) Links {
+func Automatic(files map[string]media.File, filename func(string) (string, error)) Links {
 	links := Links{make(map[string][]string), make(map[string][]string), make(map[string][]string), make(map[string][]string)}
 	paths := slices.Sorted(maps.Keys(files))
 	videos, sources := make(map[string][]string), make(map[string][]string)
@@ -50,17 +66,11 @@ func Associate(files map[string]media.File, overrides Overrides, filename func(s
 		}
 	}
 	for _, path := range paths {
-		target, manual := overrides[path]
 		var candidates []string
 		xml := media.KindOf(path) == media.XML
-		switch {
-		case manual:
-			if _, ok := files[target]; ok && media.KindOf(target) == media.Video {
-				candidates = []string{target}
-			}
-		case xml:
+		if xml {
 			candidates = videos[StemKey(path)]
-		default:
+		} else {
 			name := filepath.Base(path)
 			candidates = sources[indexPath(name)]
 			if suffix := numberedSuffix.FindStringIndex(name); suffix != nil {
@@ -70,7 +80,9 @@ func Associate(files map[string]media.File, overrides Overrides, filename func(s
 			}
 		}
 		for _, source := range candidates {
-			if id := files[path].Stamp.Identity; source == path || id != "" && id == files[source].Stamp.Identity {
+			// All same-stem videos count towards XML ambiguity, even if one
+			// aliases the XML. Dropping it would implicitly select another.
+			if id := files[path].Stamp.Identity; !xml && (source == path || id != "" && id == files[source].Stamp.Identity) {
 				continue
 			}
 			if xml {
@@ -83,6 +95,32 @@ func Associate(files map[string]media.File, overrides Overrides, filename func(s
 		}
 	}
 	return links
+}
+
+// Apply changes just the direct edges. A missing or replaced target must
+// not silently redirect the original file to a different same-name video.
+func (links Links) Apply(files map[string]media.File, overrides Overrides) {
+	for path := range overrides {
+		link, ok := overrides.For(files[path])
+		if !ok {
+			continue
+		}
+		forward, reverse := links.Inputs, links.Outputs
+		if media.KindOf(path) == media.XML {
+			forward, reverse = links.Videos, links.XML
+		}
+		for _, src := range forward[path] {
+			reverse[src] = slices.DeleteFunc(reverse[src], func(p string) bool { return p == path })
+		}
+		delete(forward, path)
+		target := files[link.Target]
+		if !link.Matches(target) || target.Stamp.Identity == files[path].Stamp.Identity {
+			continue
+		}
+		forward[path] = []string{link.Target}
+		i, _ := slices.BinarySearch(reverse[link.Target], path)
+		reverse[link.Target] = slices.Insert(reverse[link.Target], i, path)
+	}
 }
 
 func StemKey(path string) string { return indexPath(strings.TrimSuffix(path, filepath.Ext(path))) }

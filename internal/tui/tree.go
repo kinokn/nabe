@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,10 @@ type row struct {
 }
 
 func (m *model) rebuildTree() {
-	m.links = workspace.Associate(m.files, m.config.Links, m.config.Filename)
+	paths := slices.Sorted(maps.Keys(m.files))
+	m.links = workspace.Automatic(m.files, m.config.Filename)
+	natural := automaticGroups(paths, m.links.Inputs)
+	m.links.Apply(m.files, m.config.Links)
 	m.tree = &node{}
 	folders := make(map[string]*node)
 	names := make(map[string]int)
@@ -60,12 +64,13 @@ func (m *model) rebuildTree() {
 			folder(path)
 		}
 	}
-	for anchor, paths := range m.groupFiles() {
+	for id, paths := range m.groupFiles(paths, natural) {
+		anchor := strings.TrimSuffix(id, "\x00")
 		parent := folder(filepath.Dir(anchor))
 		members := slices.Sorted(maps.Keys(paths))
 		if len(members) > 1 {
 			name := strings.TrimSuffix(filepath.Base(anchor), filepath.Ext(anchor))
-			group := &node{path: anchor + "\x00group", name: name, group: true, parent: parent}
+			group := &node{path: id + "\x00group", name: name, group: true, parent: parent}
 			parent.children = append(parent.children, group)
 			if _, known := m.expanded[group.path]; !known {
 				m.expanded[group.path] = true
@@ -120,76 +125,107 @@ func directoryName(path string) string {
 	return filepath.Base(path)
 }
 
-// Group only within each physical directory. Follow one local owner per file,
-// never joining two source groups through an ambiguous output or a reference.
-func (m *model) groupFiles() map[string]map[string]bool {
-	paths := slices.Sorted(maps.Keys(m.files))
-	local := make(map[string]string)
-	stems := make(map[string]string)
+// Flatten the automatic chains before applying overrides. Moving one output
+// must not take along its siblings, XML or subsequent encodes.
+func automaticGroups(paths []string, inputs map[string][]string) map[string]string {
+	local := make(map[string]string, len(paths))
+	stems := make(map[string]string, len(paths))
 	for _, path := range paths {
-		if _, manual := m.config.Links[path]; manual {
-			continue
-		}
 		key := workspace.StemKey(path)
 		if stems[key] == "" || media.KindOf(stems[key]) == media.XML {
 			stems[key] = path
 		}
 	}
 	for _, path := range paths {
-		sources := m.links.Inputs[path]
-		// Automatic XML stays with its own stem even if one of several
-		// same-name videos has been assigned to a different group.
-		if _, manual := m.config.Links[path]; manual && media.KindOf(path) == media.XML {
-			sources = m.links.Videos[path]
-		}
-		for _, src := range sources {
+		var owner string
+		for _, src := range inputs[path] {
 			if filepath.Dir(src) != filepath.Dir(path) {
 				continue
 			}
-			if prev := local[path]; prev != "" && workspace.StemKey(prev) != workspace.StemKey(src) {
-				delete(local, path)
+			if owner != "" && workspace.StemKey(owner) != workspace.StemKey(src) {
+				owner = ""
 				break
 			}
-			local[path] = src
+			owner = src
 		}
-		if _, manual := m.config.Links[path]; !manual && local[path] == "" {
-			local[path] = stems[workspace.StemKey(path)]
+		if owner == "" {
+			owner = stems[workspace.StemKey(path)]
+		}
+		local[path] = owner
+	}
+	return flatten(paths, local)
+}
+
+func (m *model) groupFiles(paths []string, natural map[string]string) map[string]map[string]bool {
+	manual := make(map[string]string)
+	for path := range m.config.Links {
+		if _, ok := m.config.Links.For(m.files[path]); !ok {
+			continue
+		}
+		// A detached file has its own row even if it originally named a group.
+		manual[path] = path
+		owners := m.links.Inputs[path]
+		if media.KindOf(path) == media.XML {
+			owners = m.links.Videos[path]
+		}
+		if len(owners) == 1 && filepath.Dir(path) == filepath.Dir(owners[0]) {
+			manual[path] = owners[0]
 		}
 	}
-	anchors := make(map[string]string)
+	assigned := flatten(slices.Sorted(maps.Keys(manual)), manual)
+	for path, target := range assigned {
+		if manual[target] != "" { // standalone or circular manual assignment
+			assigned[path] = target + "\x00"
+		} else {
+			assigned[path] = natural[target]
+		}
+	}
 	groups := make(map[string]map[string]bool)
 	for _, path := range paths {
-		// Mark the chain as we walk it so even a circular template terminates.
-		var chain []string
-		anchor := path
-		for anchors[anchor] == "" {
-			anchors[anchor] = anchor
-			chain = append(chain, anchor)
-			next := local[anchor]
-			if next == "" || next == anchor {
-				break
-			}
-			anchor = next
-		}
-		anchor = anchors[anchor]
-		for _, p := range chain {
-			anchors[p] = anchor
-		}
+		anchor := cmp.Or(assigned[path], natural[path])
 		if groups[anchor] == nil {
 			groups[anchor] = make(map[string]bool)
 		}
 		groups[anchor][path] = true
 	}
-	for _, path := range paths {
-		for _, targets := range [][]string{m.links.Outputs[path], m.links.XML[path]} {
+	// Keep automatic references with the original group when a source moves.
+	for _, links := range []map[string][]string{m.links.Outputs, m.links.XML} {
+		for path, targets := range links {
 			for _, target := range targets {
-				if filepath.Dir(path) != filepath.Dir(target) {
-					groups[anchors[path]][target] = true
+				if filepath.Dir(path) == filepath.Dir(target) {
+					continue
 				}
+				anchor := natural[path]
+				if manual[target] != "" || groups[anchor] == nil {
+					anchor = cmp.Or(assigned[path], anchor)
+				}
+				groups[anchor][target] = true
 			}
 		}
 	}
 	return groups
+}
+
+// Each path has at most one local owner. Mark it on entry so cycles terminate.
+func flatten(paths []string, local map[string]string) map[string]string {
+	anchors := make(map[string]string, len(paths))
+	var chain []string
+	for _, path := range paths {
+		chain = chain[:0]
+		anchor := path
+		for anchors[anchor] == "" && local[anchor] != "" {
+			anchors[anchor] = anchor
+			chain = append(chain, anchor)
+			anchor = local[anchor]
+		}
+		if known := anchors[anchor]; known != "" {
+			anchor = known
+		}
+		for _, p := range chain {
+			anchors[p] = anchor
+		}
+	}
+	return anchors
 }
 
 func (m *model) applyFilter() {
@@ -263,7 +299,8 @@ func (m *model) toggleSelection() {
 
 func (m *model) treeRows() []row {
 	terms := strings.Fields(strings.ToLower(m.query()))
-	var rows []row
+	clear(m.rows)
+	rows := m.rows[:0]
 	var visit func(*node, int)
 	visit = func(n *node, depth int) {
 		if (n.fileKey != "" || n.group) && !m.showAll && !n.matched {

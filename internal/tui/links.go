@@ -14,10 +14,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+type linkTarget struct {
+	path, identity string
+}
+
 type linkDialog struct {
 	path    string
 	stamp   filesystem.Stamp
-	targets []string
+	targets []linkTarget
 	cursor  int
 	search  textinput.Model
 }
@@ -28,7 +32,7 @@ func (m *model) openLinks() {
 		return
 	}
 	f := m.files[n.fileKey]
-	if !f.Confirmed || !utf8.ValidString(f.Path) {
+	if !f.Confirmed || f.Stamp.Identity == "" || !utf8.ValidString(f.Path) {
 		m.notify("link.unavailable")
 		return
 	}
@@ -46,14 +50,16 @@ func (m *model) findTargets() {
 	d.targets = nil
 	query := strings.ToLower(d.search.Value())
 	for path, f := range m.files {
-		if media.KindOf(path) == media.Video && f.Confirmed && f.Stamp.Identity != d.stamp.Identity && utf8.ValidString(path) && strings.Contains(strings.ToLower(path), query) {
-			d.targets = append(d.targets, path)
+		if media.KindOf(path) == media.Video && f.Confirmed && f.Stamp.Identity != "" && f.Stamp.Identity != d.stamp.Identity && utf8.ValidString(path) && strings.Contains(strings.ToLower(path), query) {
+			d.targets = append(d.targets, linkTarget{path, f.Stamp.LinkID()})
 		}
 	}
-	slices.Sort(d.targets)
+	slices.SortFunc(d.targets, func(a, b linkTarget) int { return strings.Compare(a.path, b.path) })
 	d.cursor = 0
-	if i := slices.Index(d.targets, m.config.Links[d.path]); i >= 0 {
-		d.cursor = i
+	if link, ok := m.config.Links.For(m.files[d.path]); ok {
+		if i := slices.Index(d.targets, linkTarget{link.Target, link.TargetIdentity}); i >= 0 {
+			d.cursor = i
+		}
 	}
 }
 
@@ -99,13 +105,13 @@ func (m *model) linkKey(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			target := d.targets[d.cursor]
-			if !m.files[target].Confirmed || m.files[target].Stamp.Identity == f.Stamp.Identity {
+			if file := m.files[target.path]; !file.Confirmed || file.Stamp.LinkID() != target.identity {
 				m.notify("link.unavailable")
 				return nil
 			}
-			next.Links[d.path] = target
+			next.Links[d.path] = workspace.Override{Identity: f.Stamp.LinkID(), Target: target.path, TargetIdentity: target.identity}
 		case "u":
-			next.Links[d.path] = ""
+			next.Links[d.path] = workspace.Override{Identity: f.Stamp.LinkID()}
 		case "r":
 			delete(next.Links, d.path)
 		}
@@ -130,12 +136,12 @@ func (m *model) linkLines(width int) (string, []string) {
 	page := m.dialogPage()
 	top := windowTop(0, d.cursor, page)
 	for i := top; i < min(len(d.targets), top+page); i++ {
-		path := d.targets[i]
+		target := d.targets[i]
 		mark := ""
-		if path == m.config.Links[d.path] {
+		if link, ok := m.config.Links.For(m.files[d.path]); ok && link.Target == target.path && link.TargetIdentity == target.identity {
 			mark = "* "
 		}
-		lines = append(lines, m.menuLine(i == d.cursor, mark+tail(safe(path), width-2-len(mark))))
+		lines = append(lines, m.menuLine(i == d.cursor, mark+tail(safe(target.path), width-2-len(mark))))
 	}
 	if len(d.targets) == 0 {
 		lines = append(lines, m.text("ui.no_files"))

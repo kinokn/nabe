@@ -48,25 +48,47 @@ func (o Options) Validate() error {
 	if err := filesystem.ValidateFilename(pattern); err != nil {
 		return fmt.Errorf("export.name: %w", err)
 	}
-	// With an empty input, only unknown or unmatched braces can survive.
-	if strings.ContainsAny(o.render("", ""), "{}") {
-		return fmt.Errorf("export.name: invalid placeholder in %q", pattern)
-	}
-	return nil
+	_, err := o.render("", "")
+	return err
 }
 
-func (o Options) render(filename string, codec media.VideoCodec) string {
-	// Replace once. Braces in the source filename are literal characters.
-	return strings.NewReplacer(
-		"{name}", stem(filename),
-		"{ext}", strings.TrimPrefix(filepath.Ext(filename), "."),
-		"{filename}", filename,
-		"{codec}", string(codec),
-	).Replace(o.Name)
+// Scan only the template. Braces in a substituted filename are literal.
+// Avoid constructing a strings.Replacer trie for every video in the library.
+func (o Options) render(filename string, codec media.VideoCodec) (string, error) {
+	var name strings.Builder
+	name.Grow(len(o.Name) + len(filename))
+	for pattern := o.Name; pattern != ""; {
+		i := strings.IndexAny(pattern, "{}")
+		if i < 0 {
+			name.WriteString(pattern)
+			break
+		}
+		name.WriteString(pattern[:i])
+		pattern = pattern[i:]
+		end := strings.IndexByte(pattern, '}') + 1
+		switch pattern[:end] {
+		case "{name}":
+			name.WriteString(stem(filename))
+		case "{ext}":
+			name.WriteString(strings.TrimPrefix(filepath.Ext(filename), "."))
+		case "{filename}":
+			name.WriteString(filename)
+		case "{codec}":
+			name.WriteString(string(codec))
+		default:
+			return "", fmt.Errorf("export.name: invalid placeholder in %q", o.Name)
+		}
+		pattern = pattern[end:]
+	}
+	return name.String(), nil
 }
 
 func (s Settings) Filename(input string) (string, error) {
-	name := s.Export.render(filepath.Base(input), s.Encoding.Codec) + "." + s.Export.Container
+	base, err := s.Export.render(filepath.Base(input), s.Encoding.Codec)
+	if err != nil {
+		return "", err
+	}
+	name := base + "." + s.Export.Container
 	if err := filesystem.ValidateFilename(name); err != nil {
 		return "", err
 	}

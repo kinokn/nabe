@@ -13,8 +13,17 @@ var ErrFileChanged = errors.New("file changed while reading its attributes")
 // Stamp identifies a file version across scans, including replacements that
 // preserve the previous size and modification time.
 type Stamp struct {
-	Size, MTime, ChangeTime int64
-	Identity                string
+	Size, MTime, ChangeTime, Created int64
+	Identity                         string
+}
+
+// LinkID survives ordinary writes. Where available, birth time distinguishes
+// a new file that reused the old file number. Hard-link checks still use Identity.
+func (s Stamp) LinkID() string {
+	if s.Identity == "" || s.Created == 0 {
+		return s.Identity
+	}
+	return fmt.Sprintf("%s@%x", s.Identity, s.Created)
 }
 
 // Stable identifies the mounted filesystems across runs. Session also detects

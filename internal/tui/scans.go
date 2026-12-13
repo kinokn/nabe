@@ -150,11 +150,12 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 				f := msg.Probed
 				m.files[f.Path] = f
 				status := m.filter.Match(f, m.links).Status
-				if !f.Confirmed || m.matches[f.Path] != status {
-					m.matches[f.Path] = status
-					if !f.Confirmed || status != workspace.Matched {
-						delete(m.selected, f.Path)
-					}
+				wasMatched := m.matches[f.Path] == workspace.Matched
+				m.matches[f.Path] = status
+				if !f.Confirmed || status != workspace.Matched {
+					delete(m.selected, f.Path)
+				}
+				if wasMatched != (status == workspace.Matched) || wasMatched && !f.Confirmed {
 					m.refreshRows()
 				}
 			} else {

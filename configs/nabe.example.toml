@@ -24,7 +24,7 @@ duration = "" # Seconds, min..max.
 output = "" # yes, no or empty.
 danmaku = "" # yes, no or empty.
 
-[links] # Absolute XML or output path = video path. Empty target disables automatic matching.
+[links] # Managed by Nabe. Overrides identify both files. An omitted target disables automatic matching.
 
 [encoding]
 codec = "av1" # av1, hevc (H.265) or h264 (H.264).

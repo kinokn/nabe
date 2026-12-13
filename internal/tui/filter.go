@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -63,12 +64,12 @@ func (m *model) filterValue(field int, value string) string {
 	return safe(value)
 }
 
-func (m *model) filterSummary() string {
+func (m *model) filterSummary(width int) string {
 	var parts []string
 	for i, value := range fieldValues(m.config.Filter) {
 		if value != "" {
 			label := m.filterValue(i, value)
-			if i == extensions && len(m.config.Filter.Extensions) > 4 && value != listText(media.Extensions) {
+			if i == extensions && len(m.config.Filter.Extensions) > 4 {
 				var omitted []string
 				for _, ext := range media.Extensions {
 					if !slices.ContainsFunc(m.config.Filter.Extensions, func(value string) bool { return strings.EqualFold(value, ext) }) {
@@ -76,7 +77,7 @@ func (m *model) filterSummary() string {
 					}
 				}
 				if len(omitted) == 0 {
-					label = m.text("filter.all")
+					continue
 				} else if len(omitted) <= 4 {
 					label = "−" + strings.Join(omitted, ",−")
 				} else {
@@ -89,7 +90,16 @@ func (m *model) filterSummary() string {
 	if len(parts) == 0 {
 		return m.text("filter.any")
 	}
-	return strings.Join(parts, " · ")
+	summary := strings.Join(parts, " · ")
+	for n := len(parts) - 1; n > 0 && ansi.StringWidth(summary) > width; n-- {
+		more := fmt.Sprintf(" +%d", len(parts)-n)
+		summary = strings.Join(parts[:n], " · ")
+		if n == 1 {
+			summary = clip(summary, width-len(more))
+		}
+		summary += more
+	}
+	return clip(summary, width)
 }
 
 func (e *filterEditor) options() ([]string, *[]string) {
@@ -152,6 +162,10 @@ func (m *model) updateFilterInput(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
+func filterLabelWidth(width int) int {
+	return min(max(5, width-18), 17)
+}
+
 func (m *model) filterKey(msg tea.KeyMsg) tea.Cmd {
 	e, key := m.editor, msg.String()
 	if key == "ctrl+s" || key == "s" && !e.input.Focused() {
@@ -186,7 +200,14 @@ func (m *model) filterKey(msg tea.KeyMsg) tea.Cmd {
 	case "esc", "ctrl+c":
 		m.editor = nil
 	case "pgdown", "pgup":
-		e.scroll = moveCursor(key, e.scroll, len(m.files), max(2, m.treePage()-len(filterFields)))
+		_, f, err := e.rules()
+		if err == nil {
+			page := max(2, m.treePage()-len(filterFields))
+			if f.NeedsMedia() {
+				page--
+			}
+			e.scroll = moveCursor(key, e.scroll, len(m.files), page)
+		}
 		return nil
 	case "left", "right", " ", "h", "l", "enter":
 		dir := 1
@@ -202,7 +223,8 @@ func (m *model) filterKey(msg tea.KeyMsg) tea.Cmd {
 		} else if key == "enter" || key == " " && list == nil {
 			e.input = textinput.New()
 			e.input.Prompt = ""
-			e.input.Width = max(1, m.width-8-min((m.width-4)/2, 17))
+			e.input.Placeholder = m.text("filter.any")
+			e.input.Width = max(1, m.width-8-filterLabelWidth(m.width-4))
 			e.input.SetValue(fieldValues(e.draft)[e.cursor])
 			e.input.CursorEnd()
 			return e.input.Focus()
@@ -212,6 +234,10 @@ func (m *model) filterKey(msg tea.KeyMsg) tea.Cmd {
 				values := slices.Clone(*list)
 				if slices.ContainsFunc(values, func(v string) bool { return strings.EqualFold(item, v) }) {
 					values = slices.DeleteFunc(values, func(v string) bool { return strings.EqualFold(item, v) })
+					if len(values) == 0 {
+						m.notify("filter.last")
+						return nil
+					}
 				} else {
 					values = append(values, item)
 				}
@@ -252,10 +278,14 @@ func (m *model) filterLines(width int) (string, []string) {
 				if slices.ContainsFunc(*list, func(v string) bool { return strings.EqualFold(item, v) }) {
 					marker = "[x] "
 				}
-				value = "‹ " + marker + item + " ›  " + value
+				if len(*list) == 0 {
+					value = m.text("filter.any") + " › " + item
+				} else {
+					value = marker + item + " › " + value
+				}
 			}
 		}
-		w := min(width/2, 17)
+		w := filterLabelWidth(width)
 		lines = append(lines, m.menuLine(i == e.cursor, fit(label, w)+" "+clip(value, width-w-3)))
 	}
 	title := m.text("filter.title")
@@ -263,11 +293,20 @@ func (m *model) filterLines(width int) (string, []string) {
 		return title, append(lines, wrap(safe(err.Error()), width)...)
 	}
 
-	var paths []string
+	var waiting, unknown int
+	paths := make([]string, 0, len(m.files))
 	for path, file := range m.files {
-		if f.Match(file, m.links).Status == workspace.Matched {
+		switch f.Match(file, m.links).Status {
+		case workspace.Matched:
 			paths = append(paths, path)
+		case workspace.Waiting:
+			waiting++
+		case workspace.Undetermined:
+			unknown++
 		}
+	}
+	if f.NeedsMedia() {
+		lines = append(lines, m.probeCounts(waiting, unknown, width))
 	}
 	slices.Sort(paths)
 	title += fmt.Sprintf(" · %d/%d", len(paths), len(m.files))

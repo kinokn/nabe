@@ -53,7 +53,8 @@ func (m *model) detailLines(width int) []string {
 	}
 	if n.path == "" {
 		if m.width < 65 {
-			return wrap(m.stats(false), width)
+			stats, _ := m.stats(false)
+			return wrap(stats, width)
 		}
 		return wrap(m.text("help.select"), width)
 	}
@@ -117,11 +118,15 @@ func (m *model) detailLines(width int) []string {
 	if f.ProbeError != "" {
 		add(f.ProbeError)
 	}
-	if target, manual := m.config.Links[f.Path]; manual {
-		if target == "" {
+	if link, manual := m.config.Links[f.Path]; manual {
+		switch {
+		case link.Identity != f.Stamp.LinkID():
+			add(m.text("link.replaced"))
+		case link.Target == "":
 			add(m.text("link.detached"))
-		} else if _, ok := m.files[target]; !ok {
-			add("* " + target)
+		case !link.Matches(m.files[link.Target]):
+			add(m.text("link.missing"))
+			add(link.Target)
 		}
 	}
 	for _, section := range []struct {
@@ -143,7 +148,7 @@ func (m *model) detailLines(width int) []string {
 				from, to = other, f
 			}
 			label := filepath.Base(path)
-			if m.config.Links[to.Path] == from.Path {
+			if link, ok := m.config.Links.For(to); ok && link.Target == from.Path {
 				label += " *"
 			}
 			if other.Media == nil && media.KindOf(other.Path) == media.Video {

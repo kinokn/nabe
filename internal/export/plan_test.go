@@ -528,3 +528,41 @@ echo '{"streams":[
 		t.Fatalf("multiple video streams: %+v %v", plan, err)
 	}
 }
+
+func TestDanmakuAliasDoesNotResolveAmbiguity(t *testing.T) {
+	root := t.TempDir()
+	input := writeIndexed(t, root, "show.mkv")
+	xml := writeIndexed(t, root, "show.xml")
+	alias := filepath.Join(root, "show.flv")
+	if err := os.Link(xml.Path, alias); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	xml.Stamp, err = filesystem.ReadStamp(xml.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := xml
+	other.Path = alias
+	probe := testProbe(t)
+	for _, video := range []media.File{input, other} {
+		r := testRequest(video)
+		r.Danmaku.Enabled = true
+		r.Workspace = NewWorkspace([]string{root}, []media.File{input, xml, other}, r.Settings, nil)
+		preview, err := r.Preview()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decisions Decisions
+		if video.Path == alias {
+			// Even an explicit choice cannot use the video itself as XML.
+			decisions.ByInput = map[Selection]Choice{
+				preview.Entries()[0].Input: {XML: &Selection{Path: xml.Path, Stamp: xml.Stamp}},
+			}
+		}
+		plan, err := r.Finalize(t.Context(), preview, decisions, probe)
+		if err != nil || len(plan.Review().Skipped) != 1 || plan.Review().Skipped[0].Problem == nil {
+			t.Fatalf("accepted XML alias for %s: %v", video.Path, err)
+		}
+	}
+}

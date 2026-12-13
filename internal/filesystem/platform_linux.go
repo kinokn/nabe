@@ -26,10 +26,29 @@ func lockFile(path string) (*os.File, error) {
 	return file, nil
 }
 
-func Fingerprint(_ string, info fs.FileInfo) (Stamp, error) {
+func Fingerprint(path string, info fs.FileInfo) (Stamp, error) {
 	stat := info.Sys().(*syscall.Stat_t)
+	var created int64
+	if info.Mode().IsRegular() {
+		var x unix.Statx_t
+		err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_INO|unix.STATX_BTIME, &x)
+		switch err {
+		case nil:
+			if x.Ino != stat.Ino || unix.Mkdev(x.Dev_major, x.Dev_minor) != stat.Dev {
+				return Stamp{}, ErrFileChanged
+			}
+			if x.Mask&unix.STATX_BTIME != 0 {
+				created = x.Btime.Sec*1e9 + int64(x.Btime.Nsec)
+			}
+		case unix.ENOSYS, unix.EOPNOTSUPP:
+			// Older kernels and some network filesystems lack statx.
+		default:
+			return Stamp{}, err
+		}
+	}
 	return Stamp{
-		Size: info.Size(), MTime: info.ModTime().UnixNano(),
+		Created: created,
+		Size:    info.Size(), MTime: info.ModTime().UnixNano(),
 		ChangeTime: stat.Ctim.Sec*1e9 + stat.Ctim.Nsec,
 		Identity:   fmt.Sprintf("%x:%x", stat.Dev, stat.Ino),
 	}, nil

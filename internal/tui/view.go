@@ -98,18 +98,30 @@ func (m *model) detailWidth() int {
 	return m.width - 4
 }
 
-func (m *model) treeHeight() int { return max(5, m.height-4) }
-func (m *model) treePage() int   { return m.treeHeight() - 3 }
+func (m *model) treeHeight() int {
+	if m.filter.NeedsMedia() && m.editor == nil && m.linking == nil && !m.help && m.settings == nil && m.picker == nil {
+		return max(5, m.height-5)
+	}
+	return max(5, m.height-4)
+}
+func (m *model) treePage() int { return m.treeHeight() - 3 }
 
 func windowTop(top, cursor, count int) int {
 	return max(0, min(cursor, max(top, cursor-count+1)))
 }
 
 func tail(value string, width int) string {
-	if ansi.StringWidth(value) <= width {
+	w := ansi.StringWidth(value)
+	if w <= width {
 		return value
 	}
-	return ansi.TruncateLeft(value, ansi.StringWidth(value)-width+1, "…")
+	n := w - width + 1
+	part := ansi.TruncateLeft(value, n, "…")
+	// A cut through a wide grapheme keeps that entire character.
+	if ansi.StringWidth(part) > width {
+		part = ansi.TruncateLeft(value, n+1, "…")
+	}
+	return part
 }
 
 func wrap(value string, width int) []string {
@@ -141,10 +153,13 @@ func (m *model) fileLabel(n *node) string {
 	if n.path != n.fileKey {
 		name = "↗ " + name
 	}
-	if target, ok := m.config.Links[n.fileKey]; ok {
-		if target == "" {
+	if link, ok := m.config.Links[n.fileKey]; ok {
+		switch {
+		case link.Identity != m.files[n.fileKey].Stamp.LinkID(), link.Target != "" && !link.Matches(m.files[link.Target]):
+			name = "? " + name
+		case link.Target == "":
 			name = "× " + name
-		} else {
+		default:
 			name = "* " + name
 		}
 	}
@@ -171,7 +186,7 @@ func (m *model) treeLines(width int) []string {
 		case n.checked > 0:
 			box = "[-] "
 		}
-		prefix := strings.Repeat("  ", min(r.depth, max(0, (width-18)/2))) + box
+		prefix := strings.Repeat("  ", min(r.depth, max(0, (width-26)/2))) + box
 		name, label := safe(n.name), ""
 		if n.fileKey == "" {
 			if n.path == "" {
@@ -203,7 +218,20 @@ func (m *model) treeLines(width int) []string {
 				name = "! " + name
 			}
 		}
-		label = clip(label, max(0, width-ansi.StringWidth(prefix)-9))
+		room := width - 2 - ansi.StringWidth(prefix)
+		if room < ansi.StringWidth(label)+14 {
+			if n.dir != nil && n.dir.err != nil || n.fileKey != "" && !m.files[n.fileKey].Confirmed {
+				name = "! " + name
+			}
+			label = ""
+		}
+		if label != "" {
+			room -= ansi.StringWidth(label) + 2
+		}
+		if ansi.StringWidth(name) > room {
+			head := ansi.Truncate(name, room/2, "")
+			name = head + tail(name, room-ansi.StringWidth(head))
+		}
 		line := columns(prefix+name, m.skin.Muted.Render(label), width-2)
 		lines = append(lines, m.menuLine(i == m.cursor, line))
 	}
@@ -248,82 +276,117 @@ func (m *model) modal(width int) (string, []string) {
 	return "", nil
 }
 
-func (m *model) stats(compact bool) string {
-	var matched, selected int
+func (m *model) probeCounts(waiting, unknown, width int) string {
+	s := m.text("status.probes", waiting, unknown)
+	if ansi.StringWidth(s) > width {
+		s = m.text("status.probes_short", waiting, unknown)
+	}
+	if ansi.StringWidth(s) > width {
+		return m.text("status.probes_tiny", waiting, unknown)
+	}
+	return s
+}
+
+func (m *model) stats(compact bool) (string, string) {
+	var matched, selected, waiting, unknown int
 	var total, chosen int64
 	for path, f := range m.files {
 		total += f.Stamp.Size
-		if m.matches[path] == workspace.Matched {
+		switch m.matches[path] {
+		case workspace.Matched:
 			matched++
+		case workspace.Waiting:
+			waiting++
+		case workspace.Undetermined:
+			unknown++
 		}
 		if _, ok := m.selected[path]; ok && f.Confirmed {
 			selected++
 			chosen += f.Stamp.Size
 		}
 	}
-	if compact {
-		return m.text("status.short", matched, len(m.files), selected, FormatSize(chosen))
+	probes := ""
+	if m.filter.NeedsMedia() {
+		probes = m.probeCounts(waiting, unknown, m.width)
 	}
-	return m.text("status.stats", len(m.files), FormatSize(total), matched, selected, FormatSize(chosen))
+	if compact {
+		return m.text("status.short", matched, len(m.files), selected, FormatSize(chosen)), probes
+	}
+	return m.text("status.stats", len(m.files), FormatSize(total), matched, selected, FormatSize(chosen)), probes
 }
 
 func (m *model) hints() (string, string) {
+	fitHint := func(full, compact string) string {
+		if ansi.StringWidth(full) <= m.width {
+			return full
+		}
+		return compact
+	}
+	back := m.text("footer.back")
+	search := fitHint(m.text("search.keys"), m.text("search.short"))
+	keys := fitHint(m.text("footer.keys"), fitHint(m.text("footer.short"), "? d r s e c q"))
 	switch {
 	case m.saving:
 		return m.text("settings.saving"), ""
 	case m.editor != nil:
 		e := m.editor
 		if e.input.Focused() {
-			return m.text("filter.typing"), ""
+			if hint := m.text("filter.typing"); ansi.StringWidth(hint) <= m.width {
+				return hint, ""
+			}
+			return m.text("filter.entry"), "Ctrl+S " + m.text("filter.save")
 		}
-		hint := "filter.range"
+		hint, short := "filter.range", "Enter · min..max"
 		switch e.cursor {
 		case modified:
-			hint = "filter.date"
+			hint, short = "filter.date", "Enter · YYYY-MM-DD.., 7d"
 		case extensions, codec:
-			hint = "filter.multiple"
+			hint, short = "filter.multiple", "←→ · Space · Enter"
 		case output, danmaku:
 			hint = "filter.presence"
 		case include, exclude:
-			hint = "filter.globs"
+			hint, short = "filter.globs", "Enter · EP*,*.xml"
 		}
-		return m.text(hint), m.text("filter.keys")
+		actions := fitHint(m.text("filter.short"), "s Esc Del Ctrl+R PgUp/Dn")
+		return fitHint(m.text(hint), short), fitHint(m.text("filter.keys"), actions)
 	case m.linking != nil:
 		if m.linking.search.Focused() {
-			return m.text("search.keys"), ""
+			return search, ""
 		}
-		return m.text("link.keys"), m.text("link.reset")
+		return fitHint(m.text("link.keys"), m.text("link.short")), fitHint(m.text("link.reset"), m.text("link.short_reset"))
 	case m.picker != nil:
 		if m.picker.input.Focused() {
-			return m.text("picker.path_hint"), ""
+			return fitHint(m.text("picker.path_hint"), m.text("search.short")), ""
 		}
-		return m.text("picker.hint"), ""
+		return fitHint(m.text("picker.hint"), m.text("picker.short")), ""
 	case m.settings != nil:
-		return m.text("settings.directory_keys"), m.text("footer.back")
+		return fitHint(m.text("settings.directory_keys"), m.text("settings.short")), back
 	case m.help:
-		return m.text("footer.back"), ""
+		return back, ""
 	case m.search.Focused():
-		return m.text("search.keys"), ""
+		return search, ""
 	case m.details:
-		return m.text("footer.detail"), m.text("footer.keys")
+		return fitHint(m.text("footer.detail"), "Tab · ↑↓ · PgUp/PgDn"), keys
+	case len(m.config.WorkingDirs) == 0:
+		return fitHint(m.text("ui.add_first_directory"), m.text("footer.add")), fitHint(m.text("footer.empty"), "? s q")
 	}
 	toggle := m.text("filter.showAll")
 	if m.showAll {
 		toggle = m.text("filter.hide")
 	}
-	first := m.text("footer.tree", toggle)
+	prefix := ""
 	if n := m.current(); n != nil {
 		if n.fileKey != "" && m.files[n.fileKey].Confirmed {
-			first = m.text("link.action") + " · " + first
-		}
-		if n.dir != nil {
-			first = m.text("footer.remove") + " · " + first
+			prefix = m.text("link.action") + " · "
+		} else if n.dir != nil {
+			prefix = m.text("footer.remove") + " · "
+			if ansi.StringWidth(prefix+"Space f v / Tab") > m.width {
+				prefix = "x · "
+			}
 		}
 	}
-	if len(m.config.WorkingDirs) == 0 {
-		return m.text("ui.add_first_directory"), m.text("footer.empty")
-	}
-	return first, m.text("footer.keys")
+	short := fitHint(prefix+m.text("footer.tree_short"), prefix+"Space f v / Tab")
+	return fitHint(prefix+m.text("footer.tree", toggle), short), keys
 }
 
 func (m *model) View() string {
@@ -338,10 +401,22 @@ func (m *model) View() string {
 	title, contents := m.modal(width - 4)
 	header := m.skin.Accent.Render("Nabe " + m.version)
 	if title == "" {
-		header += "  " + m.text("filter.title") + " · " + m.filterSummary()
+		available := width
+		var warning string
 		if m.dependencyManager != nil && m.cancelDependencies == nil && !m.dependencies[deps.FFprobe].Ready {
-			header = columns(header, m.text("status.probe_unavailable"), width)
+			warning = m.text("status.probe_unavailable")
+			available -= ansi.StringWidth(warning) + 2
 		}
+		if available < 42 {
+			header = ""
+		} else {
+			header += "  "
+		}
+		if available >= 20 {
+			header += m.text("filter.title") + " · "
+		}
+		header += m.filterSummary(available - ansi.StringWidth(header))
+		header = columns(header, warning, width)
 	}
 	lines := []string{draw(header)}
 	treeTitle := m.text("panel.files")
@@ -365,7 +440,11 @@ func (m *model) View() string {
 	}
 	status := ""
 	if title == "" {
-		status = m.stats(m.width < 60)
+		var probes string
+		status, probes = m.stats(m.width < 60)
+		if probes != "" {
+			lines = append(lines, draw(probes))
+		}
 	}
 	if m.scanning() {
 		if status != "" {

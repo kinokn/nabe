@@ -79,7 +79,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.search.Width = max(1, m.width-3)
 		if m.editor != nil {
-			m.editor.input.Width = max(1, m.width-8-min((m.width-4)/2, 17))
+			m.editor.input.Width = max(1, m.width-8-filterLabelWidth(m.width-4))
 		}
 		if m.linking != nil {
 			m.linking.search.Width = max(1, m.width-8)

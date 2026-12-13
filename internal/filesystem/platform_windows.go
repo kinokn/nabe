@@ -58,7 +58,7 @@ func Fingerprint(path string, entry fs.FileInfo) (Stamp, error) {
 		return Stamp{}, err
 	}
 	return Stamp{
-		Size: size, MTime: mtime, ChangeTime: basic.Changed,
+		Size: size, MTime: mtime, ChangeTime: basic.Changed, Created: basic.Created,
 		Identity: fmt.Sprintf("%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow),
 	}, nil
 }

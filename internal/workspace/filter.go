@@ -178,6 +178,10 @@ type Match struct {
 	Detail string
 }
 
+func (f Filter) NeedsMedia() bool {
+	return len(f.codec) != 0 || f.width.enabled || f.height.enabled || f.duration.enabled
+}
+
 func (f Filter) Match(file media.File, links Links) Match {
 	var name string
 	if len(f.exclude) > 0 || len(f.include) > 0 {
@@ -197,7 +201,7 @@ func (f Filter) Match(file media.File, links Links) Match {
 		f.output != "" && (f.output == "yes") != (len(links.Outputs[file.Path]) > 0),
 		f.danmaku != "" && (f.danmaku == "yes") != (len(links.XML[file.Path]) > 0):
 		return excluded
-	case len(f.codec) == 0 && !f.width.enabled && !f.height.enabled && !f.duration.enabled:
+	case !f.NeedsMedia():
 		return Match{Status: Matched}
 	case file.Media == nil:
 		if file.ProbeError != "" {
@@ -210,10 +214,14 @@ func (f Filter) Match(file media.File, links Links) Match {
 	if len(f.codec) > 0 && v.Codec != "" && !slices.Contains(f.codec, strings.ToLower(v.Codec)) {
 		return excluded
 	}
+	var seconds float64
+	if f.duration.enabled {
+		seconds = file.Media.Duration()
+	}
 	for _, attr := range []struct {
 		b bounds
 		n float64
-	}{{f.width, float64(v.Width)}, {f.height, float64(v.Height)}, {f.duration, file.Media.Duration()}} {
+	}{{f.width, float64(v.Width)}, {f.height, float64(v.Height)}, {f.duration, seconds}} {
 		if !attr.b.enabled {
 			continue
 		}
