@@ -15,7 +15,7 @@ func TestCatalogsHaveMatchingKeys(t *testing.T) {
 	if got := Text("unavailable", "paths.workspace"); got != "Workspace" {
 		t.Errorf("fallback is %q", got)
 	}
-	if got := Text("zh", "status.file_count", 2); got != "2 个文件" {
+	if got := Text("zh", "status.short", 2, 3, 1, "5 B"); got != "2/3 · 已选 1 · 5 B" {
 		t.Errorf("format translation: %q", got)
 	}
 }

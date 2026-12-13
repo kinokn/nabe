@@ -3,13 +3,12 @@ package tui
 import (
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"nabe/internal/deps"
 	"nabe/internal/media"
+	"nabe/internal/workspace"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -53,6 +52,7 @@ func (m *model) panel(title, status string, lines []string, width, height int, f
 	border := m.skin.Colors.Border
 	if focused {
 		border = m.skin.Colors.Focus
+		title = "▸ " + title
 	}
 	text := make([]string, 0, height-2)
 	status = clip(status, inner-ansi.StringWidth(title)-2)
@@ -87,13 +87,6 @@ func FormatSize(bytes int64) string {
 		return fmt.Sprintf("%d B", bytes)
 	}
 	return fmt.Sprintf("%.1f %s", value, units[unit])
-}
-
-func clock(seconds float64) string {
-	if seconds <= 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
-		return "—"
-	}
-	return (time.Duration(seconds * float64(time.Second)).Round(time.Second)).String()
 }
 
 func (m *model) wide() bool { return m.width >= 86 && m.height >= 20 }
@@ -143,9 +136,24 @@ func (m *model) probeLabel(f media.File) string {
 	return m.text("probe.pending")
 }
 
+func (m *model) fileLabel(n *node) string {
+	name := safe(n.name)
+	if n.path != n.fileKey {
+		name = "↗ " + name
+	}
+	if target, ok := m.config.Links[n.fileKey]; ok {
+		if target == "" {
+			name = "× " + name
+		} else {
+			name = "* " + name
+		}
+	}
+	return name
+}
+
 func (m *model) treeLines(width int) []string {
 	if len(m.config.WorkingDirs) == 0 {
-		return append([]string{m.text("ui.empty_workspace")}, wrap(m.text("ui.add_first_directory"), width)...)
+		return wrap(m.text("ui.empty_workspace"), width)
 	}
 	if len(m.rows) == 0 {
 		return []string{m.text("ui.no_files")}
@@ -153,93 +161,51 @@ func (m *model) treeLines(width int) []string {
 	var lines []string
 	for i := m.top; i < min(len(m.rows), m.top+m.treePage()); i++ {
 		r := m.rows[i]
-		prefix := strings.Repeat("  ", min(r.depth, width/4))
-		name := safe(r.node.name)
-		label := ""
-		f := media.File{}
-		if r.node.fileKey != "" {
-			f = r.node.dir.files[r.node.fileKey]
-		}
+		n := r.node
+		box := "[ ] "
 		switch {
-		case r.node.fileKey == "":
-			if r.node.path == "" {
+		case n.eligible == 0:
+			box = "[·] "
+		case n.checked == n.eligible:
+			box = "[x] "
+		case n.checked > 0:
+			box = "[-] "
+		}
+		prefix := strings.Repeat("  ", min(r.depth, max(0, (width-18)/2))) + box
+		name, label := safe(n.name), ""
+		if n.fileKey == "" {
+			if n.path == "" {
 				name = m.text("paths.workspace")
-			} else if r.node.dir != nil && r.node.dir.err != nil {
+			} else if n.dir != nil && n.dir.err != nil {
 				label = m.text("status.directory_scan_failed")
-			} else if scan := m.scans[r.node.path]; scan != nil && scan.ctx.Err() == nil {
+			} else if scan := m.scans[n.path]; scan != nil && scan.ctx.Err() == nil {
 				label = m.text("status.directory_scanning")
 			}
 			marker := "▸ "
-			if m.isOpen(r.node.path) {
+			if m.isOpen(n.path) {
 				marker = "▾ "
 			}
 			name = marker + name
-		case !f.Confirmed:
-			label = m.text("detail.unconfirmed")
-		default:
-			label = m.probeLabel(f)
+			if n.group {
+				name += " ◇"
+			}
+		} else {
+			f := m.files[n.fileKey]
+			name = m.fileLabel(n)
+			label = FormatSize(f.Stamp.Size)
+			switch {
+			case !n.matched:
+				name = "! " + name
+				label = m.text("match." + string(m.matches[f.Path]))
+			case !f.Confirmed:
+				label = m.text("detail.unconfirmed")
+			case f.ProbeError != "":
+				name = "! " + name
+			}
 		}
+		label = clip(label, max(0, width-ansi.StringWidth(prefix)-9))
 		line := columns(prefix+name, m.skin.Muted.Render(label), width-2)
 		lines = append(lines, m.menuLine(i == m.cursor, line))
-	}
-	return lines
-}
-
-func (m *model) detailLines(width int) []string {
-	n := m.current()
-	if n == nil {
-		return nil
-	}
-	if n.path == "" {
-		return []string{m.text("paths.workspace")}
-	}
-	lines := wrap(safe(n.path), width)
-	if n.fileKey == "" {
-		if n.dir != nil && n.dir.err != nil {
-			lines = append(lines, "", m.text("status.directory_scan_failed"))
-			lines = append(lines, wrap(safe(n.dir.err.Error()), width)...)
-		}
-		return lines
-	}
-	f := n.dir.files[n.fileKey]
-	if !f.Confirmed {
-		lines = append(lines, m.text("detail.unconfirmed_hint"))
-	}
-	lines = append(lines, "", columns(m.text("detail.size"), FormatSize(f.Stamp.Size), width),
-		columns(m.text("detail.modified"), time.Unix(0, f.Stamp.MTime).Local().Format("2006-01-02 15:04:05"), width))
-	if f.ProbeError != "" {
-		return append(lines, wrap(safe(f.ProbeError), width)...)
-	}
-	if f.Media == nil {
-		return lines
-	}
-	info, video := f.Media, f.Media.Video()
-	rate := video.FPS
-	if numerator, denominator, ok := strings.Cut(rate, "/"); ok {
-		n, nErr := strconv.ParseFloat(numerator, 64)
-		d, dErr := strconv.ParseFloat(denominator, 64)
-		if nErr == nil && dErr == nil && n > 0 && d > 0 {
-			rate = fmt.Sprintf("%.3g fps", n/d)
-		}
-	}
-	lines = append(lines, "", columns(m.text("detail.container"), safe(info.Format.Name), width),
-		columns(m.text("detail.video"), fmt.Sprintf("%s %d×%d", safe(video.Codec), video.Width, video.Height), width),
-		columns(m.text("detail.fps"), safe(rate), width),
-		columns(m.text("detail.duration"), clock(info.Duration()), width))
-	if bps, err := strconv.ParseFloat(info.Format.Bitrate, 64); err == nil {
-		lines = append(lines, columns(m.text("detail.bitrate"), fmt.Sprintf("%.0f kb/s", bps/1000), width))
-	}
-	for _, stream := range info.Streams {
-		if stream.Type == "audio" {
-			description := stream.Codec
-			if stream.Channels > 0 {
-				description += fmt.Sprintf(" · %d ch", stream.Channels)
-			}
-			if stream.SampleRate != "" {
-				description += " · " + stream.SampleRate + " Hz"
-			}
-			lines = append(lines, columns(m.text("detail.audio"), safe(description), width))
-		}
 	}
 	return lines
 }
@@ -249,25 +215,115 @@ func (m *model) detailView(width int) string {
 	top := min(m.detailScroll, max(0, len(lines)-m.treePage()))
 	status := ""
 	if n := m.current(); n != nil && n.fileKey != "" {
-		status = m.probeLabel(n.dir.files[n.fileKey])
+		status = m.probeLabel(m.files[n.fileKey])
+	}
+	if len(lines) > m.treePage() {
+		status += fmt.Sprintf(" %d/%d", top+m.treePage(), len(lines))
 	}
 	return m.panel(m.text("panel.details"), status, lines[top:], width, m.treeHeight(), m.details)
 }
 
+func (m *model) helpLines(width int) []string {
+	var lines []string
+	for _, key := range []string{"move", "tree", "select", "filter", "link", "search", "scan", "settings", "quit"} {
+		lines = append(lines, wrap(m.text("help."+key), width)...)
+	}
+	return lines
+}
+
 func (m *model) modal(width int) (string, []string) {
 	switch {
+	case m.editor != nil:
+		return m.filterLines(width)
+	case m.linking != nil:
+		return m.linkLines(width)
 	case m.picker != nil:
 		return m.text("picker.title"), m.pickerLines(width)
 	case m.settings != nil:
 		return m.text("settings.title"), m.settingsLines(width)
 	case m.help:
-		var lines []string
-		for _, key := range []string{"move", "tree", "search", "scan", "settings", "quit"} {
-			lines = append(lines, wrap(m.text("help."+key), width)...)
-		}
-		return m.text("ui.keyboard_shortcuts"), lines
+		lines := m.helpLines(width)
+		return m.text("ui.keyboard_shortcuts"), lines[min(m.helpScroll, max(0, len(lines)-m.treePage())):]
 	}
 	return "", nil
+}
+
+func (m *model) stats(compact bool) string {
+	var matched, selected int
+	var total, chosen int64
+	for path, f := range m.files {
+		total += f.Stamp.Size
+		if m.matches[path] == workspace.Matched {
+			matched++
+		}
+		if _, ok := m.selected[path]; ok && f.Confirmed {
+			selected++
+			chosen += f.Stamp.Size
+		}
+	}
+	if compact {
+		return m.text("status.short", matched, len(m.files), selected, FormatSize(chosen))
+	}
+	return m.text("status.stats", len(m.files), FormatSize(total), matched, selected, FormatSize(chosen))
+}
+
+func (m *model) hints() (string, string) {
+	switch {
+	case m.saving:
+		return m.text("settings.saving"), ""
+	case m.editor != nil:
+		e := m.editor
+		if e.input.Focused() {
+			return m.text("filter.typing"), ""
+		}
+		hint := "filter.range"
+		switch e.cursor {
+		case modified:
+			hint = "filter.date"
+		case extensions, codec:
+			hint = "filter.multiple"
+		case output, danmaku:
+			hint = "filter.presence"
+		case include, exclude:
+			hint = "filter.globs"
+		}
+		return m.text(hint), m.text("filter.keys")
+	case m.linking != nil:
+		if m.linking.search.Focused() {
+			return m.text("search.keys"), ""
+		}
+		return m.text("link.keys"), m.text("link.reset")
+	case m.picker != nil:
+		if m.picker.input.Focused() {
+			return m.text("picker.path_hint"), ""
+		}
+		return m.text("picker.hint"), ""
+	case m.settings != nil:
+		return m.text("settings.directory_keys"), m.text("footer.back")
+	case m.help:
+		return m.text("footer.back"), ""
+	case m.search.Focused():
+		return m.text("search.keys"), ""
+	case m.details:
+		return m.text("footer.detail"), m.text("footer.keys")
+	}
+	toggle := m.text("filter.showAll")
+	if m.showAll {
+		toggle = m.text("filter.hide")
+	}
+	first := m.text("footer.tree", toggle)
+	if n := m.current(); n != nil {
+		if n.fileKey != "" && m.files[n.fileKey].Confirmed {
+			first = m.text("link.action") + " · " + first
+		}
+		if n.dir != nil {
+			first = m.text("footer.remove") + " · " + first
+		}
+	}
+	if len(m.config.WorkingDirs) == 0 {
+		return m.text("ui.add_first_directory"), m.text("footer.empty")
+	}
+	return first, m.text("footer.keys")
 }
 
 func (m *model) View() string {
@@ -279,35 +335,49 @@ func (m *model) View() string {
 		return clip(m.text("ui.nabe_window_too_small"), width)
 	}
 	draw := func(line string) string { return m.skin.Body.Render(fit(line, width)) }
-	totalFiles := 0
-	for _, dir := range m.directories {
-		totalFiles += len(dir.files)
-	}
-	lines := []string{draw(columns(m.skin.Accent.Render("Nabe "+m.version), m.text("status.file_count", totalFiles), width))}
 	title, contents := m.modal(width - 4)
+	header := m.skin.Accent.Render("Nabe " + m.version)
+	if title == "" {
+		header += "  " + m.text("filter.title") + " · " + m.filterSummary()
+		if m.dependencyManager != nil && m.cancelDependencies == nil && !m.dependencies[deps.FFprobe].Ready {
+			header = columns(header, m.text("status.probe_unavailable"), width)
+		}
+	}
+	lines := []string{draw(header)}
+	treeTitle := m.text("panel.files")
+	if m.showAll {
+		treeTitle += " · " + m.text("filter.showAll")
+	}
+	if q := m.query(); q != "" {
+		treeTitle += " / " + safe(q)
+	}
 	switch {
 	case title != "":
 		lines = append(lines, m.panel(title, "", contents, width, m.treeHeight(), true))
 	case m.wide():
 		left := width * 60 / 100
-		tree := m.panel(m.text("panel.files"), "", m.treeLines(left-4), left, m.treeHeight(), !m.details)
+		tree := m.panel(treeTitle, "", m.treeLines(left-4), left, m.treeHeight(), !m.details)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, tree, m.detailView(width-left)))
 	case m.details:
 		lines = append(lines, m.detailView(width))
 	default:
-		lines = append(lines, m.panel(m.text("panel.files"), "", m.treeLines(width-4), width, m.treeHeight(), true))
+		lines = append(lines, m.panel(treeTitle, "", m.treeLines(width-4), width, m.treeHeight(), true))
 	}
-	status := m.status
+	status := ""
+	if title == "" {
+		status = m.stats(m.width < 60)
+	}
 	if m.scanning() {
-		status = m.text("status.scanning")
-	}
-	if status == "" && m.dependencyManager != nil && m.cancelDependencies == nil && !m.dependencies[deps.FFprobe].Ready {
-		status = m.text("status.probe_unavailable")
+		if status != "" {
+			status += " · "
+		}
+		status += m.text("status.directory_scanning")
 	}
 	if m.search.Focused() {
 		status = m.search.View()
-	} else {
-		status = safe(status)
+	} else if m.status != "" {
+		status = columns(status, safe(m.status), width)
 	}
-	return strings.Join(append(lines, draw(status), draw(m.text("footer.keys")), draw(m.text("status.operations_disabled"))), "\n")
+	first, second := m.hints()
+	return strings.Join(append(lines, draw(status), draw(first), draw(second)), "\n")
 }

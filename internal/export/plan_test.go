@@ -11,6 +11,7 @@ import (
 
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
+	"nabe/internal/workspace"
 )
 
 func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
@@ -29,7 +30,7 @@ func TestPreviewUsesTheIndexAndFinalizeRechecksVideoInputs(t *testing.T) {
 	delete(r.Selected, unselected.Path)
 	r.Export.Directory = filepath.Join(root, "export")
 	var err error
-	r.Filter, err = (InputFilter{Codec: []string{"av1"}}).Compile()
+	r.Filter, err = (workspace.Rules{Codec: []string{"av1"}}).Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +300,7 @@ func testRequest(files ...media.File) Request {
 		roots = append(roots, file.Directory)
 		r.Selected[file.Path] = file.Stamp
 	}
-	r.Workspace = NewWorkspace(roots, files)
+	r.Workspace = NewWorkspace(roots, files, r.Settings, nil)
 	return r
 }
 
@@ -446,7 +447,7 @@ func TestDanmakuRequiresConfirmedChoice(t *testing.T) {
 	xml := writeIndexed(t, root, "show.xml")
 	r := testRequest(input)
 	r.Danmaku.Enabled = true
-	r.Workspace = NewWorkspace([]string{root}, []media.File{input, xml, other})
+	r.Workspace = NewWorkspace([]string{root}, []media.File{input, xml, other}, r.Settings, nil)
 	preview, err := r.Preview()
 	if err != nil {
 		t.Fatal(err)
@@ -463,14 +464,14 @@ func TestDanmakuRequiresConfirmedChoice(t *testing.T) {
 			t.Fatalf("explicit XML: %+v %v", plan, err)
 		}
 	}
-	r.Workspace = NewWorkspace([]string{root}, []media.File{input, xml})
+	r.Workspace = NewWorkspace([]string{root}, []media.File{input, xml}, r.Settings, nil)
 	preview, err = r.Preview()
 	if err != nil {
 		t.Fatal(err)
 	}
 	xml.Confirmed = false
 	for _, entries := range [][]media.File{{input, xml}, {input}} {
-		r.Workspace = NewWorkspace([]string{root}, entries)
+		r.Workspace = NewWorkspace([]string{root}, entries, r.Settings, nil)
 		plan, err = r.Finalize(t.Context(), preview, Decisions{}, probe)
 		if err != nil || len(plan.Review().Tasks) != 0 {
 			t.Fatalf("used stale XML choice: %+v %v", plan, err)

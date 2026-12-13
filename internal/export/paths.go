@@ -65,7 +65,7 @@ func (o Options) render(filename string, codec media.VideoCodec) string {
 	).Replace(o.Name)
 }
 
-func (s Settings) filename(input string) (string, error) {
+func (s Settings) Filename(input string) (string, error) {
 	name := s.Export.render(filepath.Base(input), s.Encoding.Codec) + "." + s.Export.Container
 	if err := filesystem.ValidateFilename(name); err != nil {
 		return "", err
@@ -75,7 +75,7 @@ func (s Settings) filename(input string) (string, error) {
 
 func (s Settings) target(file media.File) (string, error) {
 	o := s.Export
-	name, err := s.filename(file.Path)
+	name, err := s.Filename(file.Path)
 	if err != nil {
 		return "", err
 	}

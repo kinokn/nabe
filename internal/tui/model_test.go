@@ -49,6 +49,7 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	if data, err := os.ReadFile(path); err != nil || string(data) != original {
 		t.Fatalf("unchanged settings rewrote the configuration: %q, %v", data, err)
 	}
+	m.openSettings()
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
 	late := m.browseTo(first)()
 	m.Update(m.browseTo(other)())
@@ -108,7 +109,7 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	m := workspaceModel(t, base, "working_dirs = ['work']\n")
 	m.Init()
 	m.finishScan(t, root)
-	if len(m.rows) != 4 || m.rows[2].node.path != mp4 || m.rows[3].node.path != xml {
+	if len(m.rows) != 5 || !m.rows[2].node.group || m.rows[3].node.path != mp4 || m.rows[4].node.path != xml {
 		t.Fatalf("same-stem files were not shown independently: %+v", m.rows)
 	}
 	m.selectPath(mp4)
@@ -130,12 +131,11 @@ echo '{"streams":[{"codec_type":"video","codec_name":"av1","width":1280,"height"
 	m.dependencyManager = &deps.Manager{Bin: base, Temp: base, SearchFile: filepath.Join(base, "paths.toml")}
 	m.Update(m.checkTools(nil, nil)())
 	m.finishScan(t, root)
-	if m.current().path != mp4 || !strings.Contains(m.View(), "av1 1280×720") {
+	if m.current().path != mp4 || !strings.Contains(m.View(), "AV1 · 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
 	}
 	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyRunes, Runes: []rune("1")}, {Type: tea.KeyRunes, Runes: []rune("2")},
-		{Type: tea.KeyDelete}, {Type: tea.KeySpace}, {Type: tea.KeyRunes, Runes: []rune("e")},
+		{Type: tea.KeyRunes, Runes: []rune("e")}, {Type: tea.KeyRunes, Runes: []rune("c")},
 	} {
 		if cmd := m.key(key); cmd != nil {
 			t.Fatalf("disabled key %s returned an action", key.String())
@@ -169,7 +169,7 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	m.Init()
 	m.finishScan(t, first)
 	m.finishScan(t, other)
-	left, right := m.directories[first].files[relative], m.directories[other].files[relative]
+	left, right := m.files[leftFile], m.files[rightFile]
 	if left.Directory != first || right.Directory != other || left.Stamp.Identity == right.Stamp.Identity {
 		t.Fatalf("same relative path shared a file record: left=%+v right=%+v", left, right)
 	}
@@ -200,8 +200,8 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	m.finishScan(t, other)
 	m.finishScan(t, first)
-	if m.current().path != leftFile || m.directories[first].files[relative].Confirmed ||
-		m.directories[first].err == nil || m.directories[other].err != nil || !m.directories[other].files["new.xml"].Confirmed ||
+	if m.current().path != leftFile || m.files[leftFile].Confirmed ||
+		m.directories[first].err == nil || m.directories[other].err != nil || !m.files[filepath.Join(other, "new.xml")].Confirmed ||
 		!strings.Contains(m.View(), "Scan failed") || !strings.Contains(m.View(), "Unconfirmed") {
 		t.Fatalf("offline cache or healthy refresh is missing from the workspace:\n%s", m.View())
 	}

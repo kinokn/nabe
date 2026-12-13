@@ -9,6 +9,7 @@ import (
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
 	"nabe/internal/scanner"
+	"nabe/internal/workspace"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -23,7 +24,6 @@ type scanSession struct {
 }
 
 type directoryScan struct {
-	files   map[string]media.File
 	folders []string
 	err     error
 }
@@ -42,6 +42,7 @@ func (m *model) syncDirectories() tea.Cmd {
 				scan.cancel()
 			}
 			delete(m.directories, path)
+			maps.DeleteFunc(m.files, func(_ string, f media.File) bool { return f.Directory == path })
 			removed := func(folder string, _ bool) bool {
 				return folder != "" && filesystem.Contains(path, folder)
 			}
@@ -66,10 +67,7 @@ func (m *model) refreshAll() tea.Cmd {
 	for _, path := range m.config.WorkingDirs {
 		commands = append(commands, m.startScan(path))
 	}
-	// Only a search filters rows by directory errors, which startScan clears.
-	if m.query() != "" {
-		m.refreshRows()
-	}
+	m.refreshRows()
 	return tea.Batch(commands...)
 }
 
@@ -79,7 +77,7 @@ func (m *model) startScan(path string) tea.Cmd {
 		return nil
 	}
 	dir := m.directories[path]
-	dir.unconfirmFiles()
+	m.unconfirmFiles(path)
 	dir.err = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &scanSession{directory: path, owner: dir, ctx: ctx, cancel: cancel, events: make(chan scanMsg, 4)}
@@ -102,10 +100,13 @@ func (m *model) startScan(path string) tea.Cmd {
 	return waitScan(session)
 }
 
-func (d *directoryScan) unconfirmFiles() {
-	for key, file := range d.files {
+func (m *model) unconfirmFiles(path string) {
+	for key, file := range m.files {
+		if file.Directory != path {
+			continue
+		}
 		file.Confirmed = false
-		d.files[key] = file
+		m.files[key] = file
 	}
 }
 
@@ -121,8 +122,9 @@ func (m *model) scanning() bool {
 func (m *model) cancelScans() {
 	for _, scan := range m.scans {
 		scan.cancel()
-		scan.owner.unconfirmFiles()
+		m.unconfirmFiles(scan.directory)
 	}
+	m.refreshRows()
 }
 
 func (m *model) stopScans() {
@@ -145,9 +147,22 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if !msg.done {
 		if dir == session.owner && session.ctx.Err() == nil {
 			if msg.Key != "" {
-				dir.files[msg.Key] = msg.Probed
+				f := msg.Probed
+				m.files[f.Path] = f
+				status := m.filter.Match(f, m.links).Status
+				if !f.Confirmed || m.matches[f.Path] != status {
+					m.matches[f.Path] = status
+					if !f.Confirmed || status != workspace.Matched {
+						delete(m.selected, f.Path)
+					}
+					m.refreshRows()
+				}
 			} else {
-				dir.files, dir.folders = msg.Files, msg.Folders
+				maps.DeleteFunc(m.files, func(_ string, f media.File) bool { return f.Directory == path })
+				for _, f := range msg.Files {
+					m.files[f.Path] = f
+				}
+				dir.folders = msg.Folders
 				m.rebuildTree()
 			}
 		}
@@ -160,20 +175,23 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 		return nil
 	}
 	if dir != session.owner {
-		return m.startScan(path)
+		cmd := m.startScan(path)
+		m.refreshRows()
+		return cmd
 	}
 	if session.ctx.Err() != nil {
+		m.applyFilter()
 		return nil
 	}
 	if probe := m.dependencies[deps.FFprobe]; probe.Ready && probe.Path != session.probe {
-		return m.startScan(path)
+		cmd := m.startScan(path)
+		m.refreshRows()
+		return cmd
 	}
 	if msg.err != nil {
 		dir.err = msg.err
-		dir.unconfirmFiles()
-		if m.query() != "" {
-			m.refreshRows()
-		}
+		m.unconfirmFiles(path)
+		m.applyFilter()
 	}
 	return nil
 }

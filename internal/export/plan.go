@@ -9,6 +9,7 @@ import (
 
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
+	"nabe/internal/workspace"
 )
 
 type Selection struct {
@@ -105,7 +106,7 @@ func cloneEntries(entries []Entry) []Entry {
 type Preview struct {
 	entries   []Entry
 	settings  Settings
-	filter    Filter
+	filter    workspace.Filter
 	workspace Workspace
 }
 
@@ -114,7 +115,7 @@ func (p Preview) Entries() []Entry { return cloneEntries(p.entries) }
 type Request struct {
 	Workspace Workspace
 	Selected  map[string]filesystem.Stamp
-	Filter    Filter
+	Filter    workspace.Filter
 	Settings
 }
 
@@ -129,7 +130,7 @@ func (r Request) Preview() (Preview, error) {
 // Finalize rechecks the whole batch. Only an overwrite requires approval
 // of the very same file and directory entry seen at preview time.
 func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisions, ffprobe string) (Plan, error) {
-	if preview.settings != r.Settings || !preview.filter.equal(r.Filter) {
+	if preview.settings != r.Settings || !preview.filter.Equal(r.Filter) {
 		return Plan{}, errors.New("preview the current export settings before finalizing")
 	}
 	if len(preview.entries) != len(r.Selected) {
@@ -176,7 +177,7 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 		}
 		if entry.Problem == nil && entry.Decision != Skip {
 			if r.Danmaku.Enabled {
-				entry.XML, entry.Problem = chooseXML(preview.workspace.Danmaku(entry.Input.Path), r.Workspace.Danmaku(entry.Input.Path), choice.XML)
+				entry.XML, entry.Problem = chooseXML(preview.workspace, r.Workspace, entry.Input.Path, choice.XML)
 			}
 			if entry.Problem == nil {
 				entry.Problem = r.inspectMedia(ctx, &entry, ffprobe, choice.Omit)
@@ -254,7 +255,7 @@ func (r Request) review(previous *Preview) ([]Entry, *batchTargets, error) {
 		case err != nil:
 			entry.Problem = err
 		default:
-			if match := r.Filter.Match(file); match.Status != Matched {
+			if match := r.Filter.Match(file, r.Workspace.links); match.Status != workspace.Matched {
 				entry.Problem = fmt.Errorf("input filter: %s %s", match.Status, match.Detail)
 			}
 		}
@@ -286,29 +287,29 @@ func validDecision(choice Decision) bool {
 	return choice == "" || choice == Skip || choice == Replace || choice == KeepBoth
 }
 
-func chooseXML(before, now DanmakuLinks, explicit *Selection) (Selection, error) {
+func chooseXML(before, now Workspace, video string, explicit *Selection) (Selection, error) {
 	var choice Selection
 	if explicit == nil {
-		if before.Ambiguous() || now.Ambiguous() {
-			return Selection{}, errors.New("choose a danmaku XML or explicitly disable it for this video")
+		previous, current := before.links.XML[video], now.links.XML[video]
+		if len(previous) == 0 && len(current) == 0 {
+			return choice, nil
 		}
-		if len(before.XML) == 0 && len(now.XML) == 0 {
-			return Selection{}, nil
+		if len(previous) == 0 || len(current) == 0 {
+			return choice, errors.New("danmaku candidates changed since preview")
 		}
-		if len(before.XML) != 1 || len(now.XML) != 1 {
-			return Selection{}, errors.New("danmaku candidates changed since preview")
+		if len(previous) > 1 || len(current) > 1 || len(before.links.Videos[previous[0]]) > 1 || len(now.links.Videos[current[0]]) > 1 {
+			return choice, errors.New("choose a danmaku XML or explicitly disable it for this video")
 		}
-		choice = Selection{before.XML[0].Path, before.XML[0].Stamp}
+		choice = Selection{previous[0], before.files[previous[0]].Stamp}
 	} else {
 		choice = *explicit
 		if choice == (Selection{}) {
 			return choice, nil
 		}
 	}
-	for _, group := range []DanmakuLinks{before, now} {
-		if !slices.ContainsFunc(group.XML, func(f media.File) bool {
-			return f.Confirmed && f.Path == choice.Path && f.Stamp == choice.Stamp && f.Stamp.Identity != ""
-		}) {
+	for _, w := range []Workspace{before, now} {
+		file := w.files[choice.Path]
+		if !slices.Contains(w.links.XML[video], choice.Path) || !file.Confirmed || file.Stamp != choice.Stamp || file.Stamp.Identity == "" {
 			return Selection{}, fmt.Errorf("unconfirmed or changed danmaku XML: %s", choice.Path)
 		}
 	}
@@ -339,7 +340,7 @@ func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string, omit [
 	}
 	file := r.Workspace.files[e.Input.Path]
 	file.Media = &source
-	if r.Filter.Match(file).Status != Matched {
+	if r.Filter.Match(file, r.Workspace.links).Status != workspace.Matched {
 		return fmt.Errorf("probed input no longer matches filter: %s", file.Path)
 	}
 	e.Duration = source.Duration()

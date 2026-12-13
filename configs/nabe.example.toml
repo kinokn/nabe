@@ -10,12 +10,21 @@ database_file = "data/nabe-index.db"
 language = "en" # en or zh
 theme_file = "" # Optional JSON palette override, e.g. {"focus":"#94E2D5"}.
 
-# The remaining settings describe export plans. They do not filter the browser
-# or start an encode. For clip.mkv the default output name is clip.av1.mp4.
-[input_filter]
-include = [] # Filename globs, case-insensitive. An empty list includes all candidate videos.
-exclude = [] # Filename globs that take precedence over include.
-codec = []   # Main video codec names from ffprobe, e.g. ["h264", "hevc"].
+# Shared by all working directories. Empty values mean Any.
+[filter]
+# extensions = [".mp4", ".mkv", ".xml"] # Defaults to all supported extensions, including .xml.
+include = [] # Case-insensitive filename globs.
+exclude = [] # Takes precedence over include.
+codec = [] # ffprobe video codecs, e.g. ["h264", "hevc"].
+size = "" # MiB, inclusive min..max. Either endpoint may be omitted.
+modified = "" # Local dates YYYY-MM-DD..YYYY-MM-DD or 7d for today and six previous days.
+width = "" # Pixels, min..max.
+height = ""
+duration = "" # Seconds, min..max.
+output = "" # yes, no or empty.
+danmaku = "" # yes, no or empty.
+
+[links] # Absolute XML or output path = video path. Empty target disables automatic matching.
 
 [encoding]
 codec = "av1" # av1, hevc (H.265) or h264 (H.264).

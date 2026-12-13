@@ -2,6 +2,7 @@ package media
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"nabe/internal/filesystem"
@@ -14,17 +15,19 @@ const (
 	XML   Kind = "xml"
 )
 
+var Extensions = []string{".xml", ".mp4", ".mkv", ".flv", ".mov", ".avi", ".webm", ".ts", ".m4v",
+	".mpeg", ".mpg", ".m2ts", ".mts", ".wmv", ".asf", ".3gp", ".3g2", ".ogv", ".vob", ".mxf"}
+
 // KindOf identifies scan candidates. The container and streams come from ffprobe.
 func KindOf(path string) Kind {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mp4", ".mkv", ".flv", ".mov", ".avi", ".webm", ".ts", ".m4v",
-		".mpeg", ".mpg", ".m2ts", ".mts", ".wmv", ".asf", ".3gp", ".3g2", ".ogv", ".vob", ".mxf":
-		return Video
-	case ".xml":
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".xml" {
 		return XML
-	default:
-		return ""
 	}
+	if slices.Contains(Extensions, ext) {
+		return Video
+	}
+	return ""
 }
 
 type File struct {

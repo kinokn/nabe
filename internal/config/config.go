@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"nabe/configs"
 	"nabe/internal/export"
 	"nabe/internal/filesystem"
+	"nabe/internal/media"
+	"nabe/internal/workspace"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -24,7 +27,8 @@ type Settings struct {
 	Language           string   `toml:"language"`
 	ThemeFile          string   `toml:"theme_file"`
 
-	InputFilter export.InputFilter `toml:"input_filter"`
+	Filter workspace.Rules     `toml:"filter"`
+	Links  workspace.Overrides `toml:"links"`
 	export.Settings
 
 	Base    string `toml:"-"`
@@ -57,6 +61,7 @@ func Load(base, path string) (Settings, error) {
 
 func decode(base, path string, data []byte) (Settings, error) {
 	var c Settings
+	c.Filter.Extensions = slices.Clone(media.Extensions)
 	if err := toml.Unmarshal([]byte(configs.Example), &c); err != nil {
 		return c, fmt.Errorf("invalid embedded configuration: %w", err)
 	}
@@ -104,7 +109,10 @@ func decode(base, path string, data []byte) (Settings, error) {
 		}
 		c.Export.Directory = absolute
 	}
-	if _, err := c.InputFilter.Compile(); err != nil {
+	if _, err := c.Filter.Compile(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.Links.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := c.Settings.Validate(); err != nil {

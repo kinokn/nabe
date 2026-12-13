@@ -24,7 +24,6 @@ type settingsDialog struct {
 	dirs     []string
 	language string
 	cursor   int
-	saving   bool
 	err      error
 }
 
@@ -121,6 +120,12 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			return m.browseTo(p.dirs[p.cursor-1])
 		}
 		if key == "enter" && p.err == nil && !p.loading {
+			if m.settings == nil {
+				next := m.config
+				next.WorkingDirs = append(slices.Clone(next.WorkingDirs), p.path)
+				m.picker = nil
+				return m.save(next)
+			}
 			s := m.settings
 			s.dirs = append(s.dirs, p.path)
 			s.cursor, s.err = len(s.dirs), nil
@@ -134,9 +139,7 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 	s, key := m.settings, msg.String()
-	if s.saving {
-		return nil
-	}
+
 	if key == "esc" || key == "q" || key == "ctrl+c" {
 		m.settings = nil
 		if key == "ctrl+c" {
@@ -187,9 +190,14 @@ func (m *model) saveSettings() tea.Cmd {
 		m.settings = nil
 		return nil
 	}
-	before, next := m.config, m.config
+	next := m.config
 	next.WorkingDirs, next.Language = s.dirs, s.language
-	s.saving, s.err = true, nil
+	return m.save(next)
+}
+
+func (m *model) save(next config.Settings) tea.Cmd {
+	before := m.config
+	m.saving = true
 	return func() tea.Msg {
 		saved, err := config.Save(before, next)
 		return settingsSaved{next: saved, err: err}
@@ -197,18 +205,29 @@ func (m *model) saveSettings() tea.Cmd {
 }
 
 func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
+	m.saving = false
 	if msg.err != nil {
-		m.settings.saving, m.settings.err = false, msg.err
+		if m.settings != nil {
+			m.settings.err = msg.err
+		} else {
+			m.status = msg.err.Error()
+		}
 		return nil
 	}
 	if msg.next.Language != m.config.Language {
 		m.setLanguage(msg.next.Language)
 	}
 	dirsChanged := !slices.Equal(msg.next.WorkingDirs, m.config.WorkingDirs)
-	m.config, m.settings = msg.next, nil
+	linksChanged, filterChanged := m.linking != nil, m.editor != nil
+	m.config, m.settings, m.editor, m.linking = msg.next, nil, nil, nil
 	m.notify("status.settings_saved")
 	if dirsChanged {
 		return m.syncDirectories()
+	}
+	if linksChanged {
+		m.rebuildTree()
+	} else if filterChanged {
+		m.applyFilter()
 	}
 	return nil
 }
@@ -243,13 +262,10 @@ func (m *model) settingsLines(width int) []string {
 			lines = append(lines, m.menuLine(i == s.cursor, tail(safe(dirs[i]), width-2)))
 		}
 	}
-	lines = append(lines, m.text("settings.directory_keys"))
 	if s.err != nil {
 		lines = append(lines, clip(safe(s.err.Error()), width))
 	}
-	if s.saving {
-		lines = append(lines, m.text("settings.saving"))
-	}
+
 	return lines
 }
 
@@ -257,7 +273,7 @@ func (m *model) pickerLines(width int) []string {
 	p := m.picker
 	lines := []string{m.skin.Muted.Render(tail(safe(p.path), width))}
 	if p.input.Focused() {
-		return append(lines, p.input.View(), m.text("picker.path_hint"))
+		return append(lines, p.input.View())
 	}
 	page := m.dialogPage()
 	top := windowTop(0, p.cursor, page)
@@ -278,9 +294,6 @@ func (m *model) pickerLines(width int) []string {
 	}
 	if p.err != nil {
 		lines = append(lines, clip(safe(p.err.Error()), width))
-	}
-	if !p.loading && p.err == nil {
-		lines = append(lines, m.text("picker.hint"))
 	}
 	return lines
 }

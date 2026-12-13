@@ -28,32 +28,23 @@ func TestPossibleOutputsAndInputs(t *testing.T) {
 		files = append(files, indexed(archive, name))
 	}
 	roots := []string{anime, archive, enc}
-	ws := NewWorkspace(roots, files)
+
 	options := testSettings()
-	links, err := NewAssociations(ws, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, links.PossibleOutputs(source.Path), beside, number, flat, preserve)
-	assertFiles(t, links.PossibleInputs(number.Path), another, source)
-	assertFiles(t, links.PossibleInputs(alias.Path), another)
+	links := NewWorkspace(roots, files, options, nil).links
+	assertFiles(t, links.Outputs[source.Path], beside, number, flat, preserve)
+	assertFiles(t, links.Inputs[number.Path], another, source)
+	assertFiles(t, links.Inputs[alias.Path], another)
 	options.Encoding.Codec = media.H264
-	links, err = NewAssociations(ws, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, links.PossibleOutputs(source.Path))
+	links = NewWorkspace(roots, files, options, nil).links
+	assertFiles(t, links.Outputs[source.Path])
 	// The same output can be a literal match and a numbered copy.
 	original := indexed(anime, "act.mkv")
 	literal := indexed(anime, "act (1).mkv")
 	output := indexed(archive, "act (1).mp4")
-	ws = NewWorkspace(roots, append(files, original, literal, output))
+	files = append(files, original, literal, output)
 	options.Export.Name = "{name}"
-	links, err = NewAssociations(ws, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, links.PossibleInputs(output.Path), literal, original)
+	links = NewWorkspace(roots, files, options, nil).links
+	assertFiles(t, links.Inputs[output.Path], literal, original)
 }
 
 func TestDanmakuAssociation(t *testing.T) {
@@ -63,37 +54,26 @@ func TestDanmakuAssociation(t *testing.T) {
 	files := []media.File{
 		video, xml, indexed(root, "other/movie.xml"), indexed(root, "show/unrelated.xml"),
 	}
-	ws := NewWorkspace([]string{root}, files)
-	options := testSettings()
-	links, err := NewAssociations(ws, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	one := links.Danmaku(video.Path)
-	assertFiles(t, one.XML, xml)
-	assertFiles(t, one.Videos, video)
-	assertFiles(t, links.Danmaku(xml.Path).Videos, video)
-	if one.Ambiguous() {
-		t.Fatal("unique link reported as ambiguous")
-	}
+	ws := NewWorkspace([]string{root}, files, testSettings(), nil)
+	assertFiles(t, ws.links.XML[video.Path], xml)
+	assertFiles(t, ws.links.Videos[xml.Path], video)
 	plain := indexed(root, "plain.flv")
 	files = append(files, plain, indexed(root, "show/movie.mp4"), indexed(root, "show/movie.XML"))
-	many, err := NewAssociations(NewWorkspace([]string{root}, files), options)
-	if err != nil {
-		t.Fatal(err)
+	ws = NewWorkspace([]string{root}, files, testSettings(), nil)
+	if len(ws.links.XML[video.Path]) != 2 || len(ws.links.Videos[xml.Path]) != 2 {
+		t.Fatalf("missing ambiguous candidates: %+v", ws.links)
 	}
-	if group := many.Danmaku(video.Path); !group.Ambiguous() || len(group.XML) != 2 || len(group.Videos) != 2 {
-		t.Fatalf("missing ambiguous candidates: %+v", group)
-	}
-	if group := many.Danmaku(plain.Path); group.Ambiguous() || len(group.XML) != 0 {
-		t.Fatalf("video without XML: %+v", group)
-	}
+	assertFiles(t, ws.links.XML[plain.Path])
 }
 
-func assertFiles(t *testing.T, got []media.File, want ...media.File) {
+func assertFiles(t *testing.T, got []string, want ...media.File) {
 	t.Helper()
-	if !slices.Equal(got, want) {
-		t.Fatalf("files = %+v, want %+v", got, want)
+	var paths []string
+	for _, f := range want {
+		paths = append(paths, f.Path)
+	}
+	if !slices.Equal(got, paths) {
+		t.Fatalf("paths = %v, want %v", got, paths)
 	}
 }
 
@@ -104,19 +84,13 @@ func TestMKVNumberedNameAndLiteralSuffix(t *testing.T) {
 	copy := indexed(root, "EP01.av1 (1).mkv")
 	mp4 := indexed(root, "EP01.av1.mp4")
 	literal := indexed(root, "EP01.mp4.mkv")
-	ws := NewWorkspace([]string{root}, []media.File{input, standard, copy, mp4, literal})
+	files := []media.File{input, standard, copy, mp4, literal}
 	s := testSettings()
 	s.Export.Container = "mkv"
-	links, err := NewAssociations(ws, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, links.PossibleOutputs(input.Path), copy, standard)
-	assertFiles(t, links.PossibleInputs(copy.Path), input)
+	links := NewWorkspace([]string{root}, files, s, nil).links
+	assertFiles(t, links.Outputs[input.Path], copy, standard)
+	assertFiles(t, links.Inputs[copy.Path], input)
 	s.Export.Name = "{name}.mp4"
-	links, err = NewAssociations(ws, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFiles(t, links.PossibleOutputs(input.Path), literal)
+	links = NewWorkspace([]string{root}, files, s, nil).links
+	assertFiles(t, links.Outputs[input.Path], literal)
 }

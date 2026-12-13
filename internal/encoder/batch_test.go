@@ -85,7 +85,7 @@ func finalize(t *testing.T, m deps.Manager, settings export.Settings, d export.D
 			selected[path] = stamp
 		}
 	}
-	r := export.Request{Workspace: export.NewWorkspace([]string{m.Base}, files), Settings: settings, Selected: selected}
+	r := export.Request{Workspace: export.NewWorkspace([]string{m.Base}, files, settings, nil), Settings: settings, Selected: selected}
 	preview, err := r.Preview()
 	if err != nil {
 		t.Fatal(err)

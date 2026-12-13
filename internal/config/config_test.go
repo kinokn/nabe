@@ -54,7 +54,7 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		"[encoding]\ncodec = 'vp9'", "[encoding]\ncq = 64", "[encoding]\ncodec = 'hevc'\ncq = 52",
 		"[encoding]\npreset = 'p0'", "[encoding]\naudio = 'mp3'", "[export]\ncontainer = 'mov'",
 		"[danmaku]\nscroll_seconds = nan", "[danmaku]\nfont_reference_height = 0",
-		"[input_filter]\ninclude = ['*[']",
+		"[filter]\ninclude = ['*[']", "[links]\n'relative.xml' = ''", "[input_filter]\ncodec=['av1']",
 		"[export]\nstructure = 'nested'",
 	} {
 		if err := os.WriteFile(path, []byte(input+"\n"), 0600); err != nil {

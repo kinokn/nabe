@@ -43,7 +43,7 @@ func run(args []string) error {
 	manual := flags.Bool("manual", false, "setup: print checksums and manual installation commands")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: nabe [options] | nabe doctor [options] | nabe setup [--download | --rescan | --manual] [options]")
-		fmt.Fprintln(flags.Output(), "  nabe         Browse working directories and inspect videos")
+		fmt.Fprintln(flags.Output(), "  nabe         Filter, link and select videos and XML in the workspace")
 		fmt.Fprintln(flags.Output(), "  nabe doctor  Check media tools, working directories and NVENC support")
 		fmt.Fprintln(flags.Output(), "  nabe setup   Open the media tool wizard")
 		flags.PrintDefaults()

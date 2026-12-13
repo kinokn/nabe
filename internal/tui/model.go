@@ -2,13 +2,17 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
+	"nabe/internal/filesystem"
 	"nabe/internal/i18n"
+	"nabe/internal/media"
 	"nabe/internal/scanner"
 	"nabe/internal/theme"
+	"nabe/internal/workspace"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -24,10 +28,20 @@ type model struct {
 	directories               map[string]*directoryScan
 	scans                     map[string]*scanSession
 	tree                      *node
+	files                     map[string]media.File
+	links                     workspace.Links
+	filter                    workspace.Filter
+	matches                   map[string]workspace.MatchStatus
+	selected                  map[string]filesystem.Stamp
+	showAll                   bool
+	editor                    *filterEditor
+	linking                   *linkDialog
+	saving                    bool
 	rows                      []row
 	cursor, top, detailScroll int
 	expanded, searchCollapsed map[string]bool
 	details, help             bool
+	helpScroll                int
 	search                    textinput.Model
 	status                    string
 	dependencyManager         *deps.Manager
@@ -46,6 +60,7 @@ func newModel() *model {
 	return &model{
 		language: "en", version: "dev", width: 100, height: 28, skin: theme.Default().Styles(),
 		expanded: map[string]bool{"": true}, searchCollapsed: make(map[string]bool), search: search,
+		files: make(map[string]media.File), selected: make(map[string]filesystem.Stamp),
 		directories: make(map[string]*directoryScan), scans: make(map[string]*scanSession),
 	}
 }
@@ -62,6 +77,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.search.Width = max(1, m.width-3)
+		if m.editor != nil {
+			m.editor.input.Width = max(1, m.width-8-min((m.width-4)/2, 17))
+		}
+		if m.linking != nil {
+			m.linking.search.Width = max(1, m.width-8)
+		}
 	case scanMsg:
 		cmd = m.onScan(msg)
 	case foldersMsg:
@@ -84,6 +106,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.setup.input, cmd = m.setup.input.Update(msg)
 		case m.picker != nil && m.picker.input.Focused():
 			m.picker.input, cmd = m.picker.input.Update(msg)
+		case m.editor != nil && m.editor.input.Focused():
+			cmd = m.updateFilterInput(msg)
+		case m.linking != nil && m.linking.search.Focused():
+			cmd = m.updateLinkSearch(msg)
 		case m.search.Focused():
 			cmd = m.updateSearch(msg)
 		}
@@ -94,9 +120,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
+	m.status = ""
 	switch {
+	case m.saving:
+		return nil
 	case m.setup != nil:
 		return m.setupKey(msg)
+	case m.editor != nil:
+		return m.filterKey(msg)
+	case m.linking != nil:
+		return m.linkKey(msg)
 	case m.picker != nil:
 		return m.pickerKey(msg)
 	case m.settings != nil:
@@ -104,6 +137,7 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case key == "ctrl+c":
 		return tea.Quit
 	case m.help:
+		m.helpScroll = moveCursor(key, m.helpScroll, len(m.helpLines(m.width-4))-m.treePage()+1, m.treePage())
 		if key == "esc" || key == "?" || key == "q" {
 			m.help = false
 		}
@@ -132,30 +166,47 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 			m.notify("status.scan_cancelled")
 		}
 	case "r":
-		m.status = ""
 		return m.refreshAll()
 	case "?":
 		m.help = true
+		m.helpScroll = 0
 	case "/":
 		return m.search.Focus()
 	case "s":
 		m.openSettings()
+	case "f":
+		m.editor = &filterEditor{draft: m.config.Filter}
+	case "v":
+		m.showAll = !m.showAll
+		m.refreshRows()
+	case " ":
+		m.toggleSelection()
+	case "a":
+		m.openLinks()
+	case "x":
+		if n := m.current(); !m.details && n != nil && n.dir != nil {
+			next := m.config
+			next.WorkingDirs = slices.DeleteFunc(slices.Clone(next.WorkingDirs), func(path string) bool { return path == n.path })
+			return m.save(next)
+		}
 	case "d":
-		m.openSettings()
 		return m.browseTo(m.config.Base)
 	case "tab":
 		m.details = !m.details
-	case "1", "2", " ", "e", "delete":
+	case "e", "c":
 		m.notify("status.operations_disabled")
 	case "left", "h", "right", "l", "enter":
 		if key == "enter" && len(m.config.WorkingDirs) == 0 {
-			m.openSettings()
 			return m.browseTo(m.config.Base)
 		}
-		m.treeKey(key)
+		if m.details && (key == "left" || key == "h" || key == "enter") {
+			m.details = false
+		} else if !m.details {
+			m.treeKey(key)
+		}
 	default:
 		if m.details {
-			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(m.detailWidth())), m.treePage())
+			m.detailScroll = moveCursor(key, m.detailScroll, len(m.detailLines(m.detailWidth()))-m.treePage()+1, m.treePage())
 		} else {
 			before := m.cursor
 			m.cursor = moveCursor(key, m.cursor, len(m.rows), m.treePage())
@@ -182,8 +233,6 @@ func (m *model) treeKey(key string) {
 	if n.fileKey != "" {
 		if key == "enter" || key == "right" || key == "l" {
 			m.details = true
-		} else if m.details {
-			m.details = false
 		} else {
 			m.selectPath(n.parent.path)
 		}
@@ -225,15 +274,10 @@ func (m *model) selectPath(path string) bool {
 	return false
 }
 
-func (m *model) rebuildTree() {
-	m.tree = makeTree(m.config.WorkingDirs, m.directories)
-	m.refreshRows()
-}
-
 func (m *model) refreshRows() {
 	current := m.current()
 	detailScroll := m.detailScroll
-	m.rows = treeRows(m.tree, m.expanded, m.searchCollapsed, m.query())
+	m.rows = m.treeRows()
 	m.cursor = max(0, min(m.cursor, len(m.rows)-1))
 	if current != nil {
 		for candidate := current; candidate != nil; candidate = candidate.parent {
