@@ -18,56 +18,67 @@ import (
 )
 
 func TestFailedInstallPreservesExistingTools(t *testing.T) {
-	for _, scenario := range []string{"http failure", "checksum mismatch", "cancelled"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		want   string
+	}{
+		{502, "HTTP 502"},
+		{200, "archive SHA256"},
+		{403, "archive SHA256"},
+		{404, "archive SHA256"},
+		{429, "archive SHA256"},
+		{0, "cancelled"},
+	} {
+		t.Run(fmt.Sprintf("%d/%s", test.status, test.want), func(t *testing.T) {
 			bin := t.TempDir()
 			manager := Manager{Bin: bin, Temp: t.TempDir()}
 			oldDir := filepath.Join(bin, ".nabe-tools.previous")
 			if err := os.Mkdir(oldDir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{FFmpeg, FFprobe} {
-				if err := os.WriteFile(filepath.Join(oldDir, name), []byte(name), 0755); err != nil {
-					t.Fatal(err)
-				}
+			oldTool := filepath.Join(oldDir, Danmaku)
+			if err := os.WriteFile(oldTool, []byte("previous"), 0755); err != nil {
+				t.Fatal(err)
 			}
-			before := []byte(`{"ffmpeg":".nabe-tools.previous","ffprobe":".nabe-tools.previous"}`)
+			before := []byte(`{"DanmakuFactory":".nabe-tools.previous"}`)
 			if err := os.WriteFile(manager.activePath(), before, 0600); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch scenario {
-				case "http failure":
-					w.WriteHeader(http.StatusBadGateway)
-				case "checksum mismatch":
+				switch {
+				case r.URL.Path == "/release":
+					if test.status == 200 || test.status == 502 {
+						t.Errorf("unexpected fallback after HTTP %d", test.status)
+					}
 					fmt.Fprint(w, "wrong")
-				case "cancelled":
+				case test.status == 200:
+					fmt.Fprint(w, "wrong")
+				case test.status == 0:
 					cancel()
 					<-r.Context().Done()
+				default:
+					w.WriteHeader(test.status)
 				}
 			}))
 			defer server.Close()
-			a := Asset{Name: "FFmpeg + ffprobe", URL: server.URL, Bytes: 5,
+			a := Asset{Name: Danmaku, URL: server.URL, FallbackURL: server.URL + "/release", Bytes: 5,
 				SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("right")))}
 			err := manager.Install(ctx, []Asset{a}, func(Progress) {})
-			want := map[string]string{"http failure": "HTTP 502", "checksum mismatch": "archive SHA256", "cancelled": "context canceled"}
-			if err == nil || !strings.Contains(err.Error(), want[scenario]) {
+			if test.status == 0 {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation lost: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("install error = %v", err)
-			}
-			if scenario == "cancelled" && !errors.Is(err, context.Canceled) {
-				t.Fatalf("cancellation lost: %v", err)
 			}
 			after, err := os.ReadFile(manager.activePath())
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("active pointer changed: %s, %v", after, err)
 			}
-			for _, name := range []string{FFmpeg, FFprobe} {
-				data, err := os.ReadFile(filepath.Join(oldDir, name))
-				if err != nil || string(data) != name {
-					t.Fatalf("existing %s changed: %s, %v", name, data, err)
-				}
+			if data, err := os.ReadFile(oldTool); err != nil || string(data) != "previous" {
+				t.Fatalf("existing tool changed: %s, %v", data, err)
 			}
 			entries, err := os.ReadDir(bin)
 			if err != nil || len(entries) != 2 {
@@ -91,7 +102,7 @@ func TestInstallStopsOnUnreadableToolIndex(t *testing.T) {
 }
 
 func TestInstallOnlyActivatesVerifiedTools(t *testing.T) {
-	for _, scenario := range []string{"valid", "symlink", "duplicate", "bad digest", "cancel before activation"} {
+	for _, scenario := range []string{"valid", "API metadata", "symlink", "duplicate", "bad digest", "cancel before activation"} {
 		t.Run(scenario, func(t *testing.T) {
 			var archive bytes.Buffer
 			gz := gzip.NewWriter(&archive)
@@ -126,10 +137,23 @@ func TestInstallOnlyActivatesVerifiedTools(t *testing.T) {
 			if err := errors.Join(tw.Close(), gz.Close()); err != nil {
 				t.Fatal(err)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(archive.Bytes()) }))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if scenario == "API metadata" && r.URL.Path == "/" {
+					if r.Header.Get("Accept") != "application/octet-stream" {
+						t.Error("asset request did not ask for binary data")
+					}
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					fmt.Fprint(w, "{}")
+					return
+				}
+				w.Write(archive.Bytes())
+			}))
 			defer server.Close()
 			asset := Asset{Name: FFprobe, Version: "1.0", URL: server.URL, Archive: "tar.gz", Files: []Member{member},
 				Bytes: int64(archive.Len()), SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))}
+			if scenario == "API metadata" {
+				asset.Accept, asset.FallbackURL = "application/octet-stream", server.URL+"/release"
+			}
 			manager := Manager{Bin: t.TempDir(), Temp: t.TempDir()}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -143,7 +167,7 @@ func TestInstallOnlyActivatesVerifiedTools(t *testing.T) {
 					}
 				}
 			})
-			if scenario != "valid" {
+			if scenario != "valid" && scenario != "API metadata" {
 				if err == nil || scenario == "cancel before activation" && !errors.Is(err, context.Canceled) {
 					t.Fatalf("install: %v", err)
 				}

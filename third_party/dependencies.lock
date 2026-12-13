@@ -22,6 +22,7 @@
       "source": "https://github.com/hihkm/DanmakuFactory/tree/1c575c6cda49d32457fd3d7436c722c8999c0633",
       "url": "https://api.github.com/repos/hihkm/DanmakuFactory/releases/assets/471245242",
       "accept": "application/octet-stream",
+      "fallback_url": "https://github.com/hihkm/DanmakuFactory/releases/download/dev/DanmakuFactory-dev-linux-x86_64-CLI.tar.gz",
       "sha256": "a7c50a5d1173c4489c0810eb010ed4d180cfa72bb9846f5ba31d69b4be725e19",
       "bytes": 300698,
       "archive": "tar.gz",

@@ -21,6 +21,7 @@ var Names = [3]string{FFmpeg, FFprobe, Danmaku}
 type Asset struct {
 	Name, Version, Platform, License string
 	Source, URL, Accept              string
+	FallbackURL                      string `json:"fallback_url"`
 	SHA256, Archive                  string
 	Bytes                            int64
 	Files                            []Member
@@ -52,6 +53,11 @@ func (a Asset) ManualCommands(target string) []string {
 		args = " -H " + quote("Accept: "+a.Accept)
 	}
 	download := "curl -fL" + args + " " + quote(a.URL) + " -o " + filename
+	if a.FallbackURL != "" {
+		// curl -f alone treats a successful metadata response as an archive.
+		download = "if ! mime=$(" + download + " -w '%{content_type}') || printf '%s' \"$mime\" | grep -qi json; then\n" +
+			"  curl -fL " + quote(a.FallbackURL) + " -o " + filename + "\nfi"
+	}
 	var members, targets []string
 	target = quote(target)
 	for _, file := range a.Files {
@@ -63,7 +69,7 @@ func (a Asset) ManualCommands(target string) []string {
 		extract = "tar -xzf "
 	}
 	return []string{
-		download,
+		download + " &&",
 		fmt.Sprintf("printf '%%s  %%s\\n' %s %s | sha256sum -c - &&", quote(a.SHA256), filename),
 		"mkdir -p -- " + target + " &&",
 		extract + filename + " -C " + target + " --strip-components=" + fmt.Sprint(strings.Count(path.Clean(a.Files[0].Member), "/")) + " -- " + strings.Join(members, " ") + " &&",

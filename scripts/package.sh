@@ -135,6 +135,8 @@ smoke() {
             fi
             [[ "$report" == *"3 dependencies unavailable"* ]]
             env -i PATH= "$sample/nabe" setup --manual > "$work/manual.txt"
+            bash -n "$work/manual.txt"
+            grep -Fq "github.com/hihkm/DanmakuFactory/releases/download/" "$work/manual.txt"
             grep -Fq "sha256sum -c" "$work/manual.txt"
             cmp -- "$sample/conf/nabe.example.toml" "$sample/conf/nabe.toml"
         fi

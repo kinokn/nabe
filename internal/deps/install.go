@@ -197,6 +197,21 @@ func download(ctx context.Context, client *http.Client, a Asset, file *os.File, 
 	if err != nil {
 		return err
 	}
+	// GitHub's asset API may return metadata or throttle anonymous requests.
+	// The browser URL follows a moving release tag, so use the same lock below.
+	if a.FallbackURL != "" && (resp.StatusCode == http.StatusForbidden ||
+		resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json")) {
+		resp.Body.Close()
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, a.FallbackURL, nil)
+		if err != nil {
+			return err
+		}
+		resp, err = client.Do(req)
+		if err != nil {
+			return err
+		}
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)

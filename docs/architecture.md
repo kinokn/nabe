@@ -39,4 +39,4 @@ SQLite 按目录保存挂载标识和 JSON 文件表。非 UTF-8 路径仅供当
 
 主配置加载时记录内容摘要。保存时重新验证草稿和新增目录，核对原路径及内容，保留权限并用同目录暂存文件替换。外部编辑会触发冲突。最后一次核对与替换之间仍有竞争窗口。
 
-工具向导的搜索路径单独存于 `conf/dependency-paths.toml`。修改搜索路径和自动安装共用批次锁。安装器按 `third_party/dependencies.lock` 校验归档、成员及工具兼容性，全部通过后一次切换 `bin/.nabe-dependencies.json`，失败不替换旧工具。下载只使用锁定的地址，遇到限流或其他 HTTP 错误时报告失败。
+工具向导的搜索路径单独存于 `conf/dependency-paths.toml`。修改搜索路径和自动安装共用批次锁。GitHub 资产 API 返回 403、404、429 或成功响应只有 JSON 元数据时，安装器会改用清单中的 DanmakuFactory 发布页下载地址。该地址的内容可能随发布标签变化，两条路径都必须通过 `third_party/dependencies.lock` 指定的大小、归档和成员哈希校验。工具兼容性检查通过后才一次切换 `bin/.nabe-dependencies.json`，失败不替换旧工具。
