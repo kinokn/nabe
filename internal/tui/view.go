@@ -237,6 +237,8 @@ func (m *model) View() string {
 		return m.linkView()
 	case m.picker != nil || m.settings != nil:
 		return m.settingsView()
+	case m.exporting != nil:
+		return m.exportView()
 	default:
 		return m.workspaceView()
 	}

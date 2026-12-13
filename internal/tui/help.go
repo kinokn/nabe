@@ -7,7 +7,7 @@ import (
 )
 
 func (m *model) typing() bool {
-	return m.search.Focused() || m.editor != nil && m.editor.input.Focused() ||
+	return m.exportTyping() || m.search.Focused() || m.editor != nil && m.editor.input.Focused() ||
 		m.linking != nil && m.linking.search.Focused() || m.picker != nil && m.picker.input.Focused() ||
 		m.setup != nil && m.setup.page == setupEdit
 }
@@ -48,11 +48,17 @@ func (m *model) helpLines() []string {
 		}
 	case m.picker != nil:
 		group("picker.title", "picker.hint", "help.parent")
+	case m.exporting != nil:
+		group("help.actions")
+		add(m.exportKeys())
+		if m.exporting.detail == "" && m.exporting.form == nil && !m.exporting.xmlList && !m.exporting.batch {
+			add(m.text("export.help"))
+		}
 	case m.settings != nil:
 		group("settings.title", "settings.directory_keys", "help.settings_edit")
 	default:
 		group("panel.files", "help.tree", "help.select", "help.filter", "help.search")
-		group("help.actions", "help.link", "help.scan", "help.settings", "help.quit", "help.disabled")
+		group("help.actions", "help.link", "help.scan", "help.settings", "help.quit", "help.export")
 		group("help.markers", "help.boxes", "help.symbols")
 	}
 	return lines

@@ -122,6 +122,12 @@ func (m *model) pickerKey(msg tea.KeyMsg) tea.Cmd {
 			return m.browseTo(p.dirs[p.cursor-1])
 		}
 		if key == "enter" && p.err == nil && !p.loading {
+			if m.exporting != nil {
+				f := m.exporting.form
+				f.draft.Export.Directory = p.path
+				m.picker = nil
+				return nil
+			}
 			if m.settings == nil {
 				next := m.config
 				next.WorkingDirs = append(slices.Clone(next.WorkingDirs), p.path)
@@ -307,7 +313,11 @@ func (m *model) settingsView() string {
 	width := m.width - 2
 	if p := m.picker; p != nil {
 		label := m.text("detail.path") + ": "
-		head := []string{m.title(m.text("picker.title"), ""), label + middle(safe(p.path), width-ansi.StringWidth(label))}
+		title := m.text("picker.title")
+		if m.exporting != nil {
+			title = m.text("export.directory")
+		}
+		head := []string{m.title(title, ""), label + middle(safe(p.path), width-ansi.StringWidth(label))}
 		hint := m.text("picker.hint")
 		if p.input.Focused() {
 			hint = m.text("picker.path_hint")

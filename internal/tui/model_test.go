@@ -98,7 +98,7 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	}
 }
 
-func TestFileBrowsingAndDisabledOperations(t *testing.T) {
+func TestFileBrowsingWithoutSelection(t *testing.T) {
 	t.Setenv("PATH", "")
 	base := t.TempDir()
 	root := filepath.Join(base, "work")
@@ -138,11 +138,11 @@ echo '{"streams":[{"codec_type":"video","codec_name":"av1","width":1280,"height"
 		{Type: tea.KeyRunes, Runes: []rune("e")}, {Type: tea.KeyRunes, Runes: []rune("c")},
 	} {
 		if cmd := m.key(key); cmd != nil {
-			t.Fatalf("disabled key %s returned an action", key.String())
+			t.Fatalf("unexpected action for %s without a selection", key.String())
 		}
 	}
 	if data, err := os.ReadFile(mp4); err != nil || string(data) != "media" {
-		t.Fatalf("disabled actions changed media: %q, %v", data, err)
+		t.Fatalf("browsing changed media: %q, %v", data, err)
 	}
 	for _, width := range []int{40, 100} {
 		m.width = width

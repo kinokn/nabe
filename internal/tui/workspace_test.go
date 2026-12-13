@@ -22,7 +22,7 @@ func (m *model) press(keys ...string) {
 			msg = tea.KeyMsg{Type: k}
 		}
 		_, cmd := m.Update(msg)
-		if m.saving {
+		if m.saving || cmd != nil && m.exporting != nil && m.exporting.pending != nil {
 			m.Update(cmd())
 		}
 	}
@@ -243,6 +243,14 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	if !slices.Equal(restarted.links.XML[remote], []string{xml}) || restarted.selectPath(remote) || len(restarted.selected) != 0 {
 		t.Fatal(restarted.View())
 	}
+	restarted.press("f", "ctrl+r", "s")
+	restarted.selectPath("")
+	restarted.press("space", "e")
+	d := restarted.exporting
+	if d == nil || len(d.videos) != 4 || len(d.xml) != 1 || d.entries[remote].XML.Path != xml || d.entries[a].XML.Path != "" {
+		t.Fatal("manual XML and its reference must export once", restarted.View())
+	}
+	restarted.press("esc", "space")
 	restarted.selectPath(xml)
 	restarted.press("a", "u")
 	if len(restarted.links.Videos[xml]) != 0 || restarted.config.Links[xml].Target != "" {

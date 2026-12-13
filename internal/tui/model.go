@@ -34,6 +34,7 @@ type model struct {
 	matches                   map[string]workspace.MatchStatus
 	selected                  map[string]filesystem.Stamp
 	showAll                   bool
+	exporting                 *exportDraft
 	editor                    *filterEditor
 	linking                   *linkDialog
 	saving                    bool
@@ -79,6 +80,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		resizeInput(&m.search, m.width-2)
 		switch {
+		case m.picker == nil && m.exportTyping():
+			resizeInput(&m.exporting.form.input, m.width-2)
 		case m.editor != nil && m.editor.input.Focused():
 			resizeInput(&m.editor.input, m.filterInputWidth())
 		case m.linking != nil:
@@ -88,6 +91,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case m.setup != nil && m.setup.page == setupEdit:
 			resizeInput(&m.setup.input, m.width-2)
 		}
+	case exportResult:
+		m.onExport(msg)
 	case scanMsg:
 		cmd = m.onScan(msg)
 	case foldersMsg:
@@ -114,11 +119,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.updateFilterInput(msg)
 		case m.linking != nil && m.linking.search.Focused():
 			cmd = m.updateLinkSearch(msg)
+		case m.exportTyping():
+			m.exporting.form.input, cmd = m.exporting.form.input.Update(msg)
 		case m.search.Focused():
 			cmd = m.updateSearch(msg)
 		}
 	}
-	if !m.tooSmall() {
+	if !m.tooSmall() && m.exporting == nil {
 		page := m.treePage()
 		m.top = min(windowTop(m.top, m.cursor, page), max(0, len(m.rows)-page))
 	}
@@ -167,6 +174,8 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return m.pickerKey(msg)
 	case m.settings != nil:
 		return m.settingsKey(msg)
+	case m.exporting != nil:
+		return m.exportKey(msg)
 	case key == "ctrl+c":
 		return tea.Quit
 	case m.search.Focused() && key != "esc":
@@ -210,8 +219,10 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		if len(m.config.WorkingDirs) > 0 {
 			m.details = !m.details
 		}
-	case "e", "c":
-		m.notify("status.operations_disabled")
+	case "e":
+		return m.openExport()
+	case "c":
+		m.notify("status.cleanup_disabled")
 	default:
 		if m.details {
 			if key == "left" || key == "h" || key == "enter" {
