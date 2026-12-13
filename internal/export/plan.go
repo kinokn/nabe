@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sync/atomic"
 
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
@@ -27,10 +26,14 @@ const (
 )
 
 type Decisions struct {
-	// A zero Selection explicitly disables danmaku for this input.
-	XML     map[Selection]Selection
-	Default Decision               // Applies to conflicts without an individual choice.
-	ByInput map[Selection]Decision // An explicit Skip also applies to an unconflicted input.
+	Default Decision // Applies to conflicts without an individual decision.
+	ByInput map[Selection]Choice
+}
+
+type Choice struct {
+	Decision Decision
+	XML      *Selection // nil selects automatically, a zero Selection disables danmaku.
+	Omit     []int      // Indices of extra streams to leave out.
 }
 
 type Conflict string
@@ -47,7 +50,7 @@ type Entry struct {
 	Input                  Selection
 	XML                    Selection
 	InputMounts, XMLMounts filesystem.Mounts
-	Source                 media.Info
+	Duration               float64
 	Streams                []media.Mapping
 	Output                 filesystem.OutputPath
 	Conflicts              []Conflict
@@ -61,26 +64,24 @@ type Review struct {
 	Directories    []string
 }
 
-// The reviewed snapshot is private. Even copies of a plan share one use.
-type Plan struct {
-	review Review
-	used   *atomic.Bool
-}
+// Copies of a plan refer to the same private snapshot. Only the serial
+// batch runner takes ownership. The caller reviews a separate copy.
+type Plan struct{ review *Review }
 
-type Confirmed struct{ plan Plan }
-
-func (p Plan) Confirm() Confirmed { return Confirmed{plan: p} }
-
-func (c Confirmed) Take() (Review, error) {
-	p := c.plan
-	if p.used == nil || !p.used.CompareAndSwap(false, true) {
-		return Review{}, errors.New("finalize and confirm a fresh plan")
+func (p Plan) Take() (Review, error) {
+	if p.review == nil || len(p.review.Tasks) == 0 {
+		return Review{}, errors.New("finalize and confirm a fresh plan with executable tasks")
 	}
-	return p.Review(), nil
+	r := *p.review
+	*p.review = Review{}
+	return r, nil
 }
 
 func (p Plan) Review() Review {
-	r := p.review
+	if p.review == nil {
+		return Review{}
+	}
+	r := *p.review
 	r.Tasks = cloneEntries(r.Tasks)
 	r.Skipped = cloneEntries(r.Skipped)
 	r.Directories = slices.Clone(r.Directories)
@@ -94,12 +95,8 @@ func cloneEntries(entries []Entry) []Entry {
 		e.Conflicts = slices.Clone(e.Conflicts)
 		e.Output.ParentSlots = slices.Clone(e.Output.ParentSlots)
 		e.Streams = slices.Clone(e.Streams)
-		e.Source.Chapters = slices.Clone(e.Source.Chapters)
-		e.Source.Streams = slices.Clone(e.Source.Streams)
-		for j := range e.Source.Streams {
-			stream := &e.Source.Streams[j]
-			stream.Disposition = maps.Clone(stream.Disposition)
-			stream.SideData = slices.Clone(stream.SideData)
+		for j := range e.Streams {
+			e.Streams[j].SideData = slices.Clone(e.Streams[j].SideData)
 		}
 	}
 	return result
@@ -141,14 +138,12 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 	if !validDecision(decisions.Default) {
 		return Plan{}, fmt.Errorf("invalid batch decision %q", decisions.Default)
 	}
-	for input, decision := range decisions.ByInput {
-		if stamp, ok := r.Selected[input.Path]; !ok || stamp != input.Stamp || !validDecision(decision) {
-			return Plan{}, fmt.Errorf("invalid decision %q for selection %s", decision, input.Path)
+	for input, choice := range decisions.ByInput {
+		if stamp, ok := r.Selected[input.Path]; !ok || stamp != input.Stamp {
+			return Plan{}, fmt.Errorf("stale choice for %s", input.Path)
 		}
-	}
-	for input := range decisions.XML {
-		if stamp, ok := r.Selected[input.Path]; !ok || stamp != input.Stamp || !r.Danmaku.Enabled {
-			return Plan{}, fmt.Errorf("invalid XML choice for %s", input.Path)
+		if !validDecision(choice.Decision) || choice.XML != nil && !r.Danmaku.Enabled {
+			return Plan{}, fmt.Errorf("invalid choice for %s", input.Path)
 		}
 	}
 	entries, batch, err := r.review(&preview)
@@ -161,8 +156,9 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 			plan.Skipped = append(plan.Skipped, entry)
 			continue
 		}
-		if choice := decisions.ByInput[entry.Input]; choice != "" {
-			entry.Decision = choice
+		choice := decisions.ByInput[entry.Input]
+		if choice.Decision != "" {
+			entry.Decision = choice.Decision
 		} else if len(entry.Conflicts) != 0 && decisions.Default != "" {
 			entry.Decision = decisions.Default
 		}
@@ -180,28 +176,25 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 		}
 		if entry.Problem == nil && entry.Decision != Skip {
 			if r.Danmaku.Enabled {
-				choice, explicit := decisions.XML[entry.Input]
-				entry.XML, entry.Problem = chooseXML(preview.workspace.Danmaku(entry.Input.Path), r.Workspace.Danmaku(entry.Input.Path), choice, explicit)
+				entry.XML, entry.Problem = chooseXML(preview.workspace.Danmaku(entry.Input.Path), r.Workspace.Danmaku(entry.Input.Path), choice.XML)
 			}
 			if entry.Problem == nil {
-				entry.Problem = r.inspectMedia(ctx, &entry, ffprobe)
+				entry.Problem = r.inspectMedia(ctx, &entry, ffprobe, choice.Omit)
 			}
 			if ctx.Err() != nil {
 				return Plan{}, ctx.Err()
 			}
+		}
+		// Even an XML selected for a failed task may be a hard link
+		// to another destination.
+		if entry.XML.Path != "" {
+			batch.inputIDs[entry.XML.Stamp.Identity] = true
 		}
 		if entry.Problem != nil || entry.Decision == Skip {
 			entry.Decision = Skip
 			plan.Skipped = append(plan.Skipped, entry)
 		} else {
 			plan.Tasks = append(plan.Tasks, entry)
-		}
-	}
-	// XML is selected after conflict resolution. A target may be a hard
-	// link to another task's XML even though its suffix is different.
-	for _, entry := range plan.Tasks {
-		if entry.XML.Path != "" {
-			batch.inputIDs[entry.XML.Stamp.Identity] = true
 		}
 	}
 	plan.Tasks = slices.DeleteFunc(plan.Tasks, func(e Entry) bool {
@@ -213,7 +206,7 @@ func (r Request) Finalize(ctx context.Context, preview Preview, decisions Decisi
 		plan.Skipped = append(plan.Skipped, e)
 		return true
 	})
-	return Plan{review: plan, used: new(atomic.Bool)}, nil
+	return Plan{review: &plan}, nil
 }
 
 func (e Entry) CanReplace() bool {
@@ -293,8 +286,9 @@ func validDecision(choice Decision) bool {
 	return choice == "" || choice == Skip || choice == Replace || choice == KeepBoth
 }
 
-func chooseXML(before, now DanmakuLinks, choice Selection, explicit bool) (Selection, error) {
-	if !explicit {
+func chooseXML(before, now DanmakuLinks, explicit *Selection) (Selection, error) {
+	var choice Selection
+	if explicit == nil {
 		if before.Ambiguous() || now.Ambiguous() {
 			return Selection{}, errors.New("choose a danmaku XML or explicitly disable it for this video")
 		}
@@ -305,8 +299,11 @@ func chooseXML(before, now DanmakuLinks, choice Selection, explicit bool) (Selec
 			return Selection{}, errors.New("danmaku candidates changed since preview")
 		}
 		choice = Selection{before.XML[0].Path, before.XML[0].Stamp}
-	} else if choice == (Selection{}) {
-		return choice, nil
+	} else {
+		choice = *explicit
+		if choice == (Selection{}) {
+			return choice, nil
+		}
 	}
 	for _, group := range []DanmakuLinks{before, now} {
 		if !slices.ContainsFunc(group.XML, func(f media.File) bool {
@@ -318,7 +315,7 @@ func chooseXML(before, now DanmakuLinks, choice Selection, explicit bool) (Selec
 	return choice, nil
 }
 
-func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string) error {
+func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string, omit []int) error {
 	var err error
 	e.InputMounts, err = filesystem.InspectMounts(e.Input.Path)
 	if err != nil {
@@ -333,7 +330,7 @@ func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string) error 
 	if err := e.CheckInputs(); err != nil {
 		return err
 	}
-	e.Source, err = media.ProbeForExport(ctx, tool, e.Input.Path)
+	source, err := media.ProbeForExport(ctx, tool, e.Input.Path)
 	if err != nil {
 		return fmt.Errorf("probe %s: %w", e.Input.Path, err)
 	}
@@ -341,11 +338,12 @@ func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string) error 
 		return err
 	}
 	file := r.Workspace.files[e.Input.Path]
-	file.Media = &e.Source
+	file.Media = &source
 	if r.Filter.Match(file).Status != Matched {
 		return fmt.Errorf("probed input no longer matches filter: %s", file.Path)
 	}
-	e.Streams, err = r.mappings(e.Source, e.XML.Stamp.Size > 0)
+	e.Duration = source.Duration()
+	e.Streams, err = r.mappings(source, e.XML.Stamp.Size > 0, omit)
 	return err
 }
 

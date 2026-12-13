@@ -105,15 +105,20 @@ func (r Review) CheckTarget(out filesystem.OutputPath) error {
 				if input.Path == "" {
 					continue
 				}
-				path, err := filesystem.ResolvePath(input.Path)
+				// Inspect checks each parent once in this pass. Resolve only
+				// unsafe paths so a redirected input still protects its referent.
+				current, err := paths.Inspect(input.Path)
+				if errors.Is(err, filesystem.ErrUnsafeOutput) {
+					path, resolveErr := filesystem.ResolvePath(input.Path)
+					if resolveErr != nil {
+						return resolveErr
+					}
+					current, err = paths.Inspect(path)
+				}
 				if err != nil {
 					return err
 				}
-				current, err := paths.Inspect(path)
-				if err != nil {
-					return err
-				}
-				if path == out.Path || current.Slot == out.Slot ||
+				if current.Path == out.Path || current.Slot == out.Slot ||
 					slices.Contains(current.ParentSlots, out.Slot) || slices.Contains(out.ParentSlots, current.Slot) ||
 					out.Exists && (current.Stamp.Identity == out.Stamp.Identity || input.Stamp.Identity == out.Stamp.Identity) {
 					return fmt.Errorf("destination aliases protected input %s", input.Path)

@@ -162,7 +162,7 @@ func TestKeepBothReservesDiskInputsAndStandardTargets(t *testing.T) {
 		}
 		assertMissing(t, task.Output.Path)
 	}
-	skipped := Decisions{ByInput: map[Selection]Decision{{Path: b.Path, Stamp: b.Stamp}: Skip}}
+	skipped := Decisions{ByInput: map[Selection]Choice{{Path: b.Path, Stamp: b.Stamp}: {Decision: Skip}}}
 	plan, err = r.Finalize(t.Context(), preview, skipped, testProbe(t))
 	if err != nil || len(plan.review.Tasks) != 1 || plan.review.Tasks[0].Input.Path != c.Path {
 		t.Fatalf("skips should leave the original target slots reserved: %+v, %v", plan, err)
@@ -193,7 +193,7 @@ func TestInputAndHardLinkConflicts(t *testing.T) {
 			case "other selected input":
 				other := writeIndexed(t, root, "video.mp4")
 				selected = append(selected, other)
-				choices.ByInput = map[Selection]Decision{{Path: other.Path, Stamp: other.Stamp}: Skip}
+				choices.ByInput = map[Selection]Choice{{Path: other.Path, Stamp: other.Stamp}: {Decision: Skip}}
 			}
 			r := testRequest(append(selected, input)...)
 			r.Export.Name = "{name}"
@@ -457,7 +457,7 @@ func TestDanmakuRequiresConfirmedChoice(t *testing.T) {
 		t.Fatalf("ambiguous XML: %+v %v", plan, err)
 	}
 	for _, choice := range []Selection{{}, {Path: xml.Path, Stamp: xml.Stamp}} {
-		d := Decisions{XML: map[Selection]Selection{preview.Entries()[0].Input: choice}}
+		d := Decisions{ByInput: map[Selection]Choice{preview.Entries()[0].Input: {XML: &choice}}}
 		plan, err = r.Finalize(t.Context(), preview, d, probe)
 		if err != nil || len(plan.Review().Tasks) != 1 || plan.Review().Tasks[0].XML != choice {
 			t.Fatalf("explicit XML: %+v %v", plan, err)
@@ -482,34 +482,48 @@ func TestStreamReview(t *testing.T) {
 	input := writeIndexed(t, t.TempDir(), "movie.mkv")
 	r := testRequest(input)
 	tool := testProbe(t)
-	const video = `{"index":1,"codec_type":"video","codec_name":"hevc","width":640,"height":360,"pix_fmt":"yuv420p10le"}`
-	const cover = `{"index":0,"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}}`
-	for _, tc := range []struct {
-		extra, container string
-		allow, accepted  bool
-	}{
-		{`"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"`, "mp4", false, false},
-		{`"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"`, "mp4", true, true},
-		{`"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"`, "mkv", false, true},
-		{`"codec_type":"video","codec_name":"h264"`, "mp4", true, false},
-		{`"codec_type":"audio","codec_name":"aac"`, "mp4", true, false},
-	} {
-		writeFile(t, tool, "#!/bin/sh\necho '"+`{"streams":[`+cover+","+video+`,{"index":2,`+tc.extra+`}],"format":{"format_name":"matroska"}}'`)
-		r.Export.Container = tc.container
-		r.Encoding.AllowDropUnsupportedStreams = tc.allow
-		preview, err := r.Preview()
-		if err != nil {
-			t.Fatal(err)
+	writeFile(t, tool, `#!/bin/sh
+echo '{"streams":[
+{"index":0,"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}},
+{"index":1,"codec_type":"video","codec_name":"hevc","width":640,"height":360,"pix_fmt":"yuv422p","side_data_list":[{"side_data_type":"other"}]},
+{"index":2,"codec_type":"audio","codec_name":"aac","channels":2},
+{"index":3,"codec_type":"subtitle","codec_name":"ass"}],"format":{"format_name":"matroska"}}'`)
+	preview, err := r.Preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	video := preview.entries[0].Input
+	d := Decisions{ByInput: map[Selection]Choice{video: {Omit: []int{3}}}}
+	plan, err := r.Finalize(t.Context(), preview, d, tool)
+	if err != nil || len(plan.review.Tasks) != 1 {
+		t.Fatalf("extra stream choice: %+v %v", plan, err)
+	}
+	streams := plan.review.Tasks[0].Streams
+	if streams[0].Action != "copy" || streams[1].Action != "av1" || streams[2].Action != "copy" || streams[3].Action != "omit" {
+		t.Fatalf("unexpected mapping: %+v", streams)
+	}
+	for _, index := range []int{1, 2, 4} {
+		d.ByInput[video] = Choice{Omit: []int{index}}
+		plan, err := r.Finalize(t.Context(), preview, d, tool)
+		if err != nil || len(plan.review.Skipped) != 1 || plan.review.Skipped[0].Problem == nil {
+			t.Fatalf("invalid omission of stream #%d: %+v %v", index, plan, err)
 		}
-		plan, err := r.Finalize(t.Context(), preview, Decisions{}, tool)
-		if err != nil || (len(plan.review.Tasks) == 1) != tc.accepted {
-			t.Fatalf("%+v: %+v %v", tc, plan, err)
-		}
-		if tc.accepted {
-			mapping := plan.review.Tasks[0].Streams
-			if mapping[0].Codec != "mjpeg" || mapping[1].Codec != "av1" || (mapping[2].DropReason != "") != tc.allow {
-				t.Fatalf("stream review: %+v", mapping)
-			}
-		}
+	}
+}
+
+func TestMultipleVideoStreamsAreSkipped(t *testing.T) {
+	r := testRequest(writeIndexed(t, t.TempDir(), "movie.mkv"))
+	tool := testProbe(t)
+	writeFile(t, tool, `#!/bin/sh
+echo '{"streams":[
+{"index":0,"codec_type":"video","width":640,"height":360},
+{"index":1,"codec_type":"video","width":640,"height":360}],"format":{"format_name":"matroska"}}'`)
+	preview, err := r.Preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.Finalize(t.Context(), preview, Decisions{}, tool)
+	if err != nil || len(plan.review.Skipped) != 1 || plan.review.Skipped[0].Problem == nil {
+		t.Fatalf("multiple video streams: %+v %v", plan, err)
 	}
 }

@@ -33,7 +33,7 @@ func makeOverlay(ctx context.Context, c export.Danmaku, dir, factory, xml string
 			return err
 		}
 	}
-	width, height, _ := video.Display()
+	width, height := video.Dimensions()
 	dimensions := fmt.Sprintf("%dx%d", width, height)
 	fontSize := max(1, (c.FontSize*height+c.ReferenceHeight/2)/c.ReferenceHeight)
 	fmt.Fprintf(log, "Frame: %s, ASS font size: %d\n", dimensions, fontSize)

@@ -16,11 +16,10 @@ type Settings struct {
 }
 
 type Encoding struct {
-	Codec                       media.VideoCodec `toml:"codec"`
-	CQ                          int              `toml:"cq"`
-	Preset                      string           `toml:"preset"`
-	Audio                       string           `toml:"audio"`
-	AllowDropUnsupportedStreams bool             `toml:"allow_drop_unsupported_streams"`
+	Codec  media.VideoCodec `toml:"codec"`
+	CQ     int              `toml:"cq"`
+	Preset string           `toml:"preset"`
+	Audio  string           `toml:"audio"`
 }
 
 type Danmaku struct {

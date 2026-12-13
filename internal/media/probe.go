@@ -11,26 +11,22 @@ import (
 	"time"
 )
 
-type SideData struct {
-	Type     string `json:"side_data_type"`
-	Rotation int
-	Matrix   string `json:"displaymatrix,omitempty"`
-}
-
 type Stream struct {
-	Disposition map[string]int `json:"disposition,omitempty"`
-	Tags        struct {
-		Language, Title, Filename, Mimetype string
-		Handler                             string `json:"handler_name,omitempty"`
-	} `json:",omitzero"`
-	SideData    []SideData `json:"side_data_list,omitempty"`
-	PixelFormat string     `json:"pix_fmt,omitempty"`
-	Aspect      string     `json:"sample_aspect_ratio,omitempty"`
-	Range       string     `json:"color_range,omitempty"`
-	Space       string     `json:"color_space,omitempty"`
-	Transfer    string     `json:"color_transfer,omitempty"`
-	Primaries   string     `json:"color_primaries,omitempty"`
-	FieldOrder  string     `json:"field_order,omitempty"`
+	Disposition struct {
+		AttachedPic int `json:"attached_pic"`
+	} `json:"disposition,omitzero"`
+	// Identify tracks and attachments when reviewing omissions.
+	Tags struct {
+		Language, Title, Filename string
+	} `json:"tags,omitzero"`
+	SideData []struct {
+		Type     string `json:"side_data_type"`
+		Rotation int
+	} `json:"side_data_list,omitempty"`
+	PixelFormat string `json:"pix_fmt,omitempty"`
+	Bits        string `json:"bits_per_raw_sample,omitempty"`
+	Transfer    string `json:"color_transfer,omitempty"`
+	FieldOrder  string `json:"field_order,omitempty"`
 
 	Index         int
 	Type          string `json:"codec_type"`
@@ -43,18 +39,11 @@ type Stream struct {
 	Bitrate       string `json:"bit_rate,omitempty"`
 }
 
-func (s Stream) IsVideo() bool { return s.Type == "video" && s.Disposition["attached_pic"] == 0 }
-
-type Chapter struct {
-	Start string `json:"start_time"`
-	End   string `json:"end_time"`
-	Tags  struct{ Title string }
-}
+func (s Stream) IsVideo() bool { return s.Type == "video" && s.Disposition.AttachedPic == 0 }
 
 type Info struct {
-	Chapters []Chapter `json:"chapters,omitempty"`
-	Streams  []Stream
-	Format   struct {
+	Streams []Stream
+	Format  struct {
 		Duration string
 		Name     string `json:"format_name"`
 		Bitrate  string `json:"bit_rate"`
@@ -95,14 +84,10 @@ func probe(ctx context.Context, tool, path string, detailed bool) (Info, error) 
 	defer cancel()
 	entries := "stream=index,codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,channel_layout,bit_rate"
 	if detailed {
-		entries += ",pix_fmt,sample_aspect_ratio,color_range,color_space,color_transfer,color_primaries,field_order" +
-			":stream_disposition:stream_tags=language,title,filename,mimetype,handler_name" +
-			":stream_side_data=side_data_type,rotation,displaymatrix" +
-			":chapter=start_time,end_time:chapter_tags=title:format_tags=major_brand"
-	} else {
-		entries += ":stream_disposition=attached_pic"
+		entries += ",pix_fmt,bits_per_raw_sample,color_transfer,field_order" +
+			":stream_side_data=side_data_type,rotation:stream_tags=language,title,filename:format_tags=major_brand"
 	}
-	entries += ":format=duration,format_name,bit_rate"
+	entries += ":stream_disposition=attached_pic:format=duration,format_name,bit_rate"
 	cmd := exec.CommandContext(ctx, tool, "-v", "error", "-protocol_whitelist", "file", "-show_entries", entries, "-of", "json", path)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()

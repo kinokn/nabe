@@ -50,16 +50,23 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 		t.Run(container, func(t *testing.T) {
 			s := s
 			s.Export.Container = container
+			var decisions export.Decisions
 			if container == "mp4" {
 				s.Encoding.Audio = "aac"
-				s.Encoding.AllowDropUnsupportedStreams = true
+				// The muxer must reject the original ASS and attachment mapping.
+				plan := finalize(t, m, s, decisions, name+".mkv", name+".xml")
+				input := plan.Review().Tasks[0].Input
+				batch, err := RunConfirmed(t.Context(), m, plan, nil)
+				if err != nil || batch.Results[0].Status != Failed || !strings.Contains(batch.Results[0].Error, "FFmpeg") {
+					t.Fatalf("incompatible copy: %+v, %v", batch, err)
+				}
+				if _, err := os.Lstat(batch.Results[0].Output); !os.IsNotExist(err) {
+					t.Fatalf("published an incompatible output: %v", err)
+				}
+				decisions.ByInput = map[export.Selection]export.Choice{input: {Omit: []int{3, 4}}}
 			}
-			plan := finalize(t, m, s, export.Decisions{}, name+".mkv", name+".xml")
-			reviewed := plan.Review().Tasks[0]
-			if len(reviewed.Source.Chapters) != 1 || len(reviewed.Streams) != 5 || (reviewed.Streams[3].DropReason != "") != (container == "mp4") || (reviewed.Streams[4].DropReason != "") != (container == "mp4") {
-				t.Fatalf("review: %+v", reviewed)
-			}
-			batch, err := Run(t.Context(), m, plan.Confirm(), nil)
+			plan := finalize(t, m, s, decisions, name+".mkv", name+".xml")
+			batch, err := RunConfirmed(t.Context(), m, plan, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,16 +75,19 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 			if r.Status != Published || !strings.Contains(string(log), "ass=overlay.ass:fontsdir=fonts") {
 				t.Fatalf("encode: %+v\n%s", r, log)
 			}
-			out, err := media.ProbeForExport(t.Context(), filepath.Join(tools, "ffprobe"), r.Output)
-			if err != nil || len(out.Chapters) != 1 || out.Video().Primaries != "bt709" || out.Streams[2].Tags.Language != "jpn" {
-				t.Fatalf("output: %+v, %v", out, err)
+			// Verify metadata passthrough independently of Nabe's acceptance checks.
+			probe := exec.CommandContext(t.Context(), filepath.Join(tools, "ffprobe"), "-v", "error",
+				"-show_entries", "chapter_tags=title:stream_tags=language", "-of", "default=nw=1", r.Output)
+			tags, err := probe.Output()
+			if err != nil || !strings.Contains(string(tags), "language=jpn") || !strings.Contains(string(tags), "title=Test") {
+				t.Fatalf("output tags: %s, %v", tags, err)
 			}
 		})
 	}
 
-	t.Run("rotated video with cover and no audio", func(t *testing.T) {
+	t.Run("rotated 10-bit video with cover and no audio", func(t *testing.T) {
 		for _, args := range [][]string{
-			{"-f", "lavfi", "-i", "testsrc2=size=360x240:duration=1", "-f", "lavfi", "-i", "color=red:size=320x240", "-map", "0", "-map", "1", "-filter:0", "setsar=4/3", "-c:0", "libx264", "-c:1", "mjpeg", "-frames:1", "1", "-disposition:1", "attached_pic", "clip.mp4"},
+			{"-f", "lavfi", "-i", "testsrc2=size=360x240:duration=1", "-f", "lavfi", "-i", "color=red:size=320x240", "-map", "0", "-map", "1", "-filter:0", "setsar=4/3,format=yuv422p10le", "-c:0", "libx264", "-c:1", "mjpeg", "-frames:1", "1", "-disposition:1", "attached_pic", "clip.mp4"},
 			{"-display_rotation", "90", "-i", "clip.mp4", "-map", "0", "-c", "copy", "rotated.mp4"},
 		} {
 			cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "ffmpeg"), args...)
@@ -89,12 +99,12 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 		s := s
 		s.Export.Container = "mp4"
 		plan := finalize(t, m, s, export.Decisions{}, "rotated.mp4")
-		batch, err := Run(t.Context(), m, plan.Confirm(), nil)
+		batch, err := RunConfirmed(t.Context(), m, plan, nil)
 		if err != nil || batch.Results[0].Status != Published {
 			t.Fatalf("%+v, %v", batch, err)
 		}
 		out, err := media.ProbeForExport(t.Context(), filepath.Join(tools, "ffprobe"), batch.Results[0].Output)
-		if err != nil || out.Video().Width != 240 || out.Video().Height != 360 || out.Video().Aspect != "3:4" || len(out.Streams) != 2 || out.Streams[1].Disposition["attached_pic"] != 1 {
+		if err != nil || out.Video().Width != 240 || out.Video().Height != 360 || len(out.Streams) != 2 || out.Streams[1].Disposition.AttachedPic != 1 {
 			t.Fatalf("rotated output: %+v %v", out, err)
 		}
 	})

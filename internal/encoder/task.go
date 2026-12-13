@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"nabe/internal/deps"
@@ -20,27 +19,15 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 	if err := task.CheckInputs(); err != nil {
 		return 0, err
 	}
-	probe := tools[deps.FFprobe].Path
-	source, err := media.ProbeForExport(ctx, probe, task.Input.Path)
-	if err != nil {
-		return 0, fmt.Errorf("probe input: %w", err)
-	}
-	if !reflect.DeepEqual(source, task.Source) {
-		return 0, errors.New("media properties changed since review")
-	}
-	if err := task.CheckInputs(); err != nil {
-		return 0, err
-	}
-	if len(task.Output.ParentSlots) > 0 {
+	// Only directory creation and publication claim reviewed paths.
+	// Prepare still verifies the identity of every previously created parent.
+	if parents := task.Output.ParentSlots; len(parents) > 0 && created[parents[len(parents)-1]] == "" {
 		if err := review.CheckTarget(task.Output); err != nil {
 			return 0, err
 		}
 	}
 	out, err := created.Prepare(task.Output)
 	if err != nil {
-		return 0, err
-	}
-	if err := review.CheckTarget(out); err != nil {
 		return 0, err
 	}
 
@@ -69,8 +56,13 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 		if !factory.Ready {
 			return 0, fmt.Errorf("danmaku unavailable: %s", strings.Join(factory.Issues, "; "))
 		}
-		if err := makeOverlay(ctx, review.Danmaku, work, factory.Path, task.XML.Path, source.Video(), log); err != nil {
-			return 0, fmt.Errorf("DanmakuFactory: %w", err)
+		for _, stream := range task.Streams {
+			if stream.IsVideo() {
+				if err := makeOverlay(ctx, review.Danmaku, work, factory.Path, task.XML.Path, stream.Stream, log); err != nil {
+					return 0, fmt.Errorf("DanmakuFactory: %w", err)
+				}
+				break
+			}
 		}
 	}
 
@@ -101,7 +93,7 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 	cmd := taskCommand(ctx, work, tools[deps.FFmpeg].Path, args...)
 	stageOutput(cmd, partial)
 	fmt.Fprintf(log, "Staging %q for %q\n%q\n", path, out.Path, cmd.Args)
-	metrics := Progress{Input: task.Input.Path, Duration: source.Duration()}
+	metrics := Progress{Input: task.Input.Path, Duration: task.Duration}
 	runErr := runFFmpeg(cmd, log, &metrics, progress)
 	if err := errors.Join(runErr, partial.Close()); err != nil {
 		return 0, fmt.Errorf("FFmpeg: %w (see task log)", err)
@@ -121,11 +113,16 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 	if err != nil {
 		return 0, err
 	}
-	converted, err := media.ProbeForExport(ctx, probe, path)
+	converted, err := media.ProbeForExport(ctx, tools[deps.FFprobe].Path, path)
 	if err != nil {
 		return 0, fmt.Errorf("probe output: %w", err)
 	}
-	if err := converted.CheckOutput(source, task.Streams, review.Export.Container, metrics.Seconds); err != nil {
+	duration := task.Duration
+	if duration == 0 {
+		// With unknown input length we can only verify the muxed timeline.
+		duration = metrics.Seconds
+	}
+	if err := converted.CheckOutput(task.Streams, review.Export.Muxer(), duration); err != nil {
 		return 0, err
 	}
 	if err := review.CheckTarget(out); err != nil {

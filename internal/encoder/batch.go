@@ -53,10 +53,10 @@ type Batch struct {
 	Refresh []string // Registered roots for scanner.Index.Refresh.
 }
 
-// Run consumes one explicit confirmation, including on cancellation or
+// RunConfirmed consumes the reviewed plan, including on cancellation or
 // preflight failure. Task errors do not prevent independent work.
-func Run(ctx context.Context, manager deps.Manager, confirmed export.Confirmed, progress func(Progress)) (Batch, error) {
-	review, err := confirmed.Take()
+func RunConfirmed(ctx context.Context, manager deps.Manager, plan export.Plan, progress func(Progress)) (Batch, error) {
+	review, err := plan.Take()
 	if err != nil {
 		return Batch{}, err
 	}
@@ -65,11 +65,9 @@ func Run(ctx context.Context, manager deps.Manager, confirmed export.Confirmed, 
 	for _, task := range review.Tasks {
 		batch.Results = append(batch.Results, Result{Input: task.Input.Path, InputBytes: task.Input.Stamp.Size, Output: task.Output.Path, Status: Pending})
 		overlay = overlay || task.XML.Stamp.Size > 0
-		if review.Encoding.Audio == "aac" && slices.ContainsFunc(task.Source.Streams, func(s media.Stream) bool { return s.Type == "audio" }) {
-			aac = true
-		}
+		aac = aac || slices.ContainsFunc(task.Streams, func(s media.Mapping) bool { return s.Action == "aac" })
 	}
-	if len(batch.Results) == 0 || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return batch, ctx.Err()
 	}
 	lock, err := filesystem.LockBatch(manager.Temp)
@@ -147,8 +145,7 @@ func saveHistory(base string, settings export.Settings, task export.Entry, resul
 		Settings export.Settings
 		Decision export.Decision
 		XML      export.Selection
-		Streams  []media.Stream
-		Mapping  []media.Mapping
-	}{result, settings, task.Decision, task.XML, task.Source.Streams, task.Streams}
+		Streams  []media.Mapping
+	}{result, settings, task.Decision, task.XML, task.Streams}
 	return errors.Join(json.NewEncoder(file).Encode(record), file.Sync(), file.Close())
 }
