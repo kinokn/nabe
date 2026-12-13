@@ -29,6 +29,6 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 使用旧开发版配置时，请把顶层 `target_codec` 移到 `[export]` 下并改名为 `codec`，值保持不变。自定义主题请移除未使用的 `pending` 和 `error` 颜色键。
 
-保存设置会重写 TOML 排版和注释。若在外部编辑了配置，请重启后再保存。
+设置没有变化时，选择保存会直接关闭对话框。有改动时，保存会重写 TOML 排版和注释。若在外部编辑了配置，请重启后再保存。
 
 [开发与测试](https://github.com/kinokn/nabe/blob/main/docs/development.md) · [第三方声明](licenses/THIRD_PARTY_NOTICES.md)

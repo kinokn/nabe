@@ -33,18 +33,18 @@ type setupModel struct {
 	assets   []deps.Asset
 	input    textinput.Model
 	progress deps.Progress
-	err      error
 	message  string
 }
 
 type toolsChecked struct {
 	report deps.Report
 	err    error
+	retry  []deps.Asset
 }
 
 func (s *setupModel) goTo(page setupPage) {
 	s.page, s.cursor = page, 0
-	s.err, s.message = nil, ""
+	s.message = ""
 }
 
 // Each operation ends with a local check. A non-nil paths slice replaces
@@ -55,9 +55,7 @@ func (m *model) checkTools(assets []deps.Asset, paths []string) tea.Cmd {
 	}
 	manager := *m.dependencyManager
 	if s := m.setup; s != nil {
-		s.goTo(setupWork)
-		s.assets = assets
-		s.progress = deps.Progress{Stage: "scan"}
+		*s = setupModel{page: setupWork, progress: deps.Progress{Stage: "scan"}}
 		if len(assets) > 0 {
 			s.progress.Stage = "start"
 		}
@@ -81,7 +79,7 @@ func (m *model) checkTools(assets []deps.Asset, paths []string) tea.Cmd {
 		}
 		if len(assets) > 0 {
 			if err := manager.Install(ctx, assets, publish); err != nil {
-				events <- toolsChecked{err: err}
+				events <- toolsChecked{err: err, retry: assets}
 				return
 			}
 			publish(deps.Progress{Stage: "scan"})
@@ -100,15 +98,17 @@ func (m *model) onToolsChecked(msg toolsChecked) tea.Cmd {
 	m.cancelDependencies()
 	m.cancelDependencies, m.toolEvents = nil, nil
 	if s := m.setup; s != nil {
-		if len(s.assets) > 0 && msg.report == nil && !errors.Is(msg.err, context.Canceled) {
-			s.goTo(setupConfirm)
-		} else {
-			s.goTo(setupHome)
-			s.assets = nil
-		}
-		s.err = msg.err
-		if msg.err == nil {
-			s.message = "setup.checked"
+		*s = setupModel{page: setupHome}
+		switch {
+		case msg.err == nil:
+			s.message = m.text("setup.checked")
+		case errors.Is(msg.err, context.Canceled):
+			s.message = m.text("setup.cancelled")
+		default:
+			if len(msg.retry) != 0 {
+				s.page, s.assets = setupConfirm, msg.retry
+			}
+			s.message = m.text("setup.failed") + " " + safe(msg.err.Error())
 		}
 	} else if msg.err != nil {
 		m.notify("status.dependencies_check", msg.err)
@@ -155,7 +155,7 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 	if s.page == setupWork {
 		if key == "esc" || key == "ctrl+c" {
 			m.cancelDependencies()
-			s.message = "setup.cancel_pending"
+			s.message = m.text("setup.cancel_pending")
 		}
 		return nil
 	}
@@ -184,25 +184,24 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			switch s.cursor {
 			case 0:
 				s.assets = deps.MissingAssets(m.dependencies)
-				s.err = nil
 				switch {
 				case len(s.assets) > 0:
 					s.goTo(setupConfirm)
 				case m.dependencies.Missing() == 0:
-					s.message = "setup.ready"
+					s.message = m.text("setup.ready")
 				default:
-					s.message = "setup.no_download"
+					s.message = m.text("setup.no_download")
 				}
 			case 1:
 				paths, err := m.dependencyManager.SearchPaths()
 				if err != nil {
-					s.err = err
+					s.message = m.text("setup.failed") + " " + safe(err.Error())
 					return nil
 				}
 				s.goTo(setupPaths)
 				s.paths = paths
 			case 2:
-				s.err, s.message = nil, "setup.manual_hint"
+				s.message = m.text("setup.manual_hint")
 			case 3:
 				return m.exitSetup()
 			}
@@ -217,8 +216,7 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 			return m.editSetupPath(s.cursor)
 		case "delete":
 			if len(s.paths) > 0 {
-				paths := slices.Delete(slices.Clone(s.paths), s.cursor, s.cursor+1)
-				return m.checkTools(nil, paths)
+				return m.checkTools(nil, slices.Delete(s.paths, s.cursor, s.cursor+1))
 			}
 		default:
 			s.cursor = moveCursor(key, s.cursor, len(s.paths), 4)
@@ -227,17 +225,16 @@ func (m *model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		if key == "enter" {
 			value := strings.TrimSpace(s.input.Value())
 			if value == "" || strings.ContainsAny(value, "\r\n\x00") {
-				s.message = "setup.path_required"
+				s.message = m.text("setup.path_required")
 				return nil
 			}
 			value = filepath.Clean(value)
-			paths := slices.Clone(s.paths)
-			if s.cursor == len(paths) {
-				paths = append(paths, value)
+			if s.cursor == len(s.paths) {
+				s.paths = append(s.paths, value)
 			} else {
-				paths[s.cursor] = value
+				s.paths[s.cursor] = value
 			}
-			return m.checkTools(nil, paths)
+			return m.checkTools(nil, s.paths)
 		}
 		var cmd tea.Cmd
 		s.input, cmd = s.input.Update(msg)
@@ -339,20 +336,9 @@ func (m *model) setupView() string {
 	}
 	subtitle := [...]string{"setup.overview", "setup.paths_title", "setup.edit_title", "setup.confirm_title", "setup.status_title", "setup.work_title"}[s.page]
 	hint := [...]string{"setup.home_keys", "setup.path_keys", "setup.edit_keys", "setup.confirm_keys", "setup.read_keys", "setup.work_keys"}[s.page]
-	note := s.message
-	if s.err != nil {
-		note = "setup.failed"
-		if errors.Is(s.err, context.Canceled) {
-			note = "setup.cancelled"
-		}
-	}
-	noteLine := m.text(note)
-	if note == "setup.failed" {
-		noteLine += " " + safe(s.err.Error())
-	}
 	var notes []string
-	if noteLine != "" {
-		notes = wrap(noteLine, body)
+	if s.message != "" {
+		notes = wrap(s.message, body)
 		notes = notes[:min(len(notes), 3)]
 	}
 	lines := []string{draw(""), draw(m.skin.Accent.Render(m.text("setup.title"))),

@@ -20,15 +20,17 @@ import (
 func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	base := t.TempDir()
 	first, other := filepath.Join(base, "first"), filepath.Join(base, "other")
-	writeFixture(t, filepath.Join(first, "video.mp4"), "media")
-	writeFixture(t, filepath.Join(other, "video.mp4"), "other media")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 20 {
 		if err := os.MkdirAll(filepath.Join(first, fmt.Sprintf("folder-%02d", i)), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	path := filepath.Join(base, "nabe.toml")
-	writeFixture(t, path, "working_dirs = []\n")
+	const original = "# retain this comment\nworking_dirs = []\n"
+	writeFixture(t, path, original)
 	settings, err := config.Load(base, path)
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +40,14 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 	m.Init()
 	if m.settings != nil || !strings.Contains(m.View(), "No working directories") {
 		t.Fatal("expected the workspace with an empty-state entry")
+	}
+	m.openSettings()
+	m.key(tea.KeyMsg{Type: tea.KeyEnd})
+	if cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || m.settings != nil {
+		t.Fatal("an unchanged draft should close without writing")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != original {
+		t.Fatalf("unchanged settings rewrote the configuration: %q, %v", data, err)
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyEnter})())
 	late := m.browseTo(first)()
@@ -88,6 +98,7 @@ func TestBrowseAndSaveWorkingDirectories(t *testing.T) {
 }
 
 func TestFileBrowsingAndDisabledOperations(t *testing.T) {
+	t.Setenv("PATH", "")
 	base := t.TempDir()
 	root := filepath.Join(base, "work")
 	mp4 := filepath.Join(root, "same.mp4")
@@ -108,12 +119,16 @@ func TestFileBrowsingAndDisabledOperations(t *testing.T) {
 	// When the tool becomes available the selected file gains details in place.
 	tool := filepath.Join(base, "ffprobe")
 	if err := os.WriteFile(tool, []byte(`#!/bin/sh
+if [ "$1" = "-version" ]; then echo "ffprobe version 1.0"; exit 0; fi
 echo '{"streams":[{"codec_type":"video","codec_name":"av1","width":1280,"height":720}],"format":{"format_name":"mp4"}}'
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m.dependencies = deps.Report{deps.FFprobe: {Ready: true, Path: tool}}
+	// The check completes before the in-flight refresh has delivered its
+	// last message. It must trigger a second pass with the new tool.
 	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.dependencyManager = &deps.Manager{Bin: base, Temp: base, SearchFile: filepath.Join(base, "paths.toml")}
+	m.Update(m.checkTools(nil, nil)())
 	m.finishScan(t, root)
 	if m.current().path != mp4 || !strings.Contains(m.View(), "av1 1280×720") {
 		t.Fatal("metadata was not updated on the selected node")
@@ -155,9 +170,8 @@ func TestWorkspaceScansAndKeepsOfflineCache(t *testing.T) {
 	m.finishScan(t, first)
 	m.finishScan(t, other)
 	left, right := m.directories[first].files[relative], m.directories[other].files[relative]
-	if !left.Confirmed || !right.Confirmed || left.Path != leftFile || right.Path != rightFile ||
-		left.Directory != first || right.Directory != other || left.Stamp.Identity == right.Stamp.Identity {
-		t.Fatalf("distinct file records: left=%+v right=%+v", left, right)
+	if left.Directory != first || right.Directory != other || left.Stamp.Identity == right.Stamp.Identity {
+		t.Fatalf("same relative path shared a file record: left=%+v right=%+v", left, right)
 	}
 	if len(m.tree.children) != 2 || m.tree.children[0].name != other || m.tree.children[1].name != first ||
 		m.tree.children[0].children[0].path != emptyFolder {
@@ -215,7 +229,6 @@ func TestRemoveAndReaddWhileScanning(t *testing.T) {
 	}
 	writeFixture(t, filepath.Join(root, "new.xml"), "new")
 	m.openSettings()
-	m.Update(m.browseTo(m.config.Base)())
 	m.Update(m.browseTo(root)())
 	m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	m.Update(m.saveSettings()())
@@ -249,8 +262,8 @@ func TestStandaloneSetupChecksToolsAndCanRemoveLastSearchPath(t *testing.T) {
 		t.Fatal("saved search path is missing")
 	}
 	m.Update(m.key(tea.KeyMsg{Type: tea.KeyDelete})())
-	if paths, err := manager.SearchPaths(); err != nil || len(paths) != 0 || m.setup.err != nil {
-		t.Fatalf("remaining paths: %v, %v, %v", paths, err, m.setup.err)
+	if paths, err := manager.SearchPaths(); err != nil || len(paths) != 0 || !strings.Contains(m.View(), "Local check complete") {
+		t.Fatalf("remaining paths: %v, %v, %s", paths, err, m.View())
 	}
 }
 

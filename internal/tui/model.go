@@ -108,26 +108,20 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 			m.help = false
 		}
 		return nil
-	case m.search.Focused():
-		switch key {
-		case "enter", "esc":
+	case m.search.Focused() && key != "esc":
+		if key == "enter" {
 			m.search.Blur()
-			if key == "esc" {
-				m.search.Reset()
-				clear(m.searchCollapsed)
-				m.refreshRows()
-			}
-		default:
-			return m.updateSearch(msg)
+			return nil
 		}
-		return nil
+		return m.updateSearch(msg)
 	}
 	switch key {
 	case "q":
 		return tea.Quit
 	case "esc":
 		switch {
-		case m.query() != "":
+		case m.search.Focused() || m.query() != "":
+			m.search.Blur()
 			m.search.Reset()
 			clear(m.searchCollapsed)
 			m.refreshRows()
@@ -143,7 +137,6 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "?":
 		m.help = true
 	case "/":
-
 		return m.search.Focus()
 	case "s":
 		m.openSettings()

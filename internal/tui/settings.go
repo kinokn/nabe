@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,12 +167,8 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 				s.language = "en"
 			}
 		case setDependencies:
-			if change && m.dependencyManager != nil {
-				if m.cancelDependencies != nil {
-					s.err = errors.New(m.text("status.checking_dependencies"))
-				} else {
-					m.setup = &setupModel{}
-				}
+			if change && m.dependencyManager != nil && m.cancelDependencies == nil {
+				m.setup = &setupModel{}
 			}
 		case setSave:
 			if change {
@@ -188,6 +183,10 @@ func (m *model) settingsKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *model) saveSettings() tea.Cmd {
 	s := m.settings
+	if s.language == m.config.Language && slices.Equal(s.dirs, m.config.WorkingDirs) {
+		m.settings = nil
+		return nil
+	}
 	before, next := m.config, m.config
 	next.WorkingDirs, next.Language = s.dirs, s.language
 	s.saving, s.err = true, nil
@@ -205,9 +204,13 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 	if msg.next.Language != m.config.Language {
 		m.setLanguage(msg.next.Language)
 	}
+	dirsChanged := !slices.Equal(msg.next.WorkingDirs, m.config.WorkingDirs)
 	m.config, m.settings = msg.next, nil
 	m.notify("status.settings_saved")
-	return m.syncDirectories()
+	if dirsChanged {
+		return m.syncDirectories()
+	}
+	return nil
 }
 
 func (m *model) dialogPage() int { return max(1, m.treePage()-2) }
@@ -229,7 +232,11 @@ func (m *model) settingsLines(width int) []string {
 			}
 			lines = append(lines, m.menuLine(i == s.cursor, columns(m.text("settings.language"), language, width-2)))
 		case setDependencies:
-			lines = append(lines, m.menuLine(i == s.cursor, m.text("setup.title")))
+			label := m.text("setup.title")
+			if m.cancelDependencies != nil {
+				label = m.text("status.checking_dependencies")
+			}
+			lines = append(lines, m.menuLine(i == s.cursor, label))
 		case setSave:
 			lines = append(lines, m.menuLine(i == s.cursor, m.text("settings.save")))
 		default:

@@ -66,7 +66,10 @@ func (m *model) refreshAll() tea.Cmd {
 	for _, path := range m.config.WorkingDirs {
 		commands = append(commands, m.startScan(path))
 	}
-	m.refreshRows()
+	// Only a search filters rows by directory errors, which startScan clears.
+	if m.query() != "" {
+		m.refreshRows()
+	}
 	return tea.Batch(commands...)
 }
 
@@ -116,16 +119,16 @@ func (m *model) scanning() bool {
 }
 
 func (m *model) cancelScans() {
-	for path, scan := range m.scans {
+	for _, scan := range m.scans {
 		scan.cancel()
-		if dir := m.directories[path]; dir != nil {
-			dir.unconfirmFiles()
-		}
+		scan.owner.unconfirmFiles()
 	}
 }
 
 func (m *model) stopScans() {
-	m.cancelScans()
+	for _, scan := range m.scans {
+		scan.cancel()
+	}
 	for _, scan := range m.scans {
 		for range scan.events {
 		}
@@ -168,7 +171,9 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if msg.err != nil {
 		dir.err = msg.err
 		dir.unconfirmFiles()
-		m.refreshRows()
+		if m.query() != "" {
+			m.refreshRows()
+		}
 	}
 	return nil
 }
