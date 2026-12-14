@@ -77,7 +77,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
+		focus := m.focusedItem()
 		m.width, m.height = msg.Width, msg.Height
+		m.focusItem(focus)
 		resizeInput(&m.search, m.width-2)
 		switch {
 		case m.picker == nil && m.exportTyping():

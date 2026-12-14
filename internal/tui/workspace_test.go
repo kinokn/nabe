@@ -247,7 +247,7 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	restarted.selectPath("")
 	restarted.press("space", "e")
 	d := restarted.exporting
-	if d == nil || len(d.videos) != 4 || len(d.xml) != 1 || d.entries[remote].XML.Path != xml || d.entries[a].XML.Path != "" {
+	if d == nil || len(d.videos.paths) != 4 || len(d.xml.paths) != 1 || d.entries[remote].XML.Path != xml || d.entries[a].XML.Path != "" {
 		t.Fatal("manual XML and its reference must export once", restarted.View())
 	}
 	restarted.press("esc", "space")

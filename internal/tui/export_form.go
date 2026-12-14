@@ -16,10 +16,10 @@ import (
 )
 
 type exportForm struct {
-	output, beside bool
-	draft          export.Settings
-	cursor         int
-	input          textinput.Model
+	output, beside, register bool
+	draft                    export.Settings
+	cursor                   int
+	input                    textinput.Model
 }
 
 func (m *model) exportTyping() bool {
@@ -72,11 +72,6 @@ func (m *model) exportValue(s export.Settings, key string) string {
 		return safe(o.Directory)
 	case "name":
 		return safe(o.Name)
-	case "register":
-		if o.AddToWorkspace {
-			return m.text("filter.yes")
-		}
-		return m.text("filter.no")
 	}
 	return ""
 }
@@ -99,11 +94,18 @@ func (m *model) outputSummary(s export.Settings) string {
 
 func (m *model) settingChanges() []string {
 	var diff []string
-	for _, key := range []string{"codec", "container", "cq", "preset", "audio", "directory", "structure", "name", "register"} {
-		a, b := m.exportValue(m.config.Settings, key), m.exportValue(m.exporting.request.Settings, key)
+	for _, key := range []string{"codec", "container", "cq", "preset", "audio", "directory", "structure", "name"} {
+		a, b := m.exportValue(m.config.MediaSettings(), key), m.exportValue(m.exporting.request.Settings, key)
 		if a != b {
 			diff = append(diff, m.text("export."+key)+" "+a+" → "+b)
 		}
+	}
+	if m.exporting.register != m.config.Export.AddToWorkspace {
+		a, b := m.text("filter.yes"), m.text("filter.no")
+		if m.exporting.register {
+			a, b = b, a
+		}
+		diff = append(diff, m.text("export.register")+" "+a+" → "+b)
 	}
 	return diff
 }
@@ -159,7 +161,14 @@ func (m *model) exportFormKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		d.form = nil
+		if !externalDirectory(o.Directory, m.config.WorkingDirs) {
+			f.register = m.config.Export.AddToWorkspace
+		}
+		d.register = f.register
 		if *s == d.request.Settings {
+			if !m.defaultsChanged() {
+				d.save = false
+			}
 			return nil
 		}
 		d.request.Settings = *s
@@ -194,12 +203,12 @@ func (m *model) exportFormKey(msg tea.KeyMsg) tea.Cmd {
 			if f.beside {
 				o.Directory = ""
 				o.Structure = m.config.Export.Structure
-				o.AddToWorkspace = m.config.Export.AddToWorkspace
+				f.register = m.config.Export.AddToWorkspace
 			} else {
 				o.Directory = d.request.Export.Directory
 			}
 		case "register":
-			o.AddToWorkspace = !o.AddToWorkspace
+			f.register = !f.register
 		case "cq", "directory", "name":
 			if key != "enter" && key != " " {
 				if field == "cq" {
@@ -265,17 +274,17 @@ func (m *model) exportFormView() string {
 		}
 		line := fit(m.text("export."+field), 13) + middle(value, w-15)
 		if field == "register" {
-			line = checkBox(f.draft.Export.AddToWorkspace) + m.text("export.register")
+			line = checkBox(f.register) + m.text("export.register")
 		}
 		rows = append(rows, m.menuLine(i == f.cursor, line))
 	}
 	example := m.encodingSummary(f.draft)
 	if f.output {
-		path := d.current()
+		path := d.list().current()
 		if path == "" {
-			path = d.videos[0]
+			path = d.videos.paths[0]
 		}
-		target, err := f.draft.Target(m.files[path])
+		target, err := d.request.Workspace.Target(path, f.draft)
 		example = ""
 		if err == nil && (f.beside || f.draft.Export.Directory != "") {
 			example = fmt.Sprintf("%s → %s", filepath.Base(path), target)

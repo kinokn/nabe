@@ -14,24 +14,8 @@ import (
 
 var conflictActions = []export.Decision{export.Skip, export.KeepBoth, export.Replace}
 
-func (d *exportDraft) batchCounts() [3]int {
-	var counts [3]int
-	for _, e := range d.entries {
-		if len(e.Conflicts) == 0 || e.Problem != nil {
-			continue
-		}
-		counts[0]++
-		counts[1]++
-		if e.CanReplace() {
-			counts[2]++
-		}
-	}
-	return counts
-}
-
 func (m *model) batchKey(key string) tea.Cmd {
 	d := m.exporting
-	counts := d.batchCounts()
 	switch key {
 	case "esc", "ctrl+c":
 		d.batch = false
@@ -48,8 +32,8 @@ func (m *model) batchKey(key string) tea.Cmd {
 		d.batch = false
 		return m.checkExport(false)
 	default:
-		n := len(counts)
-		if counts[2] == 0 {
+		n := len(conflictActions)
+		if d.counts.replaceable == 0 {
 			n--
 		}
 		d.line = moveCursor(key, d.line, n, 1)
@@ -59,7 +43,7 @@ func (m *model) batchKey(key string) tea.Cmd {
 
 func (m *model) batchView() string {
 	d := m.exporting
-	counts := d.batchCounts()
+	counts := [...]int{d.counts.applicable, d.counts.applicable, d.counts.replaceable}
 	var lines []string
 	for i, action := range conflictActions {
 		if counts[i] == 0 {
@@ -126,7 +110,7 @@ func (m *model) itemLines() []itemLine {
 	}
 	edit := !d.review
 	if e.Problem == export.ErrAmbiguousXML {
-		add(m.text("export.choose"))
+		add(m.text("export.skipped_xml"))
 	} else if e.Problem == export.ErrOverwriteChanged {
 		add(m.text("export.changed"))
 	} else if e.Problem != nil {
@@ -201,6 +185,13 @@ func (m *model) itemLines() []itemLine {
 		} else {
 			add(m.text("export.plain"))
 		}
+	} else if d.plan != nil && e.Decision == export.Skip {
+		if e.XML.Path != "" {
+			add(m.text("export.unused_one") + " XML   " + e.XML.Path)
+		}
+		return lines
+	} else if e.XMLProblem != nil {
+		add(m.xmlProblem(e))
 	} else if e.XML.Path != "" {
 		add("XML   " + e.XML.Path)
 		if e.XML.Stamp.Size == 0 {
@@ -251,6 +242,30 @@ func (m *model) itemLines() []itemLine {
 	return lines
 }
 
+func (m *model) focusedItem() itemLine {
+	d := m.exporting
+	if d == nil || d.detail == "" || d.review || d.xmlList {
+		return itemLine{}
+	}
+	lines := m.itemLines()
+	return lines[min(d.line, len(lines)-1)]
+}
+
+// A wrapped path, warning or estimate can change the line number of a control.
+func (m *model) focusItem(focus itemLine) {
+	if focus.field == "" {
+		return
+	}
+	d := m.exporting
+	for i, line := range m.itemLines() {
+		if line.field == focus.field && line.value == focus.value && line.index == focus.index {
+			d.detailTop = max(0, d.detailTop+i-d.line)
+			d.line = i
+			return
+		}
+	}
+}
+
 func (m *model) itemKey(key string) tea.Cmd {
 	d := m.exporting
 	if key == "esc" || key == "ctrl+c" {
@@ -258,9 +273,7 @@ func (m *model) itemKey(key string) tea.Cmd {
 		return nil
 	}
 	lines := m.itemLines()
-	if d.line >= len(lines) {
-		d.line = 0
-	}
+	d.line = min(d.line, len(lines)-1)
 	if key == "tab" {
 		for offset := 1; offset <= len(lines); offset++ {
 			i := (d.line + offset) % len(lines)
@@ -303,6 +316,8 @@ func (m *model) itemKey(key string) tea.Cmd {
 		if key != "enter" && key != " " {
 			return nil
 		}
+		// Previous checks may still hold the old slice after cancellation.
+		c.Omit = slices.Clone(c.Omit)
 		if i := slices.Index(c.Omit, line.index); i >= 0 {
 			c.Omit = slices.Delete(c.Omit, i, i+1)
 		} else {
@@ -328,9 +343,9 @@ func (m *model) itemView() string {
 	}
 	foot := m.keys(m.exportKeys())
 	page := max(1, m.height-3-len(foot))
-	top := windowTop(0, cursor, page)
+	d.detailTop = min(windowTop(d.detailTop, cursor, page), max(0, len(lines)-page))
 	var body []string
-	for i := top; i < min(len(lines), top+page); i++ {
+	for i := d.detailTop; i < min(len(lines), d.detailTop+page); i++ {
 		line := lines[i]
 		label := line.text
 		if line.field != "" && cursor != i {

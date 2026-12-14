@@ -135,7 +135,7 @@ func TestSaveConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(saved.WorkingDirs, []string{dir}) || saved.Language != next.Language ||
-		saved.Settings != next.Settings || saved.FFmpegPath != before.FFmpegPath {
+		saved.MediaSettings() != next.MediaSettings() || saved.Export.AddToWorkspace || saved.FFmpegPath != before.FFmpegPath {
 		t.Fatalf("saved settings: %+v", saved)
 	}
 	if onDisk, err := Load(base, path); err != nil || !reflect.DeepEqual(onDisk, saved) {

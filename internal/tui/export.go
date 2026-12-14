@@ -15,21 +15,60 @@ import (
 )
 
 type exportDraft struct {
-	request                          export.Request
-	links                            workspace.Links
-	choices                          export.Decisions
-	videos, xml                      []string
-	preview                          export.Preview
-	entries                          map[string]export.Entry
-	plan                             *export.Plan
-	pending                          *exportCheck
-	registrationErr                  error
-	review, save, conflicts, xmlList bool
-	cursor, xmlCursor, top, option   int
-	form                             *exportForm
-	detail                           string
-	line                             int
-	batch                            bool
+	request export.Request
+	links   workspace.Links
+	choices export.Decisions
+	preview *export.Preview
+	entries map[string]export.Entry
+	counts  exportCounts
+	plan    *export.Plan
+	pending *exportCheck
+
+	registrationErr            error
+	register, save             bool
+	review, conflicts, xmlList bool
+	videos, filtered, xml      exportList
+	option                     int
+	form                       *exportForm
+	detail                     string
+	line, detailTop            int
+	batch                      bool
+}
+
+type exportCounts struct {
+	created, kept, replaced, skipped, excluded, omitted, unused int
+	applicable, replaceable                                     int
+}
+
+type exportList struct {
+	paths             []string
+	cursor, top, page int
+}
+
+func (l *exportList) current() string {
+	if len(l.paths) == 0 {
+		return ""
+	}
+	return l.paths[l.cursor]
+}
+
+// Paths are in input order. If a conflict disappears, stay on its successor
+// (or the last row) and keep the cursor at the same screen position.
+func (l *exportList) focus(path string) {
+	i, _ := slices.BinarySearch(l.paths, path)
+	i = max(0, min(i, len(l.paths)-1))
+	l.top = max(0, l.top+i-l.cursor)
+	l.cursor = i
+}
+
+func (d *exportDraft) list() *exportList {
+	if d.xmlList {
+		return &d.xml
+	}
+	if d.conflicts && !d.review {
+		return &d.filtered
+	}
+	return &d.videos
 }
 
 // A result belongs only to the check which started it. The workspace can
@@ -46,11 +85,14 @@ type exportResult struct {
 }
 
 func (m *model) exportWorkspace() export.Workspace {
-	return export.NewWorkspace(m.config.WorkingDirs, slices.Collect(maps.Values(m.files)), m.config.Settings, m.config.Links)
+	return export.NewWorkspace(m.config.WorkingDirs, slices.Collect(maps.Values(m.files)), m.config.MediaSettings(), m.config.Links)
 }
 
 func (m *model) openExport() tea.Cmd {
-	d := &exportDraft{links: m.links, choices: export.Decisions{}, option: -1}
+	d := &exportDraft{
+		links: m.links, choices: export.Decisions{},
+		register: m.config.Export.AddToWorkspace, option: -1,
+	}
 	for _, path := range slices.Sorted(maps.Keys(m.selected)) {
 		f := m.files[path]
 		if !f.Confirmed || f.Stamp != m.selected[path] || m.matches[path] != workspace.Matched {
@@ -58,18 +100,18 @@ func (m *model) openExport() tea.Cmd {
 			return nil
 		}
 		if media.KindOf(path) == media.XML {
-			d.xml = append(d.xml, path)
+			d.xml.paths = append(d.xml.paths, path)
 		} else {
-			d.videos = append(d.videos, path)
+			d.videos.paths = append(d.videos.paths, path)
 		}
 	}
-	if len(d.videos) == 0 {
+	if len(d.videos.paths) == 0 {
 		m.notify("export.empty")
 		return nil
 	}
 	d.request = export.Request{
 		Workspace: m.exportWorkspace(), Selected: maps.Clone(m.selected), Excluded: map[string]bool{},
-		Filter: m.filter, Settings: m.config.Settings,
+		Filter: m.filter, Settings: m.config.MediaSettings(),
 	}
 	m.exporting = d
 	return m.checkExport(false)
@@ -101,25 +143,26 @@ func (m *model) checkExport(final bool) tea.Cmd {
 	d.option = -1
 	r := d.request
 	preview := d.preview
-	choices := d.choices
+	// Esc releases the UI immediately. A cancelled worker can still be reading.
+	r.Excluded = maps.Clone(r.Excluded)
+	var choices export.Decisions
 	roots := m.config.WorkingDirs
 	if final {
 		// Never use draft naming settings to rebuild the official associations.
-		r.Excluded = maps.Clone(r.Excluded)
 		r.Workspace = m.exportWorkspace()
 	} else {
-		d.entries = nil
-		d.preview = export.Preview{}
+		choices = maps.Clone(d.choices)
+		d.preview = nil
 	}
 	return func() tea.Msg {
 		defer cancel()
 		msg := exportResult{check: check}
 		if final {
-			msg.plan, msg.err = r.Finalize(ctx, preview, probe.Path)
+			msg.plan, msg.err = r.Finalize(ctx, *preview, probe.Path)
 		} else {
 			msg.preview, msg.err = r.Preview(ctx, choices)
 		}
-		if dir := r.Export.Directory; externalDirectory(dir, roots) {
+		if dir := r.Export.Directory; msg.err == nil && externalDirectory(dir, roots) {
 			msg.registrationErr = filesystem.CheckDistinctDirectories(append(slices.Clone(roots), dir))
 		}
 		return msg
@@ -137,62 +180,88 @@ func (m *model) onExport(msg exportResult) {
 		return
 	}
 	d.registrationErr = msg.registrationErr
-	current := d.current()
-	d.entries = make(map[string]export.Entry, len(d.videos))
 	if msg.check.final {
-		if d.conflicts {
-			d.cursor = max(0, slices.Index(d.videos, current))
+		if current := d.list().current(); current != "" {
+			d.videos.focus(current)
 		}
 		d.review = true
-		d.conflicts = false
 		d.plan = &msg.plan
+		d.preview = nil
 		review := msg.plan.Review()
-		for _, e := range review.Tasks {
-			d.entries[e.Input.Path] = e
+		d.setEntries(append(review.Tasks, review.Skipped...))
+		return
+	}
+
+	focus := m.focusedItem()
+	previous := d.filtered.current()
+	d.preview = &msg.preview
+	d.setEntries(msg.preview.Entries())
+	for input, c := range d.choices {
+		if c.Decision == "" || d.request.Excluded[input.Path] {
+			continue
 		}
-		for _, e := range review.Skipped {
-			d.entries[e.Input.Path] = e
+		e := d.entries[input.Path]
+		if c.Decision != e.Decision || e.Problem != nil {
+			c.Decision = ""
+			c.Target = filesystem.OutputPath{}
+			d.choices[input] = c
 		}
-	} else {
-		d.preview = msg.preview
-		for _, e := range d.preview.Entries() {
-			c := d.choices[e.Input]
-			if c.Decision != "" && (c.Decision != e.Decision || e.Problem != nil) {
-				c.Decision = ""
-				c.Target = filesystem.OutputPath{}
-				d.choices[e.Input] = c
-			}
-			if e.Problem == export.ErrOverwriteChanged {
-				m.notify("export.changed")
-			}
-			d.entries[e.Input.Path] = e
+		if e.Problem == export.ErrOverwriteChanged {
+			m.notify("export.changed")
 		}
 	}
-	d.cursor = min(d.cursor, max(0, len(d.videoRows())-1))
+	if previous == "" {
+		previous = d.videos.current()
+	}
+	d.filtered.focus(previous)
+	m.focusItem(focus)
 }
 
-func (d *exportDraft) videoRows() []string {
-	if !d.conflicts {
-		return d.videos
+// Count once per accepted result. Moving the cursor only renders visible rows.
+func (d *exportDraft) setEntries(entries []export.Entry) {
+	d.entries = make(map[string]export.Entry, len(entries))
+	if d.preview != nil {
+		d.filtered.paths = d.filtered.paths[:0]
 	}
-	var rows []string
-	for _, path := range d.videos {
-		if len(d.entries[path].Conflicts) > 0 {
-			rows = append(rows, path)
+	used := make(map[string]bool)
+	counts := exportCounts{excluded: len(d.videos.paths) - len(entries)}
+	for _, e := range entries {
+		d.entries[e.Input.Path] = e
+		if d.preview != nil && len(e.Conflicts) > 0 {
+			d.filtered.paths = append(d.filtered.paths, e.Input.Path)
+			if e.Problem == nil {
+				counts.applicable++
+			}
+			if e.CanReplace() {
+				counts.replaceable++
+			}
+		}
+		switch {
+		case e.Problem != nil || e.XMLProblem != nil || e.Decision == export.Skip:
+			counts.skipped++
+			continue
+		case e.Decision == export.Create:
+			counts.created++
+		case e.Decision == export.KeepBoth:
+			counts.kept++
+		case e.Decision == export.Replace:
+			counts.replaced++
+		}
+		for _, stream := range e.Streams {
+			if stream.Action == "omit" {
+				counts.omitted++
+			}
+		}
+		if xml := usedXML(e); xml != "" {
+			used[xml] = true
 		}
 	}
-	return rows
-}
-
-func (d *exportDraft) current() string {
-	if d.xmlList {
-		return d.xml[d.xmlCursor]
+	for _, path := range d.xml.paths {
+		if !d.request.Excluded[path] && !used[path] {
+			counts.unused++
+		}
 	}
-	rows := d.videoRows()
-	if d.cursor >= len(rows) {
-		return ""
-	}
-	return rows[d.cursor]
+	d.counts = counts
 }
 
 func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
@@ -202,11 +271,15 @@ func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
 	case d.pending != nil:
 		if back {
 			d.pending.cancel()
-			if !d.pending.final {
-				m.exporting = nil
-			} else {
-				d.pending = nil
-			}
+			d.pending = nil
+		}
+		return nil
+	case d.preview == nil && d.plan == nil:
+		if key == "r" {
+			return m.checkExport(false)
+		}
+		if back {
+			m.exporting = nil
 		}
 		return nil
 	case d.form != nil:
@@ -223,6 +296,12 @@ func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
 			d.xmlList = false
 		case d.review:
 			d.review = false
+			if d.conflicts {
+				d.filtered.focus(d.videos.current())
+			}
+			if d.preview != nil {
+				return nil
+			}
 			return m.checkExport(false)
 		default:
 			m.exporting = nil
@@ -230,43 +309,21 @@ func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if d.option >= 0 {
-		options := m.reviewOptions()
-		switch key {
-		case "tab":
-			d.option = -1
-		case " ", "enter":
-			if d.option >= len(options) {
-				return nil
-			}
-			if options[d.option] == "export.save" {
-				d.save = !d.save
-			} else {
-				d.request.Export.AddToWorkspace = !d.request.Export.AddToWorkspace
-				if d.request.Settings == m.config.Settings {
-					d.save = false
-				}
-				// Registration is a post-batch preference, independent of media decisions.
-				d.option = -1
-				if d.plan == nil {
-					return m.checkExport(false)
-				}
-			}
-		default:
-			d.option = moveCursor(key, d.option, len(m.optionLines()), max(1, m.height-5))
-		}
+		m.optionKey(key)
 		return nil
 	}
-	path := d.current()
+	list := d.list()
+	path := list.current()
 	switch key {
 	case "x":
-		if len(d.xml) > 0 {
+		if len(d.xml.paths) > 0 {
 			d.xmlList = !d.xmlList
 		} else {
 			m.notify("export.no_xml")
 		}
 	case "enter":
 		d.detail = path
-		d.line = 0
+		d.line, d.detailTop = 0, 0
 		if path != "" && !d.review && !d.xmlList {
 			for i, line := range m.itemLines() {
 				if line.field != "" {
@@ -292,45 +349,70 @@ func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
 			}
 		}
 		return m.checkExport(false)
-	default:
-		if d.xmlList {
-			d.xmlCursor = moveCursor(key, d.xmlCursor, len(d.xml), m.exportPage())
-			return nil
-		}
+	}
+	if !d.xmlList {
 		switch key {
 		case "e":
-			if d.entries != nil && d.plan == nil {
+			if d.preview != nil {
 				return m.checkExport(true)
 			}
 		case "tab":
 			if d.review {
 				d.option = 0
 			}
-		case "v":
-			if !d.review {
+		}
+		if !d.review {
+			switch key {
+			case "v":
 				d.conflicts = !d.conflicts
-				d.cursor = max(0, slices.Index(d.videoRows(), path))
-			}
-		case "g", "o":
-			if !d.review {
-				d.form = &exportForm{output: key == "o", draft: d.request.Settings, beside: d.request.Export.Directory == ""}
-			}
-		case "b":
-			if !d.review {
-				if d.batchCounts()[0] == 0 {
+				if d.conflicts {
+					d.filtered.focus(path)
+				}
+			case "g", "o":
+				d.form = &exportForm{
+					output: key == "o", draft: d.request.Settings,
+					register: d.register, beside: d.request.Export.Directory == "",
+				}
+				return nil
+			case "b":
+				if d.counts.applicable == 0 {
 					m.notify("export.no_conflicts")
 					return nil
 				}
 				d.batch = true
 				d.line = 0
-			}
-		case "r":
-			if !d.review {
+			case "r":
 				return m.checkExport(false)
 			}
-		default:
-			d.cursor = moveCursor(key, d.cursor, len(d.videoRows()), m.exportPage())
 		}
 	}
+	list.cursor = moveCursor(key, list.cursor, len(list.paths), max(1, list.page))
+	if list == &d.filtered && list.current() != path {
+		d.videos.focus(list.current())
+	}
 	return nil
+}
+
+func (m *model) optionKey(key string) {
+	d := m.exporting
+	options := m.reviewOptions()
+	switch key {
+	case "tab":
+		d.option = -1
+	case " ", "enter":
+		if d.option >= len(options) {
+			return
+		}
+		if options[d.option] == "export.save" {
+			d.save = !d.save
+		} else {
+			d.register = !d.register
+			if !m.defaultsChanged() {
+				d.save = false
+			}
+			d.option = len(m.reviewOptions()) - 1
+		}
+	default:
+		d.option = moveCursor(key, d.option, len(m.optionLines()), max(1, m.height-5))
+	}
 }

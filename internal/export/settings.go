@@ -10,9 +10,9 @@ import (
 )
 
 type Settings struct {
-	Encoding Encoding `toml:"encoding"`
-	Export   Options  `toml:"export"`
-	Danmaku  Danmaku  `toml:"danmaku"`
+	Encoding Encoding
+	Export   Options
+	Danmaku  Danmaku
 }
 
 type Encoding struct {

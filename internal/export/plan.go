@@ -216,7 +216,7 @@ func (r Request) review(ctx context.Context, choices Decisions, previous *Previe
 		numbered:   make(map[string]int),
 	}
 	final := previous != nil
-	var entries []Entry
+	entries := make([]Entry, 0, len(r.Selected))
 	for _, path := range slices.Sorted(maps.Keys(r.Selected)) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -249,7 +249,7 @@ func (r Request) review(ctx context.Context, choices Decisions, previous *Previe
 		if entry.Problem != nil {
 			continue
 		}
-		target, err := r.Target(file)
+		target, err := r.Workspace.Target(path, r.Settings)
 		if err != nil {
 			entry.Problem = err
 			continue
@@ -258,6 +258,9 @@ func (r Request) review(ctx context.Context, choices Decisions, previous *Previe
 		batch.reserve(entry.Output)
 	}
 	for i := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e := &entries[i]
 		if e.Problem != nil {
 			continue
@@ -321,7 +324,7 @@ func (r Request) review(ctx context.Context, choices Decisions, previous *Previe
 			}
 		}
 	}
-	return entries, nil
+	return entries, ctx.Err()
 }
 
 func (r Request) chooseXML(video string, explicit *Selection) (Selection, error) {

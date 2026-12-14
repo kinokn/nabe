@@ -27,13 +27,23 @@ type Settings struct {
 	Language           string   `toml:"language"`
 	ThemeFile          string   `toml:"theme_file"`
 
-	Filter workspace.Rules     `toml:"filter"`
-	Links  workspace.Overrides `toml:"links"`
-	export.Settings
+	Filter   workspace.Rules     `toml:"filter"`
+	Links    workspace.Overrides `toml:"links"`
+	Encoding export.Encoding     `toml:"encoding"`
+	Danmaku  export.Danmaku      `toml:"danmaku"`
+	Export   struct {
+		export.Options
+		AddToWorkspace bool `toml:"add_to_workspace"`
+	} `toml:"export"`
 
 	Base    string `toml:"-"`
 	path    string
 	version [sha256.Size]byte
+}
+
+// Registering a directory is a workspace preference, outside the media plan.
+func (c Settings) MediaSettings() export.Settings {
+	return export.Settings{Encoding: c.Encoding, Export: c.Export.Options, Danmaku: c.Danmaku}
 }
 
 func Load(base, path string) (Settings, error) {
@@ -115,7 +125,7 @@ func decode(base, path string, data []byte) (Settings, error) {
 	if err := c.Links.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := c.Settings.Validate(); err != nil {
+	if err := c.MediaSettings().Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil

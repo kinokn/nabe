@@ -18,11 +18,10 @@ const (
 
 // An empty Directory exports each file beside its input.
 type Options struct {
-	Container      string    `toml:"container"`
-	Directory      string    `toml:"directory"`
-	Name           string    `toml:"name"`
-	Structure      Structure `toml:"structure"`
-	AddToWorkspace bool      `toml:"add_to_workspace"`
+	Container string    `toml:"container"`
+	Directory string    `toml:"directory"`
+	Name      string    `toml:"name"`
+	Structure Structure `toml:"structure"`
 }
 
 func (o Options) Muxer() string {
@@ -95,7 +94,8 @@ func (s Settings) Filename(input string) (string, error) {
 	return name, nil
 }
 
-func (s Settings) Target(file media.File) (string, error) {
+func (w Workspace) Target(path string, s Settings) (string, error) {
+	file := w.files[path]
 	o := s.Export
 	name, err := s.Filename(file.Path)
 	if err != nil {

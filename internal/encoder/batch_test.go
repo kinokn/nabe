@@ -64,7 +64,7 @@ codec=av1; duration=${OUTPUT_DURATION-3};;
 *) echo probe >> "$RUN_DIR/calls"; codec=h264; duration=${INPUT_DURATION-3};;
 esac
 echo '{"streams":[{"index":0,"codec_type":"video","codec_name":"'"$codec"'","width":640,"height":360,"pix_fmt":"yuv420p"}],"format":{"format_name":"mp4","duration":"'"$duration"'"}}'`)
-	return m, c.Settings
+	return m, c.MediaSettings()
 }
 
 func finalize(t *testing.T, m deps.Manager, settings export.Settings, d export.Decisions, action export.Decision, names ...string) export.Plan {

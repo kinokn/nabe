@@ -22,10 +22,9 @@ func (m *model) exportKeys() string {
 	d := m.exporting
 	switch {
 	case d.pending != nil:
-		if !d.pending.final {
-			return m.text("export.leave")
-		}
 		return m.text("export.cancel")
+	case d.preview == nil && d.plan == nil:
+		return m.text("export.retry")
 	case d.form != nil:
 		if m.exportTyping() {
 			return m.text("export.typing")
@@ -53,10 +52,15 @@ func (m *model) exportKeys() string {
 	}
 }
 
+func (m *model) defaultsChanged() bool {
+	d := m.exporting
+	return m.config.MediaSettings() != d.request.Settings || m.config.Export.AddToWorkspace != d.register
+}
+
 func (m *model) reviewOptions() []string {
 	d := m.exporting
 	var options []string
-	if m.config.Settings != d.request.Settings {
+	if m.defaultsChanged() {
 		options = append(options, "export.save")
 	}
 	if d.registrationErr == nil && externalDirectory(d.request.Export.Directory, m.config.WorkingDirs) {
@@ -69,7 +73,7 @@ func (m *model) xmlProblem(e export.Entry) string {
 	if e.XMLProblem == export.ErrAmbiguousXML {
 		return m.text("export.choose")
 	}
-	return m.text("export.invalid_xml") + " · " + e.XMLProblem.Error()
+	return m.text("export.invalid_xml") + " · " + safe(e.XMLProblem.Error())
 }
 
 func usedXML(e export.Entry) string {
@@ -89,7 +93,9 @@ func (m *model) decision(path string) string {
 		return m.text("probe.failed")
 	case e.Problem == export.ErrOverwriteChanged:
 		return m.text("export.skip")
-	case e.XMLProblem == export.ErrAmbiguousXML && (e.Decision != export.Skip || e.Problem != nil):
+	case e.Problem == export.ErrAmbiguousXML:
+		return m.text("export.skipped_xml")
+	case e.XMLProblem == export.ErrAmbiguousXML && e.Decision != export.Skip:
 		return m.text("export.choose")
 	case e.Problem != nil || e.XMLProblem != nil && e.Decision != export.Skip:
 		return m.text("export.error")
@@ -124,20 +130,6 @@ func (m *model) exportNote(path string) string {
 	return m.text("export.plain")
 }
 
-func (m *model) exportPage() int {
-	if m.exporting.xmlList {
-		return max(1, m.height-6)
-	}
-	page := m.height - 10
-	if m.exporting.review {
-		page -= 3
-	}
-	if m.width < 96 && m.height >= 18 {
-		page /= 2
-	}
-	return max(1, page)
-}
-
 func (m *model) exportView() string {
 	d := m.exporting
 	if d.pending != nil {
@@ -146,6 +138,13 @@ func (m *model) exportView() string {
 			hint = "export.finalizing"
 		}
 		return m.frame([]string{m.title(m.text("export.title"), "")}, []string{m.text(hint)}, m.keys(m.exportKeys()))
+	}
+	if d.preview == nil && d.plan == nil {
+		body := []string{m.text("export.paused")}
+		if m.status != "" {
+			body = append(body, wrap(safe(m.status), m.width-2)...)
+		}
+		return m.frame([]string{m.title(m.text("export.title"), "")}, body, m.keys(m.exportKeys()))
 	}
 	switch {
 	case d.form != nil:
@@ -166,7 +165,7 @@ func (m *model) exportView() string {
 	} else if d.conflicts {
 		title = "export.conflicts"
 	}
-	head := []string{m.title(m.text(title), m.text("export.count", len(d.videos), len(d.xml)))}
+	head := []string{m.title(m.text(title), m.text("export.count", len(d.videos.paths), len(d.xml.paths)))}
 	compact := m.height < 18
 	if !compact {
 		head = append(head, fit(m.text("export.encoding"), 10)+m.encodingSummary(d.request.Settings))
@@ -177,62 +176,33 @@ func (m *model) exportView() string {
 		}
 		head = append(head, label+middle(m.outputSummary(d.request.Settings), w-ansi.StringWidth(label)))
 	}
-	var created, kept, replaced, skipped, excluded, omitted int
-	used := map[string]bool{}
-	for _, p := range d.videos {
-		e := d.entries[p]
-		switch {
-		case d.request.Excluded[p]:
-			excluded++
-		case e.Problem != nil || e.XMLProblem != nil || e.Decision == export.Skip:
-			skipped++
-		case e.Decision == export.Create:
-			created++
-		case e.Decision == export.KeepBoth:
-			kept++
-		case e.Decision == export.Replace:
-			replaced++
-		}
-		for _, stream := range e.Streams {
-			if stream.Action == "omit" {
-				omitted++
-			}
-		}
-		if xml := usedXML(e); xml != "" {
-			used[xml] = true
-		}
-	}
-	unused := len(d.xml) - len(used)
-	for _, p := range d.xml {
-		if d.request.Excluded[p] {
-			unused--
-		}
-	}
-	ready := created + kept + replaced
-	summary := m.text("export.summary", ready, skipped, excluded)
-	if unused > 0 {
-		summary += " · " + m.text("export.unused", unused)
+	c := d.counts
+	ready := c.created + c.kept + c.replaced
+	summary := m.text("export.summary", ready, c.skipped, c.excluded)
+	if c.unused > 0 {
+		summary += " · " + m.text("export.unused", c.unused)
 	}
 	if ansi.StringWidth(summary) > w {
-		summary = m.text("export.short", ready, skipped, excluded, unused)
+		summary = m.text("export.short", ready, c.skipped, c.excluded, c.unused)
 	}
 	var foot []string
-	path := d.current()
+	list := d.list()
+	path := list.current()
 	if d.review {
 		if d.plan == nil {
 			head = append(head, m.skin.Accent.Render(m.text("export.dirty")))
 		} else {
 			head = append(head, summary)
-			breakdown := m.text("export.breakdown", created, kept, replaced)
-			if omitted > 0 {
-				warning := m.text("export.omitted", omitted)
+			breakdown := m.text("export.breakdown", c.created, c.kept, c.replaced)
+			if c.omitted > 0 {
+				warning := m.text("export.omitted", c.omitted)
 				if ansi.StringWidth(breakdown+warning)+3 <= w {
 					breakdown += " · " + warning
 				} else {
 					foot = append(foot, tone(warning, m.skin.Colors.Warning))
 				}
 			}
-			if replaced > 0 || omitted > 0 {
+			if c.replaced > 0 || c.omitted > 0 {
 				breakdown = tone(breakdown, m.skin.Colors.Warning)
 			}
 			head = append(head, breakdown)
@@ -241,13 +211,7 @@ func (m *model) exportView() string {
 			if diff := m.settingChanges(); len(diff) > 0 {
 				foot = append(foot, m.text("export.changes")+" "+strings.Join(diff, " · "))
 			}
-			for _, key := range m.reviewOptions() {
-				value := d.save
-				if key == "export.register" {
-					value = d.request.Export.AddToWorkspace
-				}
-				foot = append(foot, checkBox(value)+m.text(key))
-			}
+			foot = append(foot, m.optionChecks()...)
 		}
 	} else {
 		foot = append(foot, summary)
@@ -271,7 +235,7 @@ func (m *model) exportView() string {
 		foot = append(foot, m.skin.Secondary.Render(note))
 	}
 	foot = append(foot, m.keys(m.exportKeys())...)
-	rows := d.videoRows()
+	rows := list.paths
 	var lines []string
 	if len(rows) == 0 {
 		lines = append(lines, m.text("export.no_conflicts"))
@@ -285,8 +249,9 @@ func (m *model) exportView() string {
 	if two {
 		page = max(1, page/2)
 	}
-	d.top = min(windowTop(d.top, d.cursor, page), max(0, len(rows)-page))
-	for i := d.top; i < min(len(rows), d.top+page); i++ {
+	list.page = page
+	list.top = min(windowTop(list.top, list.cursor, page), max(0, len(rows)-page))
+	for i := list.top; i < min(len(rows), list.top+page); i++ {
 		p := rows[i]
 		e := d.entries[p]
 		selected := !d.request.Excluded[p]
@@ -298,7 +263,7 @@ func (m *model) exportView() string {
 			output = safe(filepath.Base(e.Output.Path))
 		}
 		label := m.decision(p)
-		if i != d.cursor && selected && (e.Decision == export.Replace || e.Decision == export.Skip || e.Problem != nil || e.XMLProblem != nil) {
+		if i != list.cursor && selected && (e.Decision == export.Replace || e.Decision == export.Skip || e.Problem != nil || e.XMLProblem != nil) {
 			label = tone(label, m.skin.Colors.Warning)
 		}
 		var row string
@@ -307,10 +272,10 @@ func (m *model) exportView() string {
 		} else {
 			row = checkBox(selected) + columns(middle(input, w-8-ansi.StringWidth(label)), label, w-6)
 		}
-		if !selected && i != d.cursor {
+		if !selected && i != list.cursor {
 			row = m.skin.Muted.Render(row)
 		}
-		lines = append(lines, m.menuLine(i == d.cursor, row))
+		lines = append(lines, m.menuLine(i == list.cursor, row))
 		if two {
 			lines = append(lines, m.skin.Secondary.Render("      → "+middle(output, w-8)))
 		}
@@ -318,17 +283,23 @@ func (m *model) exportView() string {
 	return m.frame(head, lines, foot)
 }
 
-func (m *model) optionLines() []string {
+func (m *model) optionChecks() []string {
 	d := m.exporting
-	w := m.width - 2
 	var body []string
 	for _, key := range m.reviewOptions() {
 		checked := d.save
 		if key == "export.register" {
-			checked = d.request.Export.AddToWorkspace
+			checked = d.register
 		}
 		body = append(body, checkBox(checked)+m.text(key))
 	}
+	return body
+}
+
+func (m *model) optionLines() []string {
+	d := m.exporting
+	w := m.width - 2
+	body := m.optionChecks()
 	for _, line := range append([]string{m.encodingSummary(d.request.Settings), m.outputSummary(d.request.Settings)}, m.settingChanges()...) {
 		body = append(body, wrap(line, w-2)...)
 	}
@@ -355,13 +326,14 @@ func (m *model) optionsView() string {
 func (m *model) xmlView() string {
 	d := m.exporting
 	w := m.width - 2
-	head := []string{m.title(m.text("export.xml"), fmt.Sprint(len(d.xml)))}
-	foot := append([]string{middle(safe(d.current()), w)}, m.keys(m.exportKeys())...)
+	head := []string{m.title(m.text("export.xml"), fmt.Sprint(len(d.xml.paths)))}
+	foot := append([]string{middle(safe(d.xml.current()), w)}, m.keys(m.exportKeys())...)
 	page := max(1, m.height-len(foot)-3)
-	top := min(windowTop(0, d.xmlCursor, page), max(0, len(d.xml)-page))
+	d.xml.page = page
+	d.xml.top = min(windowTop(d.xml.top, d.xml.cursor, page), max(0, len(d.xml.paths)-page))
 	var body []string
-	for i := top; i < min(len(d.xml), top+page); i++ {
-		path := d.xml[i]
+	for i := d.xml.top; i < min(len(d.xml.paths), d.xml.top+page); i++ {
+		path := d.xml.paths[i]
 		checked := !d.request.Excluded[path]
 		label := m.text("export.unused_one")
 		var used []string
@@ -369,7 +341,7 @@ func (m *model) xmlView() string {
 			e := d.entries[video]
 			if usedXML(e) == path {
 				used = append(used, filepath.Base(video))
-			} else if e.XMLProblem == export.ErrAmbiguousXML {
+			} else if d.plan == nil && e.XMLProblem == export.ErrAmbiguousXML {
 				label = m.text("export.choose")
 			}
 		}
@@ -385,10 +357,10 @@ func (m *model) xmlView() string {
 		}
 		label = middle(label, w/2)
 		row := checkBox(checked) + columns(middle(safe(filepath.Base(path)), w-8-ansi.StringWidth(label)), label, w-6)
-		if !checked && i != d.xmlCursor {
+		if !checked && i != d.xml.cursor {
 			row = m.skin.Muted.Render(row)
 		}
-		body = append(body, m.menuLine(i == d.xmlCursor, row))
+		body = append(body, m.menuLine(i == d.xml.cursor, row))
 	}
 	return m.frame(head, body, foot)
 }

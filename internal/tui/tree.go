@@ -30,7 +30,7 @@ type row struct {
 
 func (m *model) rebuildTree() {
 	paths := slices.Sorted(maps.Keys(m.files))
-	m.links = workspace.Automatic(m.files, m.config.Filename)
+	m.links = workspace.Automatic(m.files, m.config.MediaSettings().Filename)
 	natural := automaticGroups(paths, m.links.Inputs)
 	m.links.Apply(m.files, m.config.Links)
 	m.tree = &node{}
