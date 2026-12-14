@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"nabe/internal/deps"
+	"nabe/internal/encoder"
 	"nabe/internal/export"
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
@@ -22,6 +23,7 @@ type exportDraft struct {
 	entries map[string]export.Entry
 	counts  exportCounts
 	plan    *export.Plan
+	ready   []encoder.Result
 	pending *exportCheck
 
 	registrationErr            error
@@ -140,6 +142,7 @@ func (m *model) checkExport(final bool) tea.Cmd {
 	check := &exportCheck{cancel, final}
 	d.pending = check
 	d.plan = nil
+	d.ready = nil
 	d.option = -1
 	r := d.request
 	preview := d.preview
@@ -188,6 +191,7 @@ func (m *model) onExport(msg exportResult) {
 		d.plan = &msg.plan
 		d.preview = nil
 		review := msg.plan.Review()
+		d.ready = encoder.PendingResults(review.Tasks)
 		d.setEntries(append(review.Tasks, review.Skipped...))
 		return
 	}
@@ -352,6 +356,16 @@ func (m *model) exportKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	if !d.xmlList {
 		switch key {
+		case "f5":
+			if msg.Type == tea.KeyF5 && d.review && len(d.ready) > 0 {
+				if d.save {
+					next := m.config
+					next.Encoding, next.Export.Options = d.request.Encoding, d.request.Export
+					next.Export.AddToWorkspace = d.register
+					return m.save(next)
+				}
+				return m.startProcessing()
+			}
 		case "e":
 			if d.preview != nil {
 				return m.checkExport(true)

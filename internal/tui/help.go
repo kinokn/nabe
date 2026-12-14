@@ -48,6 +48,9 @@ func (m *model) helpLines() []string {
 		}
 	case m.picker != nil:
 		group("picker.title", "picker.hint", "help.parent")
+	case m.processing != nil:
+		group("process.title")
+		add(m.processingKeys())
 	case m.exporting != nil:
 		group("help.actions")
 		add(m.exportKeys())

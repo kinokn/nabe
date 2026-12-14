@@ -7,6 +7,7 @@ import (
 
 	"nabe/internal/config"
 	"nabe/internal/deps"
+	"nabe/internal/encoder"
 	"nabe/internal/filesystem"
 	"nabe/internal/i18n"
 	"nabe/internal/media"
@@ -35,6 +36,7 @@ type model struct {
 	selected                  map[string]filesystem.Stamp
 	showAll                   bool
 	exporting                 *exportDraft
+	processing                *processing
 	editor                    *filterEditor
 	linking                   *linkDialog
 	saving                    bool
@@ -70,7 +72,7 @@ func (m *model) Init() tea.Cmd {
 	if m.setup != nil {
 		return m.checkTools(nil, nil)
 	}
-	return tea.Batch(m.syncDirectories(), m.checkTools(nil, nil))
+	return tea.Batch(m.syncDirectories(nil, nil), m.checkTools(nil, nil))
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -92,6 +94,17 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			resizeInput(&m.picker.input, m.width-2)
 		case m.setup != nil && m.setup.page == setupEdit:
 			resizeInput(&m.setup.input, m.width-2)
+		}
+	case encoder.Update:
+		m.processing.update(msg)
+		cmd = m.processing.wait
+	case processingTick:
+		cmd = m.processing.wait
+	case batchFinished:
+		m.finishProcessing(msg)
+	case taskLog:
+		if m.processing != nil && m.processing.log == msg.request {
+			m.processing.log = &msg
 		}
 	case exportResult:
 		m.onExport(msg)
@@ -127,7 +140,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.updateSearch(msg)
 		}
 	}
-	if !m.tooSmall() && m.exporting == nil {
+	if !m.tooSmall() && m.exporting == nil && m.processing == nil {
 		page := m.treePage()
 		m.top = min(windowTop(m.top, m.cursor, page), max(0, len(m.rows)-page))
 	}
@@ -176,6 +189,8 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return m.pickerKey(msg)
 	case m.settings != nil:
 		return m.settingsKey(msg)
+	case m.processing != nil:
+		return m.processingKey(key)
 	case m.exporting != nil:
 		return m.exportKey(msg)
 	case key == "ctrl+c":

@@ -45,6 +45,8 @@ func (m *model) exportKeys() string {
 		keys := m.text("export.review_keys")
 		if d.plan == nil {
 			keys = m.text("export.rebuild") + " · " + keys
+		} else if len(d.ready) > 0 {
+			keys = m.text("export.start", len(d.ready)) + " · " + keys
 		}
 		return keys
 	default:
@@ -211,8 +213,8 @@ func (m *model) exportView() string {
 			if diff := m.settingChanges(); len(diff) > 0 {
 				foot = append(foot, m.text("export.changes")+" "+strings.Join(diff, " · "))
 			}
-			foot = append(foot, m.optionChecks()...)
 		}
+		foot = append(foot, m.optionChecks()...)
 	} else {
 		foot = append(foot, summary)
 	}
@@ -221,20 +223,21 @@ func (m *model) exportView() string {
 	}
 	note := ""
 	switch {
+	case m.saving:
+		note = m.text("settings.saving")
 	case m.status != "":
-		note = safe(m.status)
-	case d.review && d.plan != nil:
-		note = m.text("export.off")
-		if ready == 0 {
-			note = m.text("export.none")
-		}
+		note = middle(safe(m.status), w)
+	case d.review && d.plan != nil && ready == 0:
+		note = m.text("export.none")
 	case path != "" && !compact:
 		note = m.exportNote(path)
 	}
 	if note != "" {
 		foot = append(foot, m.skin.Secondary.Render(note))
 	}
-	foot = append(foot, m.keys(m.exportKeys())...)
+	if !m.saving {
+		foot = append(foot, m.keys(m.exportKeys())...)
+	}
 	rows := list.paths
 	var lines []string
 	if len(rows) == 0 {

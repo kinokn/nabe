@@ -43,7 +43,7 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 
 	var discovered map[string]media.File
 	var probed []string
-	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+	err = index.Refresh(t.Context(), root, tool, nil, func(u Update) {
 		if u.Key != "" {
 			if discovered[u.Key].Media != nil || u.Probed.Media == nil {
 				t.Errorf("probe result: %+v", u.Probed)
@@ -65,7 +65,7 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cache map[string]media.File
-	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+	err = index.Refresh(t.Context(), root, tool, nil, func(u Update) {
 		if u.Key != "" {
 			t.Errorf("probed unchanged file %s", u.Key)
 		}
@@ -101,7 +101,7 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refreshed media.File
-	err = index.Refresh(t.Context(), root, tool, func(u Update) {
+	err = index.Refresh(t.Context(), root, tool, nil, func(u Update) {
 		if u.Key == video {
 			refreshed = u.Probed
 		}
@@ -142,7 +142,7 @@ esac
 			results[u.Key] = u.Probed
 		}
 	}
-	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
+	if err := index.Refresh(t.Context(), root, tool, nil, record); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"changing.mp4", "vanishing.mp4"} {
@@ -160,7 +160,7 @@ esac
 		t.Fatal(err)
 	}
 	clear(results)
-	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
+	if err := index.Refresh(t.Context(), root, tool, nil, record); err != nil {
 		t.Fatal(err)
 	}
 	if results["broken.mp4"].ProbeError == "" {
@@ -170,7 +170,7 @@ esac
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+videoProbe+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := index.Refresh(t.Context(), root, tool, record); err != nil {
+	if err := index.Refresh(t.Context(), root, tool, nil, record); err != nil {
 		t.Fatal(err)
 	}
 	if retried := results["broken.mp4"]; retried.Media == nil || retried.ProbeError != "" {
@@ -196,7 +196,7 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 			}
 			defer index.Close()
 
-			if err := index.Refresh(t.Context(), root, "", nil); err != nil {
+			if err := index.Refresh(t.Context(), root, "", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(old); err != nil {
@@ -279,7 +279,7 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 					}
 				}
 			}
-			if err := index.Refresh(ctx, root, tool, update); err == nil || want != nil && !errors.Is(err, want) {
+			if err := index.Refresh(ctx, root, tool, nil, update); err == nil || want != nil && !errors.Is(err, want) {
 				t.Fatalf("expected scan to fail, got %v", err)
 			}
 			saved, err := index.load(t.Context(), root)

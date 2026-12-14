@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -54,45 +55,55 @@ func ffmpegArgs(settings export.Settings, task export.Entry) []string {
 	return append(args, "-f", settings.Export.Muxer())
 }
 
-func runFFmpeg(cmd *exec.Cmd, log io.Writer, p *Progress, progress func(Progress)) error {
+func runFFmpeg(cmd *exec.Cmd, log io.Writer, duration float64, report func(Stage, Progress)) (float64, error) {
 	cmd.Stderr = log
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return 0, err
 	}
 	scan := bufio.NewScanner(out)
+	var seconds float64
+	p := Progress{Duration: duration}
 	for scan.Scan() {
 		key, value, _ := strings.Cut(scan.Text(), "=")
 		switch key {
-		case "fps":
-			p.FPS, _ = strconv.ParseFloat(value, 64)
-		case "speed":
-			p.Speed, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(value), "x"), 64)
-		case "out_time_us":
-			micros, _ := strconv.ParseInt(value, 10, 64)
-			p.Seconds = max(0, float64(micros)/1e6)
-		case "progress":
-			if p.Duration > 0 {
-				fraction := min(1, p.Seconds/p.Duration)
-				p.Fraction = &fraction
-				p.ETASeconds = nil
-				if p.Speed > 0 {
-					eta := max(0, p.Duration-p.Seconds) / p.Speed
-					p.ETASeconds = &eta
+		case "fps", "speed":
+			n, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(value), "x"), 64)
+			if err == nil && n > 0 && !math.IsInf(n, 0) {
+				if key == "fps" {
+					p.FPS = n
+				} else {
+					p.Speed = n
 				}
 			}
-			if progress != nil {
-				progress(*p)
+		case "out_time_us":
+			if micros, err := strconv.ParseInt(value, 10, 64); err == nil && micros > 0 {
+				p.Seconds = float64(micros) / 1e6
 			}
+		case "progress":
+			seconds = p.Seconds
+			if duration > 0 && seconds > 0 {
+				fraction := min(1, seconds/duration)
+				p.Fraction = &fraction
+				if p.Speed > 0 {
+					eta := max(0, duration-seconds) / p.Speed
+					if eta < math.MaxInt64 {
+						p.ETASeconds = &eta
+					}
+				}
+			}
+			report(Encoding, p)
+			// FFmpeg can omit fields or send N/A in the next block.
+			p = Progress{Duration: duration}
 		}
 	}
 	if err := scan.Err(); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
-		return fmt.Errorf("read progress: %w", err)
+		return 0, fmt.Errorf("read progress: %w", err)
 	}
-	return cmd.Wait()
+	return seconds, cmd.Wait()
 }

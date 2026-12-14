@@ -221,6 +221,11 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		}
 		return nil
 	}
+	if m.exporting != nil {
+		m.config = msg.next
+		m.rebuildTree()
+		return m.startProcessing()
+	}
 	if msg.next.Language != m.config.Language {
 		m.setLanguage(msg.next.Language)
 	}
@@ -230,7 +235,7 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 	m.config, m.settings, m.editor, m.linking = msg.next, nil, nil, nil
 	m.notify("status.settings_saved")
 	if dirsChanged {
-		return m.syncDirectories()
+		return m.syncDirectories(nil, nil)
 	}
 	if link != nil {
 		m.rebuildTree()

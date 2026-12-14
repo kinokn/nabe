@@ -112,7 +112,9 @@ func (m *model) treeLine(r row, width int, current bool) string {
 		if status != "" && (n.fileKey == "" || m.files[n.fileKey].ProbeError != "" || !m.files[n.fileKey].Confirmed) {
 			color = m.skin.Colors.Warning
 		}
-		status = tone(status, color)
+		if status != "" {
+			status = tone(status, color)
+		}
 	}
 	prefix := strings.Repeat(" ", indent) + marker + box + " "
 	return m.menuLine(current, columns(prefix+name, status, width-2))

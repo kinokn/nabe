@@ -239,7 +239,7 @@ func TestManualOverridesPersistAndDoNotGrantSelection(t *testing.T) {
 	restarted := newModel()
 	restarted.config = saved
 	restarted.files = m.files
-	restarted.syncDirectories()
+	restarted.syncDirectories(nil, nil)
 	if !slices.Equal(restarted.links.XML[remote], []string{xml}) || restarted.selectPath(remote) || len(restarted.selected) != 0 {
 		t.Fatal(restarted.View())
 	}

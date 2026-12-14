@@ -24,8 +24,9 @@ type scanSession struct {
 }
 
 type directoryScan struct {
-	folders []string
-	err     error
+	folders   []string
+	published map[string]media.File
+	err       error
 }
 
 type scanMsg struct {
@@ -35,7 +36,7 @@ type scanMsg struct {
 	err  error
 }
 
-func (m *model) syncDirectories() tea.Cmd {
+func (m *model) syncDirectories(refresh []string, published map[string]media.File) tea.Cmd {
 	for path := range m.directories {
 		if !slices.Contains(m.config.WorkingDirs, path) {
 			if scan := m.scans[path]; scan != nil {
@@ -52,9 +53,17 @@ func (m *model) syncDirectories() tea.Cmd {
 	}
 	var commands []tea.Cmd
 	for _, path := range m.config.WorkingDirs {
-		if m.directories[path] == nil {
+		added := m.directories[path] == nil
+		if added {
 			m.directories[path] = &directoryScan{}
 			m.expanded[path] = true
+		}
+		if added || slices.Contains(refresh, path) {
+			m.directories[path].published = published
+			if session := m.scans[path]; session != nil {
+				session.cancel()
+				m.unconfirmFiles(path)
+			}
 			commands = append(commands, m.startScan(path))
 		}
 	}
@@ -79,6 +88,8 @@ func (m *model) startScan(path string) tea.Cmd {
 	dir := m.directories[path]
 	m.unconfirmFiles(path)
 	dir.err = nil
+	published := dir.published
+	dir.published = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &scanSession{directory: path, owner: dir, ctx: ctx, cancel: cancel, events: make(chan scanMsg, 4)}
 	if probe := m.dependencies[deps.FFprobe]; probe.Ready {
@@ -88,7 +99,7 @@ func (m *model) startScan(path string) tea.Cmd {
 	index := m.scanner
 	go func() {
 		defer close(session.events)
-		err := index.Refresh(ctx, path, session.probe, func(update scanner.Update) {
+		err := index.Refresh(ctx, path, session.probe, published, func(update scanner.Update) {
 			select {
 			case session.events <- scanMsg{session: session, Update: update}:
 			case <-ctx.Done():
@@ -175,7 +186,7 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if dir == nil {
 		return nil
 	}
-	if dir != session.owner {
+	if dir != session.owner || dir.published != nil {
 		cmd := m.startScan(path)
 		m.refreshRows()
 		return cmd

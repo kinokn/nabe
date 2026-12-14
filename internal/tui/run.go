@@ -47,6 +47,11 @@ func Run(options Options) error {
 		for range m.toolEvents {
 		}
 	}
+	if p := m.processing; p != nil {
+		p.cancel()
+		for range p.events {
+		}
+	}
 	m.stopScans()
 	return err
 }

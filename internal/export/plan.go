@@ -55,7 +55,7 @@ type Entry struct {
 	Input                  Selection
 	XML                    Selection
 	InputMounts, XMLMounts filesystem.Mounts
-	Duration               float64
+	Source                 media.Info
 	Streams                []media.Mapping
 	Output                 filesystem.OutputPath
 	Conflicts              []Conflict
@@ -102,9 +102,13 @@ func cloneEntries(entries []Entry) []Entry {
 		e := &result[i]
 		e.Conflicts = slices.Clone(e.Conflicts)
 		e.Output.ParentSlots = slices.Clone(e.Output.ParentSlots)
+		if e.Source.Streams != nil {
+			e.Source.Streams = make([]media.Stream, len(e.Streams))
+		}
 		e.Streams = slices.Clone(e.Streams)
 		for j := range e.Streams {
 			e.Streams[j].SideData = slices.Clone(e.Streams[j].SideData)
+			e.Source.Streams[j] = e.Streams[j].Stream
 		}
 	}
 	return result
@@ -391,8 +395,10 @@ func (r Request) inspectMedia(ctx context.Context, e *Entry, tool string, omit [
 	if r.Filter.Match(file, r.Workspace.links).Status != workspace.Matched {
 		return fmt.Errorf("probed input no longer matches filter: %s", file.Path)
 	}
-	e.Duration = source.Duration()
 	e.Streams, err = r.mappings(source, e.XML.Stamp.Size > 0, omit)
+	if err == nil {
+		e.Source = source
+	}
 	return err
 }
 

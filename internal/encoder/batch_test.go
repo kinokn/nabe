@@ -122,8 +122,12 @@ func TestRunUsesConfirmedPlanAndContinuesAfterFailure(t *testing.T) {
 	view.Tasks[1].Streams[0].Action = "hevc"
 	s.Export.Directory = t.TempDir()
 	s.Encoding.CQ = 0
-	var updates []Progress
-	batch, err := RunConfirmed(t.Context(), m, plan, func(p Progress) { updates = append(updates, p) })
+	var updates []Update
+	batch, err := RunConfirmed(t.Context(), m, plan, func(p Update) {
+		if p.Fraction != nil {
+			updates = append(updates, p)
+		}
+	})
 	if err != nil || len(batch.Results) != 3 || !slices.Equal(batch.Refresh, []string{m.Base}) {
 		t.Fatalf("batch: %+v, %v", batch, err)
 	}
@@ -167,7 +171,10 @@ func TestCancellationKeepsPublishedOutput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	samePlan := plan
-	batch, err := RunConfirmed(ctx, m, plan, func(p Progress) {
+	batch, err := RunConfirmed(ctx, m, plan, func(p Update) {
+		if p.Seconds == 0 {
+			return
+		}
 		if p.Fraction != nil || p.ETASeconds != nil {
 			t.Error("invented progress")
 		}
@@ -210,7 +217,10 @@ func TestPublishUsesOnlyTheReviewedPath(t *testing.T) {
 				write(t, filepath.Join(m.Base, "data", "history"), "unrelated")
 			}
 			collision := mode == "create collision" || mode == "number collision"
-			batch, err := RunConfirmed(t.Context(), m, plan, func(Progress) {
+			batch, err := RunConfirmed(t.Context(), m, plan, func(p Update) {
+				if p.Seconds == 0 {
+					return
+				}
 				if collision {
 					write(t, target, "late")
 				}
@@ -257,7 +267,10 @@ func TestUnsafeOverwriteKeepsOriginalAndForeignFiles(t *testing.T) {
 			case "input replaced before start":
 				write(t, filepath.Join(m.Base, "a.mkv"), "other video")
 			}
-			batch, err := RunConfirmed(t.Context(), m, plan, func(p Progress) {
+			batch, err := RunConfirmed(t.Context(), m, plan, func(p Update) {
+				if p.Seconds == 0 {
+					return
+				}
 				switch mode {
 				case "input replaced before start":
 					t.Error("started encoding a changed input")
@@ -336,7 +349,10 @@ esac`)
 			if mode == "XML not selected" {
 				write(t, xml, "changed")
 			}
-			batch, err := RunConfirmed(t.Context(), m, plan, func(p Progress) {
+			batch, err := RunConfirmed(t.Context(), m, plan, func(p Update) {
+				if p.Seconds == 0 {
+					return
+				}
 				if mode == "XML edited" && filepath.Base(p.Input) == "a.mkv" {
 					write(t, xml, "changed")
 				}
@@ -390,7 +406,10 @@ func TestSkippedInputRedirectedDuringEncoding(t *testing.T) {
 	}
 	d := export.Decisions{{Path: skipped, Stamp: stamp}: {Decision: export.Skip}}
 	plan := finalize(t, m, s, d, export.Replace, "a.mkv", "b.mkv")
-	batch, err := RunConfirmed(t.Context(), m, plan, func(Progress) {
+	batch, err := RunConfirmed(t.Context(), m, plan, func(p Update) {
+		if p.Seconds == 0 {
+			return
+		}
 		if err := os.Remove(skipped); err != nil {
 			t.Fatal(err)
 		}
@@ -403,5 +422,49 @@ func TestSkippedInputRedirectedDuringEncoding(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "old" {
 		t.Fatalf("changed protected input: %s %v", data, err)
+	}
+}
+
+func TestCancelAtPublication(t *testing.T) {
+	for _, when := range []string{"before move", "after move", "target occupied"} {
+		t.Run(when, func(t *testing.T) {
+			m, s := setup(t)
+			plan := finalize(t, m, s, nil, "", "a.mkv")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			batch, err := RunConfirmed(ctx, m, plan, func(u Update) {
+				if u.Stage != Publishing {
+					return
+				}
+				if when == "after move" {
+					if u.Status == Published {
+						cancel()
+					}
+					return
+				}
+				if u.Status == Running {
+					if when == "target occupied" {
+						write(t, u.Output, "foreign")
+					}
+					cancel()
+				}
+			})
+			r := batch.Results[0]
+			data, readErr := os.ReadFile(r.Output)
+			switch when {
+			case "before move":
+				if !errors.Is(err, context.Canceled) || r.Status != Canceled || !os.IsNotExist(readErr) {
+					t.Fatal(r, err, readErr)
+				}
+			case "after move":
+				if err != nil || r.Status != Published || string(data) != "result\n" || ctx.Err() == nil {
+					t.Fatal(r, err)
+				}
+			case "target occupied":
+				if err != nil || r.Status != Failed || string(data) != "foreign" || !strings.Contains(r.Error, "changed") {
+					t.Fatal(r, err)
+				}
+			}
+		})
 	}
 }

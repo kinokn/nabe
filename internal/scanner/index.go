@@ -26,7 +26,7 @@ type Update struct {
 	Probed  media.File
 }
 
-func (i *Index) Refresh(ctx context.Context, directory, tool string, publish func(Update)) error {
+func (i *Index) Refresh(ctx context.Context, directory, tool string, published map[string]media.File, publish func(Update)) error {
 	old, err := i.load(ctx, directory)
 	if err != nil {
 		return err
@@ -55,7 +55,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, publish fun
 		return ErrVolumeChanged
 	}
 
-	found, folders, err := discover(ctx, directory, old.Files)
+	found, folders, err := discover(ctx, directory, old.Files, published)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, publish fun
 	return i.save(ctx, directory, snapshot{Volume: mounts.Stable, Files: found})
 }
 
-func discover(ctx context.Context, directory string, cachedFiles map[string]media.File) (map[string]media.File, map[string]fs.FileInfo, error) {
+func discover(ctx context.Context, directory string, cachedFiles, published map[string]media.File) (map[string]media.File, map[string]fs.FileInfo, error) {
 	found := make(map[string]media.File, len(cachedFiles))
 	folders := make(map[string]fs.FileInfo)
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
@@ -172,7 +172,9 @@ func discover(ctx context.Context, directory string, cachedFiles map[string]medi
 		file := media.File{
 			Path: path, Directory: directory, Stamp: stamp, Confirmed: true,
 		}
-		if cached, ok := cachedFiles[key]; ok && cached.Stamp == stamp {
+		if output, ok := published[path]; ok && output.Stamp == stamp {
+			file.Media = output.Media
+		} else if cached, ok := cachedFiles[key]; ok && cached.Stamp == stamp {
 			file.Media, file.ProbeError = cached.Media, cached.ProbeError
 		}
 		found[key] = file
