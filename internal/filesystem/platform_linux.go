@@ -184,3 +184,35 @@ func publishNew(from, to string, verified Stamp, expected Mounts) error {
 	}
 	return moveOnDrvFS(from, to, verified, expected)
 }
+
+// Anchor the final check and unlink to the scanned parent. Unlike os.Remove,
+// unlinkat without AT_REMOVEDIR can never remove a directory.
+func deleteRegular(path string, parent fs.FileInfo, expected Stamp) (bool, error) {
+	fd, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, err
+	}
+	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
+	defer dir.Close()
+	current, err := dir.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !os.SameFile(parent, current) {
+		return false, ErrDirectoryChanged
+	}
+	name := filepath.Base(path)
+	pinned := fmt.Sprintf("/proc/self/fd/%d/%s", fd, name)
+	info, err := Regular(pinned)
+	if err != nil {
+		return false, err
+	}
+	stamp, err := Fingerprint(pinned, info)
+	if err != nil {
+		return false, err
+	}
+	if stamp != expected {
+		return false, ErrFileChanged
+	}
+	return true, unix.Unlinkat(fd, name, 0)
+}

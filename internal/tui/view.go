@@ -237,6 +237,8 @@ func (m *model) View() string {
 		return m.linkView()
 	case m.picker != nil || m.settings != nil:
 		return m.settingsView()
+	case m.cleanup != nil:
+		return m.cleanupView()
 	case m.processing != nil:
 		return m.processingView()
 	case m.exporting != nil:

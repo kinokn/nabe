@@ -52,6 +52,10 @@ func Run(options Options) error {
 		for range p.events {
 		}
 	}
+	if d := m.cleanup; d != nil && d.running != nil {
+		for range d.running {
+		}
+	}
 	m.stopScans()
 	return err
 }

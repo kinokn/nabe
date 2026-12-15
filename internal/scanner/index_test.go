@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"nabe/internal/filesystem"
 	"nabe/internal/media"
 )
 
@@ -52,7 +53,7 @@ func TestScanDiscoversProbesAndReusesTheCache(t *testing.T) {
 		} else if u.Files != nil {
 			discovered = u.Files
 			if len(u.Files) != 2 || u.Files[xml].Path != filepath.Join(root, xml) || !u.Files[video].Confirmed ||
-				!slices.Equal(u.Folders, []string{subdir}) {
+				u.Folders[subdir] == nil || u.Folders[root] == nil {
 				t.Errorf("discovery: %+v", u)
 			}
 		}
@@ -233,7 +234,7 @@ func TestFailedScanKeepsLastUsableCache(t *testing.T) {
 				if err := index.save(ctx, root, cached); err != nil {
 					t.Fatal(err)
 				}
-				want = ErrVolumeChanged
+				want = filesystem.ErrMountChanged
 			case "cancelled after a probe":
 				if err := os.WriteFile(filepath.Join(root, "new.mp4"), nil, 0600); err != nil {
 					t.Fatal(err)

@@ -7,7 +7,7 @@ import (
 )
 
 func (m *model) typing() bool {
-	return m.exportTyping() || m.search.Focused() || m.editor != nil && m.editor.input.Focused() ||
+	return m.cleanup != nil && m.cleanup.pending != nil || m.exportTyping() || m.search.Focused() || m.editor != nil && m.editor.input.Focused() ||
 		m.linking != nil && m.linking.search.Focused() || m.picker != nil && m.picker.input.Focused() ||
 		m.setup != nil && m.setup.page == setupEdit
 }
@@ -48,6 +48,9 @@ func (m *model) helpLines() []string {
 		}
 	case m.picker != nil:
 		group("picker.title", "picker.hint", "help.parent")
+	case m.cleanup != nil:
+		group("cleanup.title")
+		add(m.cleanupKeys())
 	case m.processing != nil:
 		group("process.title")
 		add(m.processingKeys())

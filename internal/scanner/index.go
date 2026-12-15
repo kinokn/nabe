@@ -8,23 +8,20 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"unicode/utf8"
 
 	"nabe/internal/filesystem"
 	"nabe/internal/media"
 )
 
-var ErrVolumeChanged = errors.New("working directory filesystem changed")
-
 // An update replaces the directory listing, or just one probed file when
-// Key is set. The recipient owns the maps. Media metadata is read-only.
+// Key is set. The recipient owns Files. Directory and media data are read-only.
 type Update struct {
-	Cached  bool
-	Files   map[string]media.File
-	Folders []string
-	Key     string
-	Probed  media.File
+	Cached bool
+	Files  map[string]media.File
+	filesystem.DirectorySnapshot
+	Key    string
+	Probed media.File
 }
 
 func (i *Index) Refresh(ctx context.Context, directory, tool string, published map[string]media.File, publish func(Update)) error {
@@ -41,27 +38,27 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, published m
 	if err := filesystem.CheckDirectory(directory); err != nil {
 		return err
 	}
-	root, err := os.Lstat(directory)
+	root, err := scanDirectory(directory)
 	if err != nil {
 		return err
-	}
-	if !root.IsDir() {
-		return fmt.Errorf("not a directory: %s", directory)
 	}
 	mounts, err := filesystem.InspectMounts(directory)
 	if err != nil {
 		return err
 	}
 	if old.Volume != "" && old.Volume != mounts.Stable {
-		return ErrVolumeChanged
+		return filesystem.ErrMountChanged
 	}
 
 	found, folders, err := discover(ctx, directory, old.Files, published)
 	if err != nil {
 		return err
 	}
+	folders[directory] = root
 	if publish != nil {
-		publish(Update{Files: maps.Clone(found), Folders: slices.Sorted(maps.Keys(folders))})
+		publish(Update{Files: maps.Clone(found), DirectorySnapshot: filesystem.DirectorySnapshot{
+			Root: directory, Folders: folders, Mounts: mounts,
+		}})
 	}
 
 	if tool != "" {
@@ -82,7 +79,6 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, published m
 
 	// A replaced or inaccessible subtree invalidates the listing. Ordinary
 	// file changes (including SQLite journals) can wait for the next refresh.
-	folders[directory] = root
 	for path, before := range folders {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -103,7 +99,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, published m
 		return err
 	}
 	if latest != mounts {
-		return ErrVolumeChanged
+		return filesystem.ErrMountChanged
 	}
 	// JSON would normalize invalid UTF-8 keys, possibly merging different files.
 	maps.DeleteFunc(found, func(key string, _ media.File) bool { return !utf8.ValidString(key) })
@@ -112,6 +108,19 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, published m
 		return nil
 	}
 	return i.save(ctx, directory, snapshot{Volume: mounts.Stable, Files: found})
+}
+
+func scanDirectory(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	// On Windows Lstat defers reading the file ID until the first SameFile.
+	// Resolve it now, before a replacement could supply the ID for both sides.
+	if !info.IsDir() || !os.SameFile(info, info) {
+		return nil, fmt.Errorf("cannot identify directory: %s", path)
+	}
+	return info, nil
 }
 
 func discover(ctx context.Context, directory string, cachedFiles, published map[string]media.File) (map[string]media.File, map[string]fs.FileInfo, error) {
@@ -135,12 +144,9 @@ func discover(ctx context.Context, directory string, cachedFiles, published map[
 			if err := filesystem.CheckPath(path); err != nil {
 				return err
 			}
-			info, err := os.Lstat(path)
+			info, err := scanDirectory(path)
 			if err != nil {
 				return err
-			}
-			if !info.IsDir() {
-				return fmt.Errorf("directory changed during scan: %s", path)
 			}
 			folders[path] = info
 			return nil

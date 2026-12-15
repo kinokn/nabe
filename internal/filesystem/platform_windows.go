@@ -39,6 +39,10 @@ func Fingerprint(path string, entry fs.FileInfo) (Stamp, error) {
 		return Stamp{}, err
 	}
 	defer windows.CloseHandle(handle)
+	return handleFingerprint(handle, path, entry)
+}
+
+func handleFingerprint(handle windows.Handle, path string, entry fs.FileInfo) (Stamp, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return Stamp{}, err
@@ -121,4 +125,26 @@ func publishNew(from, to string, _ Stamp, _ Mounts) error {
 		return err
 	}
 	return windows.MoveFile(source, dest)
+}
+
+// Mark the verified handle for deletion so a replacement cannot inherit consent.
+func deleteRegular(path string, _ fs.FileInfo, expected Stamp) (bool, error) {
+	entry, err := Regular(path)
+	if err != nil {
+		return false, err
+	}
+	handle, err := openPath(path, windows.FILE_READ_ATTRIBUTES|windows.DELETE)
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(handle)
+	stamp, err := handleFingerprint(handle, path, entry)
+	if err != nil {
+		return false, err
+	}
+	if stamp != expected {
+		return false, ErrFileChanged
+	}
+	remove := byte(1)
+	return true, windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &remove, 1)
 }

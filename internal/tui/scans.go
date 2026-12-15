@@ -17,6 +17,7 @@ import (
 type scanSession struct {
 	directory string
 	owner     *directoryScan
+	restart   bool
 	probe     string
 	cancel    context.CancelFunc
 	ctx       context.Context
@@ -24,7 +25,7 @@ type scanSession struct {
 }
 
 type directoryScan struct {
-	folders   []string
+	filesystem.DirectorySnapshot
 	published map[string]media.File
 	err       error
 }
@@ -62,6 +63,9 @@ func (m *model) syncDirectories(refresh []string, published map[string]media.Fil
 			m.directories[path].published = published
 			if session := m.scans[path]; session != nil {
 				session.cancel()
+				// A refresh must restart after the old session drains, even
+				// when there are no published files to reuse.
+				session.restart = true
 				m.unconfirmFiles(path)
 			}
 			commands = append(commands, m.startScan(path))
@@ -86,7 +90,7 @@ func (m *model) startScan(path string) tea.Cmd {
 		return nil
 	}
 	dir := m.directories[path]
-	hasListing := m.unconfirmFiles(path) || len(dir.folders) > 0
+	hasListing := m.unconfirmFiles(path) || len(dir.Folders) > 0
 	dir.err = nil
 	published := dir.published
 	dir.published = nil
@@ -182,7 +186,7 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 				for _, f := range msg.Files {
 					m.files[f.Path] = f
 				}
-				dir.folders = msg.Folders
+				dir.DirectorySnapshot = msg.DirectorySnapshot
 				m.rebuildTree()
 			}
 		}
@@ -194,7 +198,7 @@ func (m *model) onScan(msg scanMsg) tea.Cmd {
 	if dir == nil {
 		return nil
 	}
-	if dir != session.owner || dir.published != nil {
+	if dir != session.owner || session.restart {
 		cmd := m.startScan(path)
 		m.refreshRows()
 		return cmd

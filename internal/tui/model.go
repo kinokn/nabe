@@ -37,6 +37,7 @@ type model struct {
 	showAll                   bool
 	exporting                 *exportDraft
 	processing                *processing
+	cleanup                   *cleanupDraft
 	editor                    *filterEditor
 	linking                   *linkDialog
 	saving                    bool
@@ -100,6 +101,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.processing.wait
 	case processingTick:
 		cmd = m.processing.wait
+	case cleanupFinished:
+		m.finishCleanup(msg)
 	case batchFinished:
 		m.finishProcessing(msg)
 	case logRead:
@@ -140,7 +143,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.updateSearch(msg)
 		}
 	}
-	if !m.tooSmall() && m.exporting == nil && m.processing == nil {
+	if !m.tooSmall() && m.exporting == nil && m.processing == nil && m.cleanup == nil {
 		page := m.treePage()
 		m.top = min(windowTop(m.top, m.cursor, page), max(0, len(m.rows)-page))
 	}
@@ -149,7 +152,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
-	if m.saving {
+	if m.saving || m.cleanup != nil && m.cleanup.running != nil {
 		return nil
 	}
 	if m.tooSmall() {
@@ -189,6 +192,8 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		return m.pickerKey(msg)
 	case m.settings != nil:
 		return m.settingsKey(msg)
+	case m.cleanup != nil:
+		return m.cleanupKey(msg)
 	case m.processing != nil:
 		return m.processingKey(key)
 	case m.exporting != nil:
@@ -239,7 +244,7 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	case "e":
 		return m.openExport()
 	case "c":
-		m.notify("status.cleanup_disabled")
+		m.openCleanup()
 	default:
 		if m.details {
 			if key == "left" || key == "h" || key == "enter" {

@@ -60,7 +60,7 @@ func (m *model) rebuildTree() {
 		return n
 	}
 	for _, dir := range m.directories {
-		for _, path := range dir.folders {
+		for path := range dir.Folders {
 			folder(path)
 		}
 	}

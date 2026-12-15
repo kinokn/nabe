@@ -198,6 +198,10 @@ func (m *model) workspaceKeys() []string {
 		return m.keys(m.text("footer.detail"))
 	}
 	actions := m.text("footer.tree")
+	if m.width < 60 {
+		return m.keys(actions, m.text("footer.keys"))
+	}
+	actions += " · " + m.text("footer.search")
 	if n := m.current(); n != nil {
 		switch {
 		case n.fileKey != "" && linkable(m.files[n.fileKey]):
