@@ -102,9 +102,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.processing.wait
 	case batchFinished:
 		m.finishProcessing(msg)
-	case taskLog:
+	case logRead:
 		if m.processing != nil && m.processing.log == msg.request {
-			m.processing.log = &msg
+			msg.request.logRead = &msg
 		}
 	case exportResult:
 		m.onExport(msg)

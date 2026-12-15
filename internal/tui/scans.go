@@ -86,7 +86,7 @@ func (m *model) startScan(path string) tea.Cmd {
 		return nil
 	}
 	dir := m.directories[path]
-	m.unconfirmFiles(path)
+	hasListing := m.unconfirmFiles(path) || len(dir.folders) > 0
 	dir.err = nil
 	published := dir.published
 	dir.published = nil
@@ -100,6 +100,11 @@ func (m *model) startScan(path string) tea.Cmd {
 	go func() {
 		defer close(session.events)
 		err := index.Refresh(ctx, path, session.probe, published, func(update scanner.Update) {
+			// A cancelled scan may already have shown newer files than SQLite.
+			// Replaying the old listing would discard their selection and focus.
+			if update.Cached && hasListing {
+				return
+			}
 			select {
 			case session.events <- scanMsg{session: session, Update: update}:
 			case <-ctx.Done():
@@ -111,14 +116,17 @@ func (m *model) startScan(path string) tea.Cmd {
 	return waitScan(session)
 }
 
-func (m *model) unconfirmFiles(path string) {
+func (m *model) unconfirmFiles(path string) bool {
+	found := false
 	for key, file := range m.files {
 		if file.Directory != path {
 			continue
 		}
 		file.Confirmed = false
 		m.files[key] = file
+		found = true
 	}
+	return found
 }
 
 func (m *model) scanning() bool {

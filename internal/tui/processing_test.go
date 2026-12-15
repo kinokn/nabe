@@ -154,6 +154,11 @@ func TestReviewStartAndCancellation(t *testing.T) {
 	}
 	for p.end == nil {
 		m.nextTaskUpdate(t)
+		if p.end == nil && p.results[2].Status == encoder.Canceled {
+			if view := m.View(); !strings.Contains(view, "Ended 3/4") || strings.Contains(view, "Current") {
+				t.Fatal(view)
+			}
+		}
 	}
 	if p.tab != failed || !errors.Is(p.end.err, context.Canceled) || len(plan.Review().Tasks) != 0 {
 		t.Fatal(m.View())
@@ -199,6 +204,52 @@ func TestConfigConflictStopsStartAndRegistration(t *testing.T) {
 	}
 }
 
+func TestRegistrationChecksDirectoryIndependentlyOfPublishedFiles(t *testing.T) {
+	for _, change := range []string{"file", "directory"} {
+		t.Run(change, func(t *testing.T) {
+			m := reviewBatch(t, "a", "b-wait")
+			m.Update(tea.KeyMsg{Type: tea.KeyF5})
+			p := m.processing
+			for p.progress.Seconds == 0 && p.end == nil {
+				m.nextTaskUpdate(t)
+			}
+			output := p.results[0].Output
+			dir := filepath.Dir(output)
+			if change == "file" {
+				writeFixture(t, output, "changed after publication")
+			} else {
+				if err := os.Rename(dir, dir+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.press("c", "enter")
+			for p.end == nil {
+				m.nextTaskUpdate(t)
+			}
+			if p.results[0].Status != encoder.Published || p.results[1].Status != encoder.Canceled {
+				t.Fatal(m.View())
+			}
+			m.press("e")
+			if change == "directory" {
+				if p.end.registrationErr == nil || len(m.config.WorkingDirs) != 1 {
+					t.Fatal("registered a substituted directory")
+				}
+				return
+			}
+			if p.end.registrationErr != nil || len(m.config.WorkingDirs) != 2 || m.config.Export.Directory != "" {
+				t.Fatalf("registration without saving defaults: %v, %+v", p.end.registrationErr, m.config.Export)
+			}
+			m.finishScan(t, dir)
+			if f := m.files[output]; f.Media == nil || f.Media.Video().Codec != "h264" {
+				t.Fatal("reused publication metadata for changed file", f)
+			}
+		})
+	}
+}
+
 func TestStartFailureConsumesPlanAfterSaving(t *testing.T) {
 	m := reviewBatch(t, "a")
 	t.Setenv("START_FAILURE", "1")
@@ -225,9 +276,21 @@ func TestStartFailureConsumesPlanAfterSaving(t *testing.T) {
 func TestPublishedFilesRecheckedDuringWorkspaceRefresh(t *testing.T) {
 	m := reviewBatch(t, "a", "b")
 	root := m.config.WorkingDirs[0]
-	m.press("esc", "o", "left", "s", "e")
-	// A scan that began before publication cannot supply the new listing.
-	m.refreshAll()
+	m.press("esc", "esc")
+	// A new input is already selectable during probing. Keep the old scan
+	// busy so its on-disk cache still predates that selection on return.
+	newInput := filepath.Join(root, "c.mkv")
+	for _, name := range []string{"c", "d", "e", "f", "g"} {
+		writeFixture(t, filepath.Join(root, name+".mkv"), "video")
+	}
+	m.press("r")
+	for !m.files[newInput].Confirmed {
+		m.Update(nextScanMessage(t, m.scans[root]))
+	}
+	if !m.selectPath(newInput) {
+		t.Fatal(m.View())
+	}
+	m.press("space", "e", "e")
 	m.Update(tea.KeyMsg{Type: tea.KeyF5})
 	p := m.processing
 	for p.end == nil {
@@ -240,7 +303,7 @@ func TestPublishedFilesRecheckedDuringWorkspaceRefresh(t *testing.T) {
 	writeFixture(t, b.Output, "replaced after publication")
 	m.press("e")
 	m.finishScan(t, root)
-	if m.files[a.Output].Media != a.OutputMedia || m.files[b.Output].Media == nil || m.files[b.Output].Media.Video().Codec != "h264" || len(m.selected) != 2 {
+	if m.files[a.Output].Media != a.OutputMedia || m.files[b.Output].Media == nil || m.files[b.Output].Media.Video().Codec != "h264" || len(m.selected) != 3 || m.current().path != newInput {
 		t.Fatal(m.View())
 	}
 }
@@ -255,6 +318,86 @@ func TestNoStartForStaleOrEmptyReview(t *testing.T) {
 		m.Update(tea.KeyMsg{Type: tea.KeyF5})
 		if m.saving || m.processing != nil || strings.Contains(m.View(), "F5") {
 			t.Fatal(state, m.View())
+		}
+	}
+}
+
+func TestLastResultClosesCancellationBeforeRegistration(t *testing.T) {
+	m := reviewBatch(t, "a")
+	m.Update(tea.KeyMsg{Type: tea.KeyF5})
+	p := m.processing
+	m.press("c")
+	for p.results[0].Status != encoder.Published && p.end == nil {
+		m.nextTaskUpdate(t)
+	}
+	m.press("c", "ctrl+c")
+	if p.confirm || p.end != nil || strings.Contains(m.View(), "c Cancel") || !strings.Contains(m.View(), "Finishing") {
+		t.Fatal(m.View())
+	}
+	m.nextTaskUpdate(t)
+	if p.end.err != nil || p.end.registered == nil {
+		t.Fatal(m.View())
+	}
+}
+
+func TestLongLogSnapshotAndReopen(t *testing.T) {
+	m := reviewBatch(t, "fail")
+	m.Update(tea.KeyMsg{Type: tea.KeyF5})
+	for m.processing.end == nil {
+		m.nextTaskUpdate(t)
+	}
+	m.press("3")
+	path := m.processing.results[0].Log
+	writeFixture(t, path, "old prefix\n"+strings.Repeat("diagnostic\n", 30000)+"last line\n")
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}}
+	_, first := m.Update(key)
+	m.press("esc")
+	_, second := m.Update(key)
+	m.Update(first())
+	if !strings.Contains(m.View(), "Reading log") {
+		t.Fatal("stale log read replaced the new request")
+	}
+	m.Update(second())
+	if view := m.View(); !strings.Contains(view, "Showing the last") || strings.Contains(view, "old prefix") {
+		t.Fatal(view)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.View()
+	m.press("end")
+	if !strings.Contains(m.View(), "last line") {
+		t.Fatal(m.View())
+	}
+}
+
+func TestLargeQueueFitsNarrowTerminal(t *testing.T) {
+	m := newModel()
+	p := &processing{results: make([]encoder.Result, 30000), started: time.Now(), detail: -1}
+	m.processing = p
+	for i := range p.results {
+		p.results[i] = encoder.Result{Input: "pending.mkv", Status: encoder.Pending}
+		p.lists[waiting].indices = append(p.lists[waiting].indices, i)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.press("end")
+	for i := range 20000 {
+		status := encoder.Published
+		if i%2 == 0 {
+			status = encoder.Failed
+		}
+		m.Update(encoder.Update{Index: i, Result: encoder.Result{Input: "长文件名.mkv", Status: status, Stage: encoder.Encoding}})
+	}
+	m.Update(encoder.Update{Index: 20000, Result: encoder.Result{Input: "now.mkv", Output: "now.mp4", Status: encoder.Running, Stage: encoder.Publishing}})
+	if p.lists[waiting].cursor != 9999 {
+		t.Fatal("lost focus on last input")
+	}
+	for _, lang := range []string{"en", "zh"} {
+		m.setLanguage(lang)
+		for _, key := range []string{"1", "2", "3"} {
+			m.press(key)
+			view := ansi.Strip(m.View())
+			if strings.Count(view, "10000") != 3 || !strings.Contains(view, m.text("process.publishing")) || !strings.Contains(view, m.text("process.cancel")) {
+				t.Fatal(view)
+			}
 		}
 	}
 }

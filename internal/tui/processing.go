@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -53,12 +54,22 @@ type batchFinished struct {
 }
 
 type taskLog struct {
-	request    *taskLog
-	path, text string
-	width      int
-	lines      []string
-	err        error
+	path string
+	*logRead
+	width int
+	lines []string
 }
+
+type logRead struct {
+	request   *taskLog
+	text      string
+	truncated bool
+	err       error
+}
+
+// Bound both the snapshot and the work of rewrapping it on resize. The full
+// log remains on disk. A running task may continue to append to the same file.
+const logPreviewBytes = 256 << 10
 
 func (m *model) startProcessing() tea.Cmd {
 	d := m.exporting
@@ -66,8 +77,9 @@ func (m *model) startProcessing() tea.Cmd {
 	events := make(chan tea.Msg, 8)
 	p := &processing{cancel: cancel, events: events, started: time.Now(), detail: -1,
 		summary: m.encodingSummary(d.request.Settings), results: d.ready}
+	p.lists[waiting].indices = make([]int, len(p.results))
 	for i := range p.results {
-		p.lists[waiting].indices = append(p.lists[waiting].indices, i)
+		p.lists[waiting].indices[i] = i
 	}
 	plan, manager, before := *d.plan, *m.dependencyManager, m.config
 	dir := d.request.Export.Directory
@@ -76,38 +88,43 @@ func (m *model) startProcessing() tea.Cmd {
 	go func() {
 		defer close(events)
 		defer cancel()
-		batch, err := encoder.RunConfirmed(ctx, manager, plan, func(update encoder.Update) { events <- update })
-		done := batchFinished{at: time.Now(), err: err, refresh: batch.Refresh}
+		var done batchFinished
+		var root filesystem.DirectoryID
+		batch, err := encoder.RunConfirmed(ctx, manager, plan, func(update encoder.Update) {
+			// Bind registration to the root at first publication. Individual
+			// files can be moved or edited while later tasks are running.
+			if register && update.Status == encoder.Published {
+				root, done.registrationErr = filesystem.ReadDirectoryID(dir)
+				register = false
+			}
+			events <- update
+		})
+		done.at, done.err, done.refresh = time.Now(), err, batch.Refresh
 		// RunConfirmed has released the batch lock. Even a cancelled batch
 		// may have published files before cancellation reached the worker.
-		if register {
-			done.registered, done.registrationErr = registerOutput(before, dir, batch.Results)
+		if root != (filesystem.DirectoryID{}) && done.registrationErr == nil {
+			done.registered, done.registrationErr = registerOutput(before, dir, root)
 		}
 		events <- done
 	}()
 	return p.wait
 }
 
-func registerOutput(before config.Settings, dir string, results []encoder.Result) (*config.Settings, error) {
-	for _, r := range results {
-		if r.Status != encoder.Published {
-			continue
-		}
-		if r.PublishedTarget.Path == "" {
-			return nil, filesystem.ErrFileChanged
-		}
-		if err := r.PublishedTarget.Check(); err != nil {
-			return nil, err
-		}
-		next := before
-		next.WorkingDirs = append(slices.Clone(before.WorkingDirs), dir)
-		saved, err := config.Save(before, next)
-		if err != nil {
-			return nil, err
-		}
-		return &saved, nil
+func registerOutput(before config.Settings, dir string, root filesystem.DirectoryID) (*config.Settings, error) {
+	current, err := filesystem.ReadDirectoryID(dir)
+	if err != nil {
+		return nil, err
 	}
-	return nil, nil
+	if current != root {
+		return nil, fmt.Errorf("output directory changed: %s", dir)
+	}
+	next := before
+	next.WorkingDirs = append(slices.Clone(before.WorkingDirs), dir)
+	saved, err := config.Save(before, next)
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
 }
 
 func (p *processing) wait() tea.Msg {
@@ -129,6 +146,10 @@ func (p *processing) update(u encoder.Update) {
 	// same input in every tab, even when inspecting a task that just moved.
 	list := &p.lists[waiting]
 	list.indices = list.indices[1:]
+	if len(list.indices) == 0 {
+		// Only registration can remain after the last task result.
+		p.confirm, p.cancelling = false, false
+	}
 	list.cursor = max(0, list.cursor-1)
 	list.top = max(0, list.top-1)
 	dest := completed
@@ -136,6 +157,10 @@ func (p *processing) update(u encoder.Update) {
 		dest = failed
 	}
 	p.lists[dest].indices = append(p.lists[dest].indices, u.Index)
+}
+
+func (p *processing) canCancel() bool {
+	return p.end == nil && !p.cancelling && len(p.lists[waiting].indices) > 0
 }
 
 func (m *model) finishProcessing(done batchFinished) {
@@ -161,7 +186,7 @@ func (m *model) processingKey(key string) tea.Cmd {
 		}
 		return nil
 	}
-	if p.end == nil && !p.cancelling && (key == "c" || key == "ctrl+c") && !m.tooSmall() {
+	if p.canCancel() && (key == "c" || key == "ctrl+c") && !m.tooSmall() {
 		p.confirm = true
 		return nil
 	}
@@ -219,8 +244,8 @@ func (m *model) processingKey(key string) tea.Cmd {
 		request := &taskLog{path: result.Log}
 		p.log, p.scroll = request, 0
 		return func() tea.Msg {
-			data, err := result.ReadLog()
-			return taskLog{request: request, path: result.Log, text: data, err: err}
+			data, truncated, err := filesystem.ReadTail(result.Log, result.LogID, logPreviewBytes)
+			return logRead{request, data, truncated, err}
 		}
 	default:
 		list.cursor = moveCursor(key, list.cursor, len(list.indices), max(1, p.page))
@@ -236,7 +261,7 @@ func (m *model) returnWorkspace() tea.Cmd {
 	published := make(map[string]media.File)
 	for _, i := range p.lists[completed].indices {
 		r := p.results[i]
-		published[r.Output] = media.File{Stamp: r.PublishedTarget.Stamp, Media: r.OutputMedia}
+		published[r.Output] = media.File{Stamp: r.OutputStamp, Media: r.OutputMedia}
 	}
 	m.processing = nil
 	return m.syncDirectories(p.end.refresh, published)

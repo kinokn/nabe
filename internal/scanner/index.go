@@ -20,6 +20,7 @@ var ErrVolumeChanged = errors.New("working directory filesystem changed")
 // An update replaces the directory listing, or just one probed file when
 // Key is set. The recipient owns the maps. Media metadata is read-only.
 type Update struct {
+	Cached  bool
 	Files   map[string]media.File
 	Folders []string
 	Key     string
@@ -32,7 +33,7 @@ func (i *Index) Refresh(ctx context.Context, directory, tool string, published m
 		return err
 	}
 	if publish != nil {
-		publish(Update{Files: maps.Clone(old.Files)})
+		publish(Update{Cached: true, Files: maps.Clone(old.Files)})
 	}
 	if err := ctx.Err(); err != nil {
 		return err

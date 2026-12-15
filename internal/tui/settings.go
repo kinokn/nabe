@@ -222,8 +222,8 @@ func (m *model) onSettingsSaved(msg settingsSaved) tea.Cmd {
 		return nil
 	}
 	if m.exporting != nil {
+		// Registration needs the saved version. Rebuild the workspace on return.
 		m.config = msg.next
-		m.rebuildTree()
 		return m.startProcessing()
 	}
 	if msg.next.Language != m.config.Language {

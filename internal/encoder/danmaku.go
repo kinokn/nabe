@@ -44,6 +44,9 @@ func makeOverlay(ctx context.Context, c export.Danmaku, dir, factory, xml string
 	fmt.Fprintf(log, "%q\n", cmd.Args)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	path := filepath.Join(dir, "overlay.ass")

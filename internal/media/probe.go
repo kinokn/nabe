@@ -43,14 +43,16 @@ func (s Stream) IsVideo() bool { return s.Type == "video" && s.Disposition.Attac
 
 type Info struct {
 	Streams []Stream
-	Format  struct {
-		Duration string
-		Name     string `json:"format_name"`
-		Bitrate  string `json:"bit_rate"`
-		Tags     struct {
-			Brand string `json:"major_brand"`
-		} `json:",omitzero"`
-	}
+	Format  Format
+}
+
+type Format struct {
+	Duration string
+	Name     string `json:"format_name"`
+	Bitrate  string `json:"bit_rate"`
+	Tags     struct {
+		Brand string `json:"major_brand"`
+	} `json:",omitzero"`
 }
 
 func (m Info) Video() Stream {

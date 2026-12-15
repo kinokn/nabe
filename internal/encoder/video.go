@@ -65,7 +65,7 @@ func runFFmpeg(cmd *exec.Cmd, log io.Writer, duration float64, report func(Stage
 		return 0, err
 	}
 	scan := bufio.NewScanner(out)
-	var seconds float64
+	var lastOutput float64
 	p := Progress{Duration: duration}
 	for scan.Scan() {
 		key, value, _ := strings.Cut(scan.Text(), "=")
@@ -82,14 +82,15 @@ func runFFmpeg(cmd *exec.Cmd, log io.Writer, duration float64, report func(Stage
 		case "out_time_us":
 			if micros, err := strconv.ParseInt(value, 10, 64); err == nil && micros > 0 {
 				p.Seconds = float64(micros) / 1e6
+				// Verification still needs the last valid time if the final block omits it.
+				lastOutput = p.Seconds
 			}
 		case "progress":
-			seconds = p.Seconds
-			if duration > 0 && seconds > 0 {
-				fraction := min(1, seconds/duration)
+			if duration > 0 && p.Seconds > 0 {
+				fraction := min(1, p.Seconds/duration)
 				p.Fraction = &fraction
 				if p.Speed > 0 {
-					eta := max(0, duration-seconds) / p.Speed
+					eta := max(0, duration-p.Seconds) / p.Speed
 					if eta < math.MaxInt64 {
 						p.ETASeconds = &eta
 					}
@@ -105,5 +106,5 @@ func runFFmpeg(cmd *exec.Cmd, log io.Writer, duration float64, report func(Stage
 		cmd.Wait()
 		return 0, fmt.Errorf("read progress: %w", err)
 	}
-	return seconds, cmd.Wait()
+	return lastOutput, cmd.Wait()
 }

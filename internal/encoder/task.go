@@ -16,6 +16,9 @@ import (
 )
 
 func encode(ctx context.Context, tools deps.Report, temp string, review export.Review, task export.Entry, created filesystem.CreatedDirectories, log io.Writer, result *Result, report func(Stage, Progress)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := task.CheckInputs(); err != nil {
 		return err
 	}
@@ -94,8 +97,7 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 		stamp, err := filesystem.ReadStamp(out.Path)
 		verified.ChangeTime = stamp.ChangeTime
 		if err == nil && stamp == verified {
-			out.Exists, out.Stamp = true, stamp
-			result.PublishedTarget = out
+			result.OutputStamp = stamp
 		}
 	}()
 
@@ -103,9 +105,17 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 	cmd := taskCommand(ctx, work, tools[deps.FFmpeg].Path, args...)
 	stageOutput(cmd, partial)
 	fmt.Fprintf(log, "Staging %q for %q\n%q\n", path, out.Path, cmd.Args)
-	duration := task.Source.Duration()
+	source := media.Info{Format: task.Format, Streams: make([]media.Stream, len(task.Streams))}
+	for i, mapping := range task.Streams {
+		source.Streams[i] = mapping.Stream
+	}
+	duration := source.Duration()
 	report(Encoding, Progress{Duration: duration})
 	seconds, runErr := runFFmpeg(cmd, log, duration, report)
+	// CommandContext may return a killed process's exit status on cancellation.
+	if runErr != nil && ctx.Err() != nil {
+		runErr = ctx.Err()
+	}
 	if err := errors.Join(runErr, partial.Close()); err != nil {
 		return fmt.Errorf("FFmpeg: %w (see task log)", err)
 	}
@@ -146,6 +156,7 @@ func encode(ctx context.Context, tools deps.Report, temp string, review export.R
 	if err := out.Publish(ctx, path, verified); err != nil {
 		return fmt.Errorf("publish: %w", err)
 	}
+	result.InputMedia = &source
 	result.OutputBytes, result.OutputMedia = verified.Size, &converted
 	return nil
 }

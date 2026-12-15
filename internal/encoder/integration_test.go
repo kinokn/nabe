@@ -84,6 +84,25 @@ exec "$NABE_TEST_TOOLS/ffprobe" "$@"`)
 		})
 	}
 
+	t.Run("unknown input duration", func(t *testing.T) {
+		// Matroska live mode omits the segment duration.
+		cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "ffmpeg"), "-v", "error",
+			"-i", name+".mkv", "-map", "0:v", "-c", "copy", "-live", "1", "live.mkv")
+		cmd.Dir = m.Base
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture: %s %v", output, err)
+		}
+		plan := finalize(t, m, s, nil, "", "live.mkv")
+		batch, err := RunConfirmed(t.Context(), m, plan, func(u Update) {
+			if u.Fraction != nil || u.ETASeconds != nil {
+				t.Errorf("unexpected estimate: %+v", u.Progress)
+			}
+		})
+		if err != nil || batch.Results[0].Status != Published || batch.Results[0].InputMedia.Duration() != 0 {
+			t.Fatalf("live: %+v %v", batch, err)
+		}
+	})
+
 	t.Run("rotated 10-bit video with cover and no audio", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"-f", "lavfi", "-i", "testsrc2=size=360x240:duration=1", "-f", "lavfi", "-i", "color=red:size=320x240", "-map", "0", "-map", "1", "-filter:0", "setsar=4/3,format=yuv422p10le", "-c:0", "libx264", "-c:1", "mjpeg", "-frames:1", "1", "-disposition:1", "attached_pic", "clip.mp4"},

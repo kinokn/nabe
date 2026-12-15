@@ -3,6 +3,7 @@ package filesystem
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,6 +61,40 @@ func ReadStamp(path string) (Stamp, error) {
 		return Stamp{}, err
 	}
 	return Fingerprint(path, info)
+}
+
+// ReadTail snapshots up to limit bytes of a growing file. Verify its identity
+// before opening and again on the handle before reading any data.
+func ReadTail(path, id string, limit int64) (string, bool, error) {
+	if err := CheckPath(path); err != nil {
+		return "", false, err
+	}
+	info, err := Regular(path)
+	if err != nil {
+		return "", false, err
+	}
+	stamp, err := Fingerprint(path, info)
+	if err != nil {
+		return "", false, err
+	}
+	if stamp.LinkID() != id {
+		return "", false, ErrFileChanged
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer file.Close()
+	current, err := file.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if !os.SameFile(current, info) {
+		return "", false, ErrFileChanged
+	}
+	start := max(0, current.Size()-limit)
+	data, err := io.ReadAll(io.NewSectionReader(file, start, current.Size()-start))
+	return string(data), start > 0, err
 }
 
 // ReplaceFile publishes a complete configuration in a single rename. The

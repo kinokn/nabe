@@ -36,6 +36,24 @@ func (o OutputPath) SameTarget(other OutputPath) bool {
 // Use a fresh value to verify observations made in an earlier pass.
 type OutputPaths map[string]*outputDirectory
 
+// DirectoryID ignores changes to the contents of an output directory.
+type DirectoryID struct {
+	slot   string
+	mounts Mounts
+}
+
+func ReadDirectoryID(path string) (DirectoryID, error) {
+	dir, err := make(OutputPaths).directory(path)
+	if err != nil {
+		return DirectoryID{}, err
+	}
+	if dir.existing != path {
+		return DirectoryID{}, fmt.Errorf("missing output directory: %s", path)
+	}
+	mounts, err := InspectMounts(path)
+	return DirectoryID{dir.slot, mounts}, err
+}
+
 type outputDirectory struct {
 	slot, existing string
 	missing        []string

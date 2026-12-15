@@ -49,8 +49,14 @@ case "$*" in
 echo encode >> "$RUN_DIR/calls"
 echo diagnostic >&2
 echo result >&3
+case "$*" in
+ *no-time.mkv*) printf 'out_time_us=N/A\nprogress=end\n'; exit;;
+esac
 printf 'out_time_us=1000000\nfps=30\nspeed=2x\nprogress=continue\n'
 case "$*" in
+ *missing.mkv*) printf 'out_time_us=2000000\nprogress=continue\nprogress=end\n';;
+ *valid-then-na.mkv*) printf 'out_time_us=2000000\nfps=30\nspeed=2x\nprogress=continue\nout_time_us=N/A\nprogress=end\n';;
+ *invalid.mkv*) printf 'out_time_us=N/A\nspeed=N/A\nfps=0\nprogress=end\n';;
  *fail.mkv*) exit 1;;
  *wait.mkv*) exec sleep 60;;
 esac
@@ -139,7 +145,7 @@ func TestRunUsesConfirmedPlanAndContinuesAfterFailure(t *testing.T) {
 		if p.Input != r.Input || p.FPS != 30 || p.Speed != 2 || p.Seconds != 1 || *p.Fraction != 1.0/3 || *p.ETASeconds != 1 {
 			t.Fatalf("progress: %+v", p)
 		}
-		if r.HistoryError != "" || i == 0 && (r.Status != Failed || r.Error == "") || i > 0 && (r.Status != Published || r.SizeRatio() <= 1) {
+		if r.HistoryError != "" || i == 0 && (r.Status != Failed || r.Error == "") || i > 0 && (r.Status != Published || r.OutputBytes <= r.InputBytes) {
 			t.Fatalf("result: %+v", r)
 		}
 		data, err := os.ReadFile(r.Log)
@@ -159,6 +165,33 @@ func TestRunUsesConfirmedPlanAndContinuesAfterFailure(t *testing.T) {
 		var record Result
 		if err != nil || json.Unmarshal(data, &record) != nil || record.Log == "" || record.Started.IsZero() || record.Finished.Before(record.Started) {
 			t.Fatalf("history: %s, %v", data, err)
+		}
+	}
+}
+
+func TestUnknownDurationUsesLastValidOutputTime(t *testing.T) {
+	m, s := setup(t)
+	t.Setenv("INPUT_DURATION", "N/A")
+	t.Setenv("OUTPUT_DURATION", "2")
+	plan := finalize(t, m, s, nil, "", "missing.mkv", "no-time.mkv", "short-invalid.mkv", "valid-then-na.mkv")
+	var last Progress
+	batch, err := RunConfirmed(t.Context(), m, plan, func(u Update) {
+		if u.Stage == Encoding && u.Status == Running {
+			last = u.Progress
+			if u.Fraction != nil || u.ETASeconds != nil {
+				t.Fatalf("unknown duration: %+v", u.Progress)
+			}
+		}
+	})
+	if err != nil || batch.Results[0].Status != Published || batch.Results[3].Status != Published {
+		t.Fatalf("missing or invalid final time: %+v %v", batch, err)
+	}
+	if last != (Progress{}) {
+		t.Fatalf("stale live metrics: %+v", last)
+	}
+	for _, r := range batch.Results[1:3] {
+		if r.Status != Failed || r.Stage != Verifying || !strings.Contains(r.Error, "output duration") {
+			t.Fatalf("accepted missing or mismatched duration: %+v", r)
 		}
 	}
 }

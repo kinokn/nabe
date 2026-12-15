@@ -25,13 +25,13 @@ func (m *model) processingKeys() string {
 	case p.report:
 		return m.text("process.return") + " · " + m.text("footer.back")
 	case p.log != nil:
-		keys = m.text("footer.back")
+		keys = m.text("footer.back") + " · " + m.text("process.log_end")
 	case p.detail >= 0:
 		keys = m.text("footer.back") + " · " + m.text("process.log_key")
 	case p.end != nil:
 		return m.text("process.return") + " · " + m.text("process.info_key") + " · " + keys
 	}
-	if p.end == nil && !p.cancelling {
+	if p.canCancel() {
 		keys = m.text("process.cancel") + " · " + keys
 	}
 	return keys
@@ -78,12 +78,15 @@ func (m *model) taskLines() []string {
 		}
 		add(p.log.path)
 		switch {
-		case p.log.request == nil:
+		case p.log.logRead == nil:
 			add(m.text("process.loading"))
 		case p.log.err != nil:
 			add(m.text("process.log_failed") + " · " + p.log.err.Error())
 		default:
-			add(p.log.text)
+			if p.log.truncated {
+				add(m.text("process.log_tail", FormatSize(logPreviewBytes)))
+			}
+			add(strings.TrimSuffix(p.log.text, "\n"))
 			p.log.width, p.log.lines = m.width, lines
 		}
 	default:
@@ -121,6 +124,11 @@ func (m *model) processingHeader() []string {
 	count := len(p.results)
 	queue := p.lists[waiting].indices
 	ended := count - len(queue)
+	cancelled := 0
+	if len(queue) > 0 && p.results[queue[0]].Status == encoder.Canceled {
+		cancelled = 1
+		ended++
+	}
 	now := time.Now()
 	title := p.summary
 	if ansi.StringWidth(title)+ansi.StringWidth(m.text("process.title"))+10 > w {
@@ -141,11 +149,7 @@ func (m *model) processingHeader() []string {
 	elapsed := now.Sub(p.started)
 	timer := fmt.Sprintf("%02d:%02d:%02d", int(elapsed.Hours()), int(elapsed.Minutes())%60, int(elapsed.Seconds())%60)
 	if p.end != nil {
-		cancelled := 0
-		if len(queue) > 0 && p.results[queue[0]].Status == encoder.Canceled {
-			cancelled = 1
-		}
-		totals := m.text("process.ended", ended+cancelled, count) + " · " + timer
+		totals := m.text("process.ended", ended, count) + " · " + timer
 		detail := m.text("process.totals", len(p.lists[completed].indices), len(p.lists[failed].indices))
 		left := m.text("process.left", cancelled, len(queue)-cancelled)
 		if ansi.StringWidth(totals+detail+left)+6 <= w {
@@ -168,7 +172,7 @@ func (m *model) processingHeader() []string {
 	if !showTimer && !compact {
 		head = append(head, m.text("process.elapsed")+" "+timer)
 	}
-	if ended == count {
+	if ended == count || cancelled > 0 {
 		head = append(head, m.text("process.finishing"))
 		return head
 	}
@@ -246,23 +250,30 @@ func (m *model) processingView() string {
 		p.scroll = min(p.scroll, max(0, len(lines)-p.page))
 		return m.frame(head, lines[p.scroll:], foot)
 	}
+	prefix := "process."
+	if w < 50 {
+		prefix = "process.short_"
+	}
 	var tabs []string
 	for i, key := range []string{"waiting", "published", "failed"} {
-		label := fmt.Sprintf("%d %s %d", i+1, m.text("process."+key), len(p.lists[i].indices))
-		if w < 50 {
-			label = fmt.Sprintf("%d %s %d", i+1, m.text("process.short_"+key), len(p.lists[i].indices))
-		}
+		label := fmt.Sprintf("%d %s %d", i+1, m.text(prefix+key), len(p.lists[i].indices))
 		if i == p.tab {
 			label = "[" + label + "]"
 		}
 		tabs = append(tabs, m.heading(label, i == p.tab))
 	}
 	body := []string{strings.Join(tabs, "  ")}
+	if ansi.StringWidth(body[0]) > w {
+		body = []string{tabs[0] + "  " + tabs[1], tabs[2]}
+	}
+	list := &p.lists[p.tab]
+	if len(list.indices) == 0 {
+		return m.frame(head, append(body, m.skin.Secondary.Render(m.text("process.empty"))), foot)
+	}
 	if !compact {
 		column := []string{"status", "size", "reason"}[p.tab]
 		body = append(body, m.skin.Secondary.Render(columns("  "+m.text("export.input"), m.text("process."+column), w)))
 	}
-	list := &p.lists[p.tab]
 	p.page = max(1, p.page-len(body))
 	list.top = min(windowTop(list.top, list.cursor, p.page), max(0, len(list.indices)-p.page))
 	for i := list.top; i < min(len(list.indices), list.top+p.page); i++ {

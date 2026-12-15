@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,50 +52,14 @@ type Result struct {
 	Input, Output           string
 	Status                  Status
 	Stage                   Stage
-	InputMedia, OutputMedia *media.Info           `json:"-"`
-	PublishedTarget         filesystem.OutputPath `json:"-"`
+	InputMedia, OutputMedia *media.Info      `json:"-"`
+	OutputStamp             filesystem.Stamp `json:"-"`
 	Started, Finished       time.Time
 	InputBytes, OutputBytes int64
 	Log, Error              string
-	logFile                 os.FileInfo
+	LogID                   string `json:"-"`
 	LogError                string `json:",omitempty"`
 	HistoryError            string `json:"-"`
-}
-
-// ReadLog snapshots the open task's diagnostics only on request. A replacement
-// at the same path must never be shown as this task's log.
-func (r Result) ReadLog() (string, error) {
-	if err := filesystem.CheckPath(r.Log); err != nil {
-		return "", err
-	}
-	info, err := filesystem.Regular(r.Log)
-	if err != nil {
-		return "", err
-	}
-	if r.logFile == nil || !os.SameFile(info, r.logFile) {
-		return "", filesystem.ErrFileChanged
-	}
-	file, err := os.Open(r.Log)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	current, err := file.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !os.SameFile(current, r.logFile) {
-		return "", filesystem.ErrFileChanged
-	}
-	data, err := io.ReadAll(io.LimitReader(file, current.Size()))
-	return string(data), err
-}
-
-func (r Result) SizeRatio() float64 {
-	if r.InputBytes == 0 {
-		return 0
-	}
-	return float64(r.OutputBytes) / float64(r.InputBytes)
 }
 
 type Batch struct {
@@ -157,9 +120,13 @@ func RunConfirmed(ctx context.Context, manager deps.Manager, plan export.Plan, n
 		log, err := newRecord(filepath.Join(manager.Base, "logs"), "encode-*.log")
 		if err == nil {
 			r.Log = log.Name()
-			r.logFile, err = log.Stat()
-			if err != nil {
+			info, statErr := log.Stat()
+			if statErr != nil {
+				r.LogError = statErr.Error()
+			} else if stamp, err := filesystem.Fingerprint(r.Log, info); err != nil {
 				r.LogError = err.Error()
+			} else {
+				r.LogID = stamp.LinkID()
 			}
 			report(Preparing, Progress{})
 			err = encode(ctx, tools, manager.Temp, review, task, created, log, r, report)
@@ -173,15 +140,14 @@ func RunConfirmed(ctx context.Context, manager deps.Manager, plan export.Plan, n
 		r.Finished = time.Now()
 		if err != nil {
 			r.Status = Failed
-			// Once publication starts the OS result wins, including a failed move.
-			if ctx.Err() != nil && (r.Stage != Publishing || errors.Is(err, ctx.Err())) {
+			// A late cancellation must not reclassify an actual task failure.
+			if errors.Is(err, ctx.Err()) {
 				r.Status = Canceled
 				err = ctx.Err()
 			}
 			r.Error = err.Error()
 		} else {
 			r.Status = Published
-			r.InputMedia = &task.Source
 			for _, dir := range review.Directories {
 				if filesystem.Contains(dir, r.Output) && !slices.Contains(batch.Refresh, dir) {
 					batch.Refresh = append(batch.Refresh, dir)
