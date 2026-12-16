@@ -8,6 +8,8 @@ export GO GOOS GOARCH VERSION
 export TMPDIR := $(CURDIR)/.tmp/tooling
 export TMP := $(TMPDIR)
 export TEMP := $(TMPDIR)
+export GOCACHE ?= $(CURDIR)/.tmp/local/build
+export GOMODCACHE ?= $(CURDIR)/.tmp/local/mod
 
 .PHONY: help deps dev fmt lint test coverage race check build package package-offline smoke-test release preview clean tooling
 

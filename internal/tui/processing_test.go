@@ -118,14 +118,16 @@ func TestReviewStartAndCancellation(t *testing.T) {
 			}
 		}
 	}
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	// Keep the log path on one line regardless of the checkout directory.
+	path := p.results[1].Log
+	m.Update(tea.WindowSizeMsg{Width: max(100, ansi.StringWidth(path)+10), Height: 28})
 	m.setLanguage("en")
 	m.press("2", "enter")
 	if view := m.View(); !strings.Contains(view, "H.264 → AV1") || !strings.Contains(view, "5 B → 10 B") {
 		t.Fatal(view)
 	}
 	m.press("esc", "3", "enter")
-	if view := m.View(); !strings.Contains(view, "exit status 1") || !strings.Contains(view, "logs/encode-") {
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "exit status 1") || !strings.Contains(view, path) || !strings.Contains(view, "logs/encode-") {
 		t.Fatal(view)
 	}
 	_, log := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
@@ -134,7 +136,6 @@ func TestReviewStartAndCancellation(t *testing.T) {
 		t.Fatal(m.View())
 	}
 	m.press("esc")
-	path := p.results[1].Log
 	if err := os.Rename(path, path+".old"); err != nil {
 		t.Fatal(err)
 	}

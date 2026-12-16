@@ -31,6 +31,8 @@ func TestCleanupSelectionConfirmationAndRefresh(t *testing.T) {
 		t.Fatal("empty cleanup")
 	}
 	m.press("space", "v", "/", "a.xml", "enter", "end", "c")
+	// Leave room for the full directory names even in a deeply nested checkout.
+	m.Update(tea.WindowSizeMsg{Width: max(100, ansi.StringWidth(archive)+10), Height: 24})
 	view := ansi.Strip(m.View())
 	if strings.Count(view, "a.av1.mp4") != 1 || !strings.Contains(view, archive) ||
 		!strings.Contains(view, clips) || !strings.Contains(view, "Videos 2 · XML 1 · 9 B") {

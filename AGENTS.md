@@ -8,7 +8,7 @@
 
 仓库根目录存在 `.codegraph/` 时，理解和定位代码先使用 `codegraph_explore` 或 `codegraph explore`。没有索引时直接使用常规检索。
 
-构建、测试和运行仓库代码均使用 Compose 的常驻 `dev` 容器。用 `docker compose up -d dev` 启动容器。提交前运行 `docker compose exec dev make check build`。Docker 不可用时报告阻塞。其他命令见 [开发与测试](docs/development.md)。
+日常开发在 Linux 或 WSL2 本地运行，Go 工具链版本见 `go.mod`，可用 mise 管理。提交前运行 `make check build`。CI 和发行使用 Compose 的 `dev` 容器。复现该环境时运行 `docker compose up -d dev` 和 `docker compose exec dev make check build`。其他命令见 [开发与测试](docs/development.md)。
 
 开发临时文件、测试临时目录和工具缓存放在工作区内，优先使用 `.tmp/`，并将 `TMPDIR`、`TMP`、`TEMP` 指向工作区。可以读取 `/tmp`。禁止修改其内容或写入新的文件。构建产物放在 `build/`，发行归档放在 `dist/`。
 
