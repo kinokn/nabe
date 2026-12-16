@@ -2,16 +2,7 @@
 
 ## 本地开发
 
-在 Linux amd64 或 WSL2 上准备 Git、Bash、GNU Make 和 [go.mod](../go.mod) 的 `toolchain` 指定的 Go 版本。竞态检测还需要 GCC 和 C 标准库开发头文件。Ubuntu 可用 `sudo apt install git make gcc libc6-dev` 安装系统工具。
-
-使用已激活的 mise 时，可让它直接读取 Go 模块的工具链版本。在仓库根目录运行以下命令，第一条为当前用户启用 Go 版本文件识别，只需配置一次。
-
-```sh
-mise settings add idiomatic_version_file_enable_tools go
-mise install
-go version
-make check build
-```
+备齐 [README 中的开发依赖](../README.md#开发依赖)后，在仓库根目录运行 `make check build`。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -32,27 +23,15 @@ export GOCACHE="$PWD/.tmp/local/build" GOMODCACHE="$PWD/.tmp/local/mod"
 mkdir -p "$TMPDIR"
 ```
 
-## 复现 CI 与发行环境
-
-CI 和发行使用 [Compose](../compose.yaml) 固定的 Go 镜像。升级工具链时同步更新 `go.mod` 和镜像摘要。仓库挂载在容器的 `/workspace`，容器的 Go 缓存位于 `.tmp/docker/`。
-
-```sh
-export NABE_UID="$(id -u)" NABE_GID="$(id -g)"
-docker compose up -d dev
-docker compose exec dev make check build
-```
-
-可用 `docker compose exec dev bash` 进入容器。非交互环境使用 `exec -T`，结束时用 `docker compose stop dev`。
-
 ## 合成媒体验证
 
-默认测试使用合成探测结果与替身进程。可在容器内指定锁定工具所在目录及一份公开的测试字体，运行真实封装、探测和弹幕测试。以下示例使用 Go 字体，下载只进入工作区内的模块缓存。
+默认测试使用合成探测结果与替身进程。要用真实工具验证封装、探测和弹幕合成，请先按上文设置临时目录与缓存，再指定媒体工具目录和测试字体。以下示例使用 `.dev/bin/` 中的工具和 Go 字体。
 
 ```sh
-docker compose exec dev go mod download golang.org/x/image@v0.24.0
-docker compose exec -e NABE_TEST_TOOLS=/workspace/.dev/bin \
-  -e NABE_TEST_FONT=/workspace/.tmp/docker/mod/golang.org/x/image@v0.24.0/font/gofont/ttfs/Go-Regular.ttf \
-  dev go test -count=1 -v ./internal/encoder -run TestRealMedia
+go mod download golang.org/x/image@v0.24.0
+NABE_TEST_TOOLS="$PWD/.dev/bin" \
+NABE_TEST_FONT="$GOMODCACHE/golang.org/x/image@v0.24.0/font/gofont/ttfs/Go-Regular.ttf" \
+  go test -count=1 -v ./internal/encoder -run TestRealMedia
 ```
 
 测试进程用 libx264 替代硬件编码，生产代码只使用 NVENC。真实 GPU 和文件系统验收见[发行与分发](distribution.md)。
@@ -61,8 +40,8 @@ docker compose exec -e NABE_TEST_TOOLS=/workspace/.dev/bin \
 
 - 单独复现某个行为时，运行 `go test -v -count=1 ./internal/scanner -run TestFailedScanKeepsLastUsableCache`。检查扫描交接可用 `go test -race -count=10 ./internal/tui -run TestRemoveAndReaddWhileScanning`。
 - 用 `make dev ARGS='--check'` 验证开发目录的配置、主题、工作目录和 SQLite。若索引被占用，先退出使用同一索引的实例。
-- 媒体信息缺失时，用 `make dev ARGS='setup --rescan'` 查看候选路径和兼容性。缺少任一工具会返回非零状态。只有 ffprobe 影响当前的媒体探测。容器内的工具和设备可见性取决于挂载及运行环境。
+- 媒体信息缺失时，用 `make dev ARGS='setup --rescan'` 查看候选路径和兼容性。缺少任一工具会返回非零状态。只有 ffprobe 影响当前的媒体探测。
 
-CI 在 Linux 上运行 `make preview VERSION=0.0.0-ci`，覆盖完整检查、构建和归档冒烟测试，再交叉构建 Windows amd64。实机项目和发布步骤见[发行与分发](distribution.md)。
+CI 和发行工作流在 Ubuntu 上使用 `go.mod` 的 `toolchain` 指定的 Go 版本。CI 先运行 `make preview VERSION=0.0.0-ci`，覆盖完整检查、构建和归档冒烟测试，再交叉构建 Windows amd64。实机项目和发布步骤见[发行与分发](distribution.md)。
 
 [架构](architecture.md) · [开发约束](../AGENTS.md) · [路线图](roadmap.md)

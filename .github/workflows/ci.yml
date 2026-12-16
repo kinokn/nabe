@@ -14,15 +14,19 @@ jobs:
     name: Linux checks
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Start development container
-        run: NABE_UID="$(id -u)" NABE_GID="$(id -g)" docker compose up -d dev
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Run lint, coverage, race detector, build, and archive smoke test
-        run: docker compose exec -T dev make preview VERSION=0.0.0-ci
+        run: make preview VERSION=0.0.0-ci
       - name: Cross-build Windows amd64
-        run: docker compose exec -T dev make build GOOS=windows GOARCH=amd64
+        run: make build GOOS=windows GOARCH=amd64
       - name: Report coverage
         run: tail -n 1 build/coverage.txt >> "$GITHUB_STEP_SUMMARY"

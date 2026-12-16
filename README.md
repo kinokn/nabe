@@ -54,4 +54,10 @@ sha256sum -c "$archive.sha256" && tar -xzf "$archive" && ./nabe/nabe
 
 设置没有变化时，选择保存会直接关闭对话框。有改动时，保存会重写 TOML 排版和注释。若在外部编辑了配置，请重启后再保存。
 
+## 开发依赖
+
+- 在 Linux amd64 或 WSL2 上开发需要 Git、Bash、GNU Make 和 [go.mod](https://github.com/kinokn/nabe/blob/main/go.mod) 中 `toolchain` 指定的 Go 版本。
+- 竞态检测还需要 GCC 和 C 标准库开发头文件。
+- 打包需要 GNU tar、gzip、sha256sum 和 flock。
+
 [开发与测试](https://github.com/kinokn/nabe/blob/main/docs/development.md) · [第三方声明](licenses/THIRD_PARTY_NOTICES.md)
